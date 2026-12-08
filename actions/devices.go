@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"go.laravel.com/date"
@@ -25,6 +27,18 @@ func GenerateDeviceUID() (string, error) {
 	}
 
 	return "dev_" + hex.EncodeToString(b[:]), nil
+}
+
+// NormalizeTags trims tags and drops empty and repeated ones, keeping their order.
+func NormalizeTags(tags []string) []string {
+	out := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		tag = strings.TrimSpace(tag)
+		if tag != "" && len(tag) <= 64 && !slices.Contains(out, tag) {
+			out = append(out, tag)
+		}
+	}
+	return out
 }
 
 func LoadVariablesMap(ctx context.Context, deviceID int64) (map[string]any, error) {

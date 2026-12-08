@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
@@ -15,6 +16,7 @@ import (
 	laravelmiddleware "go.laravel.com/middleware"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/commands"
 	"app/database/migrations"
 	"app/database/schema"
@@ -73,6 +75,12 @@ func Options() laravel.Options {
 		Schedule:  commands.Schedule,
 		Listeners: listeners.All,
 		Jobs:      jobs.All,
+		Ticks: []laravel.Tick{{
+			Name:  "evaluate-rollouts",
+			Every: 15 * time.Second,
+			When:  func(host laravel.Host) bool { return host.IsServer() },
+			Run:   actions.EvaluateRollouts,
+		}},
 
 		Services: laravel.BuildServices(services.New),
 

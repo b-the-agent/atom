@@ -25,9 +25,13 @@ import (
 	"app/handlers/fleetota"
 	"app/handlers/ledgerinstances"
 	"app/handlers/ledgers"
+	"app/handlers/otaapplications"
 	"app/handlers/otadeployments"
 	"app/handlers/releasebinaries"
 	"app/handlers/releases"
+	"app/handlers/rolloutaborts"
+	"app/handlers/rolloutcontinuations"
+	"app/handlers/rollouts"
 	"app/handlers/teaminvitations"
 	"app/handlers/teammembers"
 	"app/handlers/teams"
@@ -97,6 +101,13 @@ func API(route *routing.Router, cfg *config.Config) {
 		operate.Get("/devices/{device}/ota", deviceota.Index)
 		operate.Post("/devices/{device}/ota", deviceota.Store)
 		operate.Post("/fleets/{fleet}/ota", fleetota.Store)
+		operate.Post("/ota/{deployment}/apply", otaapplications.Store)
+
+		operate.Get("/rollouts", rollouts.Index)
+		operate.Post("/rollouts", rollouts.Store)
+		operate.Get("/rollouts/{rollout}", rollouts.Show)
+		operate.Post("/rollouts/{rollout}/continue", rolloutcontinuations.Store)
+		operate.Post("/rollouts/{rollout}/abort", rolloutaborts.Store)
 
 		// Device tokens reach only the routes below...
 		v1.Get("/releases/{release}/binary", releasebinaries.Show)

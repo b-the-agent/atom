@@ -18,6 +18,7 @@ type Device struct {
 	FunctionsJSON   string     `json:"-" db:"functions_json,default"`
 	MetadataJSON    string     `json:"-" db:"metadata_json,default"`
 	InfoJSON        string     `json:"-" db:"info_json,default"`
+	TagsJSON        string     `json:"-" db:"tags_json,default"`
 	InfoUpdatedAt   *time.Time `json:"info_updated_at"`
 	// Reported by the device in device.hello and device.goodbye.
 	VariableTypesJSON    string     `json:"-" db:"variable_types_json,default"`
@@ -33,6 +34,15 @@ type Device struct {
 	VariableTypes map[string]string `json:"variable_types" db:"-"`
 	Metadata      map[string]any    `json:"metadata" db:"-"`
 	Info          map[string]any    `json:"info" db:"-"`
+	Tags          []string          `json:"tags" db:"-"`
+}
+
+func (d *Device) DecodeTags() []string {
+	tags := make([]string, 0)
+	if d.TagsJSON != "" {
+		_ = json.Unmarshal([]byte(d.TagsJSON), &tags)
+	}
+	return tags
 }
 
 // DecodeInfo returns what the device last reported about itself: chip and
@@ -51,6 +61,7 @@ func (d *Device) Hydrate(variables map[string]any) {
 	d.Metadata = decodeObject[any](d.MetadataJSON)
 	d.Info = d.DecodeInfo()
 	d.VariableTypes = decodeObject[string](d.VariableTypesJSON)
+	d.Tags = d.DecodeTags()
 
 	if variables != nil {
 		d.Variables = variables

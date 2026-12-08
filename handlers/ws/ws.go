@@ -264,6 +264,12 @@ func writeLoop(
 				return true
 			}
 		case upd := <-sub.OTAUpdates:
+			if upd.Apply {
+				if !writeFrame(map[string]any{"type": "ota.apply", "deployment_id": upd.DeploymentID}) {
+					return
+				}
+				continue
+			}
 			if !writeFrame(map[string]any{
 				"type":          "ota.update",
 				"deployment_id": upd.DeploymentID,

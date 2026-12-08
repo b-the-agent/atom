@@ -55,7 +55,7 @@ func newFleet(t *testing.T, client *laraveltest.Client) fleet {
 		t.Fatal(err)
 	}
 
-	deployment, _, err := actions.CreateOTADeployment(ctx, f.device, f.release, false)
+	deployment, _, err := actions.CreateOTADeployment(ctx, f.device, f.release, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

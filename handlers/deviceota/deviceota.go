@@ -59,7 +59,7 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	dep, dispatched, err := actions.CreateOTADeployment(r, device, release, form.Force)
+	dep, dispatched, err := actions.CreateOTADeployment(r, device, release, form.Force, nil)
 	if err != nil {
 		return web.Fail(err)
 	}

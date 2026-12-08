@@ -24,6 +24,7 @@ This is a full-stack Laravel for Go application with an Inertia + Svelte 5 + Typ
 - `middleware.CallerFrom(ctx)` is who is acting: a signed-in user in their current team, or a bearer token for its team. Set `TeamID` from `caller.Team.ID` when creating rows.
 - `/api/v1` accepts a bearer token or the browser's session cookie (`middleware.Authenticate`). Gate each route with `middleware.Require{Ability}`: `Connect` (device tokens), `Operate` (members and fleet tokens), `Manage` (owners, admins, and admin tokens).
 - The event hub, WebSocket, and SSE streams are team-scoped; publish and subscribe with the caller's team.
+- Rollout waves have no `team_id`; load them through a rollout found with `middleware.Scoped[models.Rollout]`. The `evaluate-rollouts` tick in `bootstrap/app.go` moves running rollouts forward every 15 seconds, which relies on Atom running one server process.
 - Tests need at least two teams for anything tenant-scoped; see `tests/feature/tenancy_test.go` and `helpers_test.go`.
 
 ## Commands

@@ -21,4 +21,5 @@ var All = []db.Migration{
 	{Name: "2026_12_08_000011_create_oauth_tables", Run: createOAuthTables},
 	{Name: "2026_12_08_000012_add_particle_parity_tables", Run: addParticleParityTables},
 	{Name: "2026_12_08_000013_create_device_commands_table", Run: createDeviceCommandsTable},
+	{Name: "2026_12_08_000014_create_rollouts_tables", Run: createRolloutsTables},
 }

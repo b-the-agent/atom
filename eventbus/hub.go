@@ -49,6 +49,9 @@ type OTAUpdate struct {
 	SizeBytes    int64  `json:"size_bytes"`
 	Force        bool   `json:"force"`
 	Traceparent  string `json:"traceparent,omitempty"`
+	// Apply asks the device to install the staged update DeploymentID now
+	// instead of offering a new one.
+	Apply bool `json:"-"`
 }
 
 type OTAStatusEvent struct {
@@ -254,6 +257,10 @@ func (h *Hub) SendOTAUpdate(deviceID int64, upd OTAUpdate) bool {
 	}
 
 	return sent
+}
+
+func (h *Hub) SendOTAApply(deviceID, deploymentID int64) bool {
+	return h.SendOTAUpdate(deviceID, OTAUpdate{DeploymentID: deploymentID, Apply: true})
 }
 
 func (h *Hub) BroadcastOTAStatus(st OTAStatusEvent) {

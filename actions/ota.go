@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -97,21 +98,23 @@ func HydrateDeployments(ctx context.Context, deployments []models.OTADeployment)
 }
 
 // CreateOTADeployment queues release for device. A forced deployment installs
-// even while the device has updates disabled.
-func CreateOTADeployment(ctx context.Context, device models.Device, release models.FirmwareRelease, force bool) (models.OTADeployment, bool, error) {
+// even while the device has updates disabled. waveID ties the deployment to the
+// rollout wave that offered it, or is nil for a direct deploy.
+func CreateOTADeployment(ctx context.Context, device models.Device, release models.FirmwareRelease, force bool, waveID *int64) (models.OTADeployment, bool, error) {
 	uid, err := GenerateOTADeploymentUID()
 	if err != nil {
 		return models.OTADeployment{}, false, err
 	}
 
 	dep := models.OTADeployment{
-		TeamID:    device.TeamID,
-		UID:       uid,
-		ReleaseID: release.ID,
-		DeviceID:  device.ID,
-		Status:    models.OTAStatusPending,
-		Progress:  0,
-		Force:     force,
+		TeamID:        device.TeamID,
+		UID:           uid,
+		ReleaseID:     release.ID,
+		DeviceID:      device.ID,
+		RolloutWaveID: waveID,
+		Status:        models.OTAStatusPending,
+		Progress:      0,
+		Force:         force,
 	}
 	if err := model.Create(ctx, &dep); err != nil {
 		return models.OTADeployment{}, false, fmt.Errorf("create ota deployment: %w", err)
@@ -238,7 +241,7 @@ func HandleDeviceHelloOTA(ctx context.Context, device *models.Device, firmwareVe
 		// so it never gets to report "rebooting".
 		inFlight, err := model.Query[models.OTADeployment]().
 			WhereEq("device_id", device.ID).
-			WhereIn("status", []string{models.OTAStatusDownloading, models.OTAStatusFlashing, models.OTAStatusRebooting}).
+			WhereIn("status", []string{models.OTAStatusDownloading, models.OTAStatusStaged, models.OTAStatusFlashing, models.OTAStatusRebooting}).
 			OrderByDesc("id").
 			Get(ctx)
 		if err == nil {
@@ -255,14 +258,19 @@ func HandleDeviceHelloOTA(ctx context.Context, device *models.Device, firmwareVe
 	}
 
 	// A deferred update is offered again: the device forgets it when it reboots.
-	pending, err := model.Query[models.OTADeployment]().
+	candidates, err := model.Query[models.OTADeployment]().
 		WhereEq("device_id", device.ID).
 		WhereIn("status", []string{models.OTAStatusPending, models.OTAStatusDeferred}).
 		OrderByDesc("id").
-		First(ctx)
+		Get(ctx)
 	if err != nil {
 		return
 	}
+	i := slices.IndexFunc(candidates, func(dep models.OTADeployment) bool { return rolloutOffers(ctx, dep) })
+	if i < 0 {
+		return
+	}
+	pending := candidates[i]
 
 	rel, err := model.Find[models.FirmwareRelease](ctx, pending.ReleaseID)
 	if err != nil {
@@ -293,4 +301,28 @@ func flashStatus(previous, status string) string {
 	default:
 		return ""
 	}
+}
+
+// rolloutOffers reports whether a deployment may still go out: a rollout that
+// halted or was aborted stops offering its release to devices that come online,
+// while a completed one keeps offering it to the devices it reached.
+func rolloutOffers(ctx context.Context, dep models.OTADeployment) bool {
+	if dep.RolloutWaveID == nil {
+		return true
+	}
+	wave, err := model.Find[models.RolloutWave](ctx, *dep.RolloutWaveID)
+	if err != nil {
+		return true
+	}
+	rollout, err := model.Find[models.Rollout](ctx, wave.RolloutID)
+	if err != nil {
+		return true
+	}
+	return rollout.Status != models.RolloutStatusHalted && rollout.Status != models.RolloutStatusAborted
+}
+
+// ApplyOTADeployment asks a device to install an update it has staged now,
+// regardless of its update policy.
+func ApplyOTADeployment(ctx context.Context, dep models.OTADeployment) bool {
+	return services.From(ctx).Bus.SendOTAApply(dep.DeviceID, dep.ID)
 }

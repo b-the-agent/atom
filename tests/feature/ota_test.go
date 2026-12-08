@@ -21,6 +21,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"go.laravel.com/model"
 
+	"app/actions"
 	"app/models"
 )
 
@@ -662,5 +663,79 @@ func TestOTAFleetRollout(t *testing.T) {
 
 	if len(onOut.Deployments) != 1 || onOut.DispatchedCount != 1 || onOut.Deployments[0].DeviceID != onlineDev.Device.ID {
 		t.Fatalf("unexpected online_only fleet rollout: %+v", onOut)
+	}
+}
+
+func TestStagedUpdateInstallsWhenAnOperatorAppliesIt(t *testing.T) {
+	app, srv := startLiveTestServer(t)
+	appCtx := app.Context(context.Background())
+	team, _ := newTeam(t, appCtx)
+	adminToken := newToken(t, appCtx, team, models.TokenScopeAdmin)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	device := models.Device{TeamID: team.ID, UID: "dev_staged", Name: "desk", FunctionsJSON: "[]", MetadataJSON: "{}"}
+	if err := model.Create(appCtx, &device); err != nil {
+		t.Fatal(err)
+	}
+	_, deviceToken, err := actions.CreateToken(appCtx, team.ID, "desk", models.TokenScopeDevice, &device.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := models.FirmwareRelease{TeamID: team.ID, UID: "rel_staged", Version: "0.5.0", Filename: "fw.bin", StoragePath: "firmware/x.bin", SHA256: "abc", SizeBytes: 3}
+	if err := model.Create(appCtx, &rel); err != nil {
+		t.Fatal(err)
+	}
+
+	devConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/ws?token="+deviceToken, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devConn.CloseNow()
+	readFrameOfType(t, ctx, devConn, "connected")
+
+	dep, _, err := actions.CreateOTADeployment(appCtx, device, rel, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readFrameOfType(t, ctx, devConn, "ota.update")
+
+	apply := func() *http.Response {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/api/v1/ota/%d/apply", srv.URL, dep.ID), nil)
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	if resp := apply(); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("applying an update the device has not staged should conflict, got %d", resp.StatusCode)
+	}
+
+	if err := wsjson.Write(ctx, devConn, map[string]any{
+		"type": "ota.status", "deployment_id": dep.ID, "status": "staged", "progress": 100, "error": "waiting for idle",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got, _ := model.Find[models.OTADeployment](appCtx, dep.ID)
+		if got.Status == models.OTAStatusStaged && got.ErrorMessage == "waiting for idle" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the staged status was not stored: %+v", got)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if resp := apply(); resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 when applying a staged update, got %d", resp.StatusCode)
+	}
+	frame := readFrameOfType(t, ctx, devConn, "ota.apply")
+	if int64(frame["deployment_id"].(float64)) != dep.ID {
+		t.Fatalf("unexpected ota.apply frame: %+v", frame)
 	}
 }

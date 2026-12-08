@@ -47,6 +47,7 @@ var tools = []tool{
 		Description: "List the team's devices with their fleet, platform, firmware version, online state, functions, variables, and the info they report about themselves.",
 		Params: []param{
 			{Name: "fleet", Type: "string", Description: "Only devices in this fleet."},
+			{Name: "tag", Type: "string", Description: "Only devices with this tag."},
 		},
 	},
 	{
@@ -84,6 +85,7 @@ var tools = []tool{
 			{Name: "platform", Type: "string", Description: "New platform."},
 			{Name: "firmware_version", Type: "string", Description: "New firmware version."},
 			{Name: "functions", Type: "array", Description: "Names of the functions the device exposes."},
+			{Name: "tags", Type: "array", Description: "Replaces the device's tags, such as [\"desk\", \"beta\"]. Rollout waves pick devices by tag."},
 			{Name: "metadata", Type: "object", Description: "Replaces the device's metadata."},
 		},
 	},
@@ -213,6 +215,64 @@ var tools = []tool{
 			{Name: "fleet", Type: "string", Description: "Fleet name.", Required: true},
 			{Name: "release_id", Type: "integer", Description: "The release to install, from list_releases.", Required: true},
 			{Name: "online_only", Type: "boolean", Description: "Skip devices that are offline now."},
+		},
+	},
+	{
+		Name: "apply_staged_update", Title: "Install a staged update now", Ability: middleware.Operate,
+		Method: http.MethodPost, Path: "/ota/{deployment}/apply",
+		Description: "Tell a device to install an update it has downloaded and is holding (status staged), overriding its own update policy such as waiting until idle or for the user to accept. The device reboots into the new firmware.",
+		Params: []param{
+			{Name: "deployment", Type: "integer", Description: "The deployment's ID, from list_ota_deployments or get_rollout.", Required: true},
+		},
+	},
+	{
+		Name: "list_rollouts", Title: "List rollouts", Ability: middleware.Operate, ReadOnly: true,
+		Method: http.MethodGet, Path: "/rollouts",
+		Description: "List staged firmware rollouts, newest first, with their waves and check results.",
+		Params: []param{
+			{Name: "status", Type: "string", Description: "Only rollouts in this state.", Enum: []any{"running", "waiting", "halted", "completed", "aborted"}},
+			{Name: "release_id", Type: "integer", Description: "Only rollouts of this release."},
+			{Name: "limit", Type: "integer", Description: "At most this many, up to 100. Defaults to 25."},
+		},
+	},
+	{
+		Name: "create_rollout", Title: "Start a staged rollout", Ability: middleware.Operate,
+		Method: http.MethodPost, Path: "/rollouts",
+		Description: "Roll a firmware release out to a fleet in waves. Each wave is offered the release only after the previous wave installed it and passed its checks; a failed check halts the rollout. A fleet has one open rollout at a time. A wave with the manual check waits for continue_rollout, so you can test the devices yourself before the release goes wider. The first wave starts at once." +
+			"\n\nEach wave picks devices with exactly one of: tag (devices with that tag), devices (device names or UIDs), or rest: true (every remaining device in the fleet; last wave only). Optional wave fields: name; soak, how long installed devices run before the end-of-soak checks (such as 30m, 2h, 1d; default 0); min_devices, installs needed before the soak starts (default: devices online when the wave starts); max_failures, failed installs tolerated (default 0); install_timeout (default 24h)." +
+			"\n\nChecks: came_back (devices run the new version), stayed_up (stay online through the soak), no_crash_reboots (no panic, watchdog, or brownout reset), manual (wait for continue_rollout after the other checks pass), and end-of-soak expressions: \"error_logs <= baseline\" or \"failed_spans < 2\" (per hour since install; baseline is the same devices' rate before the update), \"reading:sys.heap_free > 40000\" (every reading since install), \"call:selftest == 0\" (calls a device function). A wave with no checks passes as soon as it is offered." +
+			"\n\nExample waves: [{\"devices\": [\"bench-1\"], \"checks\": [\"came_back\", \"manual\"]}, {\"tag\": \"desk\", \"soak\": \"30m\", \"checks\": [\"came_back\", \"stayed_up\", \"no_crash_reboots\", \"error_logs <= baseline\", \"manual\"]}, {\"rest\": true}]",
+		Params: []param{
+			{Name: "release_id", Type: "integer", Description: "The release to roll out, from list_releases.", Required: true},
+			{Name: "fleet", Type: "string", Description: "Fleet to roll out to. Defaults to the release's fleet."},
+			{Name: "waves", Type: "array", Description: "The waves in order, as objects described above.", Required: true},
+		},
+	},
+	{
+		Name: "get_rollout", Title: "Get a rollout", Ability: middleware.Operate, ReadOnly: true,
+		Method: http.MethodGet, Path: "/rollouts/{rollout}",
+		Description: "Get a rollout: its status (running, waiting for a manual continue, halted with the reason, completed, or aborted), each wave's devices with their update status and when it changed, and each check's result with the device it failed on. Pass wait to block while the rollout is running, then read the logs and telemetry of the wave's devices since their updated_at before you continue it.",
+		Params: []param{
+			{Name: "rollout", Type: "integer", Description: "The rollout's numeric ID.", Required: true},
+			{Name: "wait", Type: "integer", Description: "Seconds, up to 25, to wait while the rollout is running before answering. Call again to keep waiting."},
+		},
+	},
+	{
+		Name: "continue_rollout", Title: "Continue a rollout", Ability: middleware.Operate,
+		Method: http.MethodPost, Path: "/rollouts/{rollout}/continue",
+		Description: "Pass the current wave of a rollout that is waiting for a manual continue, and start the next wave. On a halted rollout it overrides the failed check and continues anyway. Record what you checked in note; people see it next to the wave.",
+		Params: []param{
+			{Name: "rollout", Type: "integer", Description: "The rollout's numeric ID.", Required: true},
+			{Name: "note", Type: "string", Description: "Why it may continue, such as what you tested and what the logs showed."},
+		},
+	},
+	{
+		Name: "abort_rollout", Title: "Abort a rollout", Ability: middleware.Operate, Destructive: true,
+		Method: http.MethodPost, Path: "/rollouts/{rollout}/abort",
+		Description: "Stop a rollout for good. Atom withdraws offers that are still waiting on the server, so devices that come online later do not get the update. A device that already holds the offer, because it deferred or staged it, can still install it, and devices that installed keep the new firmware; roll those back by rolling out the previous release.",
+		Params: []param{
+			{Name: "rollout", Type: "integer", Description: "The rollout's numeric ID.", Required: true},
+			{Name: "note", Type: "string", Description: "Why it was aborted."},
 		},
 	},
 	{

@@ -2,6 +2,7 @@ package devices
 
 import (
 	"encoding/json"
+	"slices"
 
 	"go.laravel.com/db"
 	"go.laravel.com/model"
@@ -16,6 +17,7 @@ import (
 
 type IndexQuery struct {
 	Fleet string `json:"fleet"`
+	Tag   string `json:"tag"`
 }
 
 type StoreDevice struct {
@@ -23,6 +25,7 @@ type StoreDevice struct {
 	Fleet           string         `json:"fleet"`
 	Platform        string         `json:"platform"`
 	FirmwareVersion string         `json:"firmware_version"`
+	Tags            []string       `json:"tags"`
 	Metadata        map[string]any `json:"metadata"`
 }
 
@@ -41,6 +44,7 @@ type UpdateDevice struct {
 	Platform        validation.Sometimes[string]         `json:"platform"`
 	FirmwareVersion validation.Sometimes[string]         `json:"firmware_version"`
 	Functions       validation.Sometimes[[]string]       `json:"functions"`
+	Tags            validation.Sometimes[[]string]       `json:"tags"`
 	Metadata        validation.Sometimes[map[string]any] `json:"metadata"`
 }
 
@@ -67,6 +71,12 @@ func Index(r *web.Request) *web.Response {
 	items, err := q.OrderBy("id").Get(r)
 	if err != nil {
 		return web.Fail(err)
+	}
+
+	if query.Tag != "" {
+		items = slices.DeleteFunc(items, func(d models.Device) bool {
+			return !slices.Contains(d.DecodeTags(), query.Tag)
+		})
 	}
 
 	if err := actions.HydrateDevices(r, items); err != nil {
@@ -109,6 +119,11 @@ func Store(r *web.Request) *web.Response {
 
 	team := middleware.CallerFrom(r).Team
 
+	tagsJSON, err := json.Marshal(actions.NormalizeTags(form.Tags))
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	device := models.Device{
 		TeamID:          team.ID,
 		UID:             uid,
@@ -118,6 +133,7 @@ func Store(r *web.Request) *web.Response {
 		FirmwareVersion: firmware,
 		FunctionsJSON:   "[]",
 		MetadataJSON:    metaJSON,
+		TagsJSON:        string(tagsJSON),
 	}
 	if err := model.Create(r, &device); err != nil {
 		return web.Fail(err)
@@ -173,6 +189,13 @@ func Update(r *web.Request) *web.Response {
 			return web.Fail(err)
 		}
 		updates["functions_json"] = string(b)
+	}
+	if tags, ok := form.Tags.Get(); ok {
+		b, err := json.Marshal(actions.NormalizeTags(tags))
+		if err != nil {
+			return web.Fail(err)
+		}
+		updates["tags_json"] = string(b)
 	}
 	if meta, ok := form.Metadata.Get(); ok {
 		b, err := json.Marshal(meta)
