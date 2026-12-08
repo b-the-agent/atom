@@ -1,0 +1,265 @@
+package eventbus
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"app/models"
+)
+
+var (
+	ErrDeviceOffline   = errors.New("device is offline")
+	ErrFunctionTimeout = errors.New("function invocation timed out")
+)
+
+type PresenceEvent struct {
+	DeviceID int64  `json:"device_id"`
+	UID      string `json:"uid"`
+	Online   bool   `json:"online"`
+}
+
+type FunctionCall struct {
+	CallID string `json:"call_id"`
+	Name   string `json:"name"`
+	Arg    string `json:"arg"`
+}
+
+type FunctionResult struct {
+	CallID      string `json:"call_id"`
+	ReturnValue any    `json:"return_value"`
+	Error       string `json:"error,omitempty"`
+}
+
+type Subscriber struct {
+	ID        string
+	Events    chan models.DeviceEvent
+	Presence  chan PresenceEvent
+	Functions chan FunctionCall
+
+	deviceID  *int64
+	deviceUID string
+
+	mu   sync.RWMutex
+	subs map[string]string
+}
+
+func (s *Subscriber) DeviceID() *int64 {
+	return s.deviceID
+}
+
+func (s *Subscriber) DeviceUID() string {
+	return s.deviceUID
+}
+
+func (s *Subscriber) matches(ev models.DeviceEvent) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for prefix, fleet := range s.subs {
+		if fleet != "" && ev.Fleet != fleet {
+			continue
+		}
+		if MatchPrefix(prefix, ev.Name) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func MatchPrefix(prefix, name string) bool {
+	if prefix == "" || prefix == "*" {
+		return true
+	}
+
+	return strings.HasPrefix(name, prefix)
+}
+
+type Hub struct {
+	mu           sync.RWMutex
+	subscribers  map[string]*Subscriber
+	deviceConns  map[int64]map[string]*Subscriber
+	pendingCalls map[string]chan FunctionResult
+}
+
+func New() *Hub {
+	return &Hub{
+		subscribers:  make(map[string]*Subscriber),
+		deviceConns:  make(map[int64]map[string]*Subscriber),
+		pendingCalls: make(map[string]chan FunctionResult),
+	}
+}
+
+func (h *Hub) Register(deviceID *int64, deviceUID string) *Subscriber {
+	sub := &Subscriber{
+		ID:        randomID("cli_"),
+		Events:    make(chan models.DeviceEvent, 64),
+		Presence:  make(chan PresenceEvent, 32),
+		Functions: make(chan FunctionCall, 16),
+		deviceID:  deviceID,
+		deviceUID: deviceUID,
+		subs:      make(map[string]string),
+	}
+
+	h.mu.Lock()
+	h.subscribers[sub.ID] = sub
+	if deviceID != nil {
+		if h.deviceConns[*deviceID] == nil {
+			h.deviceConns[*deviceID] = make(map[string]*Subscriber)
+		}
+		h.deviceConns[*deviceID][sub.ID] = sub
+	}
+	h.mu.Unlock()
+
+	return sub
+}
+
+func (h *Hub) Unregister(sub *Subscriber) (wentOffline bool) {
+	h.mu.Lock()
+	delete(h.subscribers, sub.ID)
+	if sub.deviceID != nil {
+		conns := h.deviceConns[*sub.deviceID]
+		delete(conns, sub.ID)
+		if len(conns) == 0 {
+			delete(h.deviceConns, *sub.deviceID)
+			wentOffline = true
+		}
+	}
+	h.mu.Unlock()
+
+	return wentOffline
+}
+
+func (h *Hub) Subscribe(sub *Subscriber, prefix, fleet string) {
+	sub.mu.Lock()
+	sub.subs[prefix] = fleet
+	sub.mu.Unlock()
+}
+
+func (h *Hub) Unsubscribe(sub *Subscriber, prefix string) {
+	sub.mu.Lock()
+	delete(sub.subs, prefix)
+	sub.mu.Unlock()
+}
+
+func (h *Hub) Publish(ev models.DeviceEvent) {
+	h.mu.RLock()
+	subs := make([]*Subscriber, 0, len(h.subscribers))
+	for _, s := range h.subscribers {
+		subs = append(subs, s)
+	}
+	h.mu.RUnlock()
+
+	for _, s := range subs {
+		if !s.matches(ev) {
+			continue
+		}
+		select {
+		case s.Events <- ev:
+		default:
+		}
+	}
+}
+
+func (h *Hub) BroadcastPresence(p PresenceEvent) {
+	h.mu.RLock()
+	subs := make([]*Subscriber, 0, len(h.subscribers))
+	for _, s := range h.subscribers {
+		subs = append(subs, s)
+	}
+	h.mu.RUnlock()
+
+	for _, s := range subs {
+		select {
+		case s.Presence <- p:
+		default:
+		}
+	}
+}
+
+func (h *Hub) IsDeviceOnline(deviceID int64) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	return len(h.deviceConns[deviceID]) > 0
+}
+
+func (h *Hub) CallFunction(ctx context.Context, deviceID int64, name, arg string, timeout time.Duration) (FunctionResult, error) {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+
+	h.mu.Lock()
+	var target *Subscriber
+	for _, s := range h.deviceConns[deviceID] {
+		target = s
+		break
+	}
+	if target == nil {
+		h.mu.Unlock()
+		return FunctionResult{}, ErrDeviceOffline
+	}
+
+	callID := randomID("call_")
+	respCh := make(chan FunctionResult, 1)
+	h.pendingCalls[callID] = respCh
+	h.mu.Unlock()
+
+	defer func() {
+		h.mu.Lock()
+		delete(h.pendingCalls, callID)
+		h.mu.Unlock()
+	}()
+
+	call := FunctionCall{
+		CallID: callID,
+		Name:   name,
+		Arg:    arg,
+	}
+
+	select {
+	case target.Functions <- call:
+	case <-ctx.Done():
+		return FunctionResult{}, ctx.Err()
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case res := <-respCh:
+		return res, nil
+	case <-timer.C:
+		return FunctionResult{CallID: callID}, ErrFunctionTimeout
+	case <-ctx.Done():
+		return FunctionResult{CallID: callID}, ctx.Err()
+	}
+}
+
+func (h *Hub) ResolveFunctionCall(res FunctionResult) bool {
+	h.mu.RLock()
+	ch, ok := h.pendingCalls[res.CallID]
+	h.mu.RUnlock()
+	if !ok {
+		return false
+	}
+
+	select {
+	case ch <- res:
+		return true
+	default:
+		return false
+	}
+}
+
+func randomID(prefix string) string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+
+	return prefix + hex.EncodeToString(b[:])
+}

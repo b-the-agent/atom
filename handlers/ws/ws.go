@@ -1,0 +1,324 @@
+package ws
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+
+	"app/actions"
+	"app/eventbus"
+	"app/middleware"
+	"app/models"
+	"app/services"
+)
+
+type clientFrame struct {
+	Type            string          `json:"type"`
+	Prefix          string          `json:"prefix,omitempty"`
+	Fleet           string          `json:"fleet,omitempty"`
+	Name            string          `json:"name,omitempty"`
+	Data            json.RawMessage `json:"data,omitempty"`
+	Private         bool            `json:"private,omitempty"`
+	Variables       map[string]any  `json:"variables,omitempty"`
+	Functions       []string        `json:"functions,omitempty"`
+	FirmwareVersion string          `json:"firmware_version,omitempty"`
+	Key             string          `json:"key,omitempty"`
+	Value           any             `json:"value,omitempty"`
+	CallID          string          `json:"call_id,omitempty"`
+	ReturnValue     any             `json:"return_value,omitempty"`
+	Error           string          `json:"error,omitempty"`
+}
+
+func Handler() http.Handler {
+	return http.HandlerFunc(serveWS)
+}
+
+func serveWS(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	token, ok := middleware.TokenFromContext(ctx)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true,
+	})
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+
+	var device *models.Device
+	var deviceUID string
+	if token.DeviceID != nil {
+		d, err := model.Find[models.Device](ctx, *token.DeviceID)
+		if err != nil {
+			_ = wsjson.Write(ctx, conn, map[string]any{
+				"type":    "error",
+				"message": "device not found",
+			})
+			return
+		}
+		device = &d
+		deviceUID = d.UID
+	}
+
+	bus := services.From(ctx).Bus
+	sub := bus.Register(token.DeviceID, deviceUID)
+	appCtx := context.WithoutCancel(ctx)
+
+	if device != nil {
+		markDeviceOnline(appCtx, bus, device, true)
+	}
+
+	defer func() {
+		wentOffline := bus.Unregister(sub)
+		if wentOffline && device != nil {
+			markDeviceOnline(appCtx, bus, device, false)
+		}
+	}()
+
+	writeCh := make(chan any, 32)
+	send := func(frame any) {
+		select {
+		case writeCh <- frame:
+		default:
+		}
+	}
+
+	connected := map[string]any{
+		"type":      "connected",
+		"client_id": sub.ID,
+	}
+	if device != nil {
+		connected["device_id"] = device.ID
+	}
+	send(connected)
+
+	connCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	go writeLoop(connCtx, conn, sub, writeCh, cancel)
+
+	for {
+		var frame clientFrame
+		if err := wsjson.Read(connCtx, conn, &frame); err != nil {
+			return
+		}
+
+		handleFrame(appCtx, bus, sub, token, device, frame, send)
+	}
+}
+
+func writeLoop(ctx context.Context, conn *websocket.Conn, sub *eventbus.Subscriber, writeCh <-chan any, cancel context.CancelFunc) {
+	defer cancel()
+
+	writeFrame := func(payload any) bool {
+		wCtx, wCancel := context.WithTimeout(ctx, 10*time.Second)
+		defer wCancel()
+
+		return wsjson.Write(wCtx, conn, payload) == nil
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case frame := <-writeCh:
+			if !writeFrame(frame) {
+				return
+			}
+		case ev := <-sub.Events:
+			if !writeFrame(map[string]any{
+				"type":  "event",
+				"event": ev,
+			}) {
+				return
+			}
+		case p := <-sub.Presence:
+			if !writeFrame(map[string]any{
+				"type":      "presence",
+				"device_id": p.DeviceID,
+				"uid":       p.UID,
+				"online":    p.Online,
+			}) {
+				return
+			}
+		case call := <-sub.Functions:
+			if !writeFrame(map[string]any{
+				"type":    "function.call",
+				"call_id": call.CallID,
+				"name":    call.Name,
+				"arg":     call.Arg,
+			}) {
+				return
+			}
+		}
+	}
+}
+
+func handleFrame(
+	ctx context.Context,
+	bus *eventbus.Hub,
+	sub *eventbus.Subscriber,
+	token models.APIToken,
+	device *models.Device,
+	frame clientFrame,
+	send func(any),
+) {
+	switch frame.Type {
+	case "ping":
+		send(map[string]any{"type": "pong"})
+
+	case "subscribe":
+		bus.Subscribe(sub, frame.Prefix, frame.Fleet)
+
+	case "unsubscribe":
+		bus.Unsubscribe(sub, frame.Prefix)
+
+	case "publish":
+		if frame.Name == "" {
+			send(errorFrame("event name is required"))
+			return
+		}
+
+		fleet := frame.Fleet
+		sourceName := token.Name
+		var sourceDeviceID *int64
+		if device != nil {
+			sourceDeviceID = &device.ID
+			sourceName = device.Name
+			if fleet == "" {
+				fleet = device.Fleet
+			}
+		}
+
+		_, err := actions.PublishEvent(ctx, actions.PublishEventInput{
+			Name:           frame.Name,
+			Data:           decodeEventData(frame.Data),
+			SourceDeviceID: sourceDeviceID,
+			SourceName:     sourceName,
+			Fleet:          fleet,
+			Private:        frame.Private,
+		})
+		if err != nil {
+			send(errorFrame("failed to publish event"))
+		}
+
+	case "device.hello":
+		if device == nil {
+			send(errorFrame("device.hello requires a device-scoped token"))
+			return
+		}
+
+		now := date.Now(ctx)
+		updates := db.Values{
+			"online":       true,
+			"last_seen_at": &now,
+		}
+		if frame.FirmwareVersion != "" {
+			updates["firmware_version"] = frame.FirmwareVersion
+			device.FirmwareVersion = frame.FirmwareVersion
+		}
+		if frame.Functions != nil {
+			encoded, err := json.Marshal(frame.Functions)
+			if err == nil {
+				updates["functions_json"] = string(encoded)
+				device.FunctionsJSON = string(encoded)
+			}
+		}
+
+		if err := model.Update(ctx, device, updates); err != nil {
+			send(errorFrame("failed to update device state"))
+			return
+		}
+
+		for k, v := range frame.Variables {
+			if k == "" {
+				continue
+			}
+			_, _ = actions.UpsertVariable(ctx, device.ID, k, v)
+		}
+
+		bus.BroadcastPresence(eventbus.PresenceEvent{
+			DeviceID: device.ID,
+			UID:      device.UID,
+			Online:   true,
+		})
+
+	case "variable.set":
+		if device == nil {
+			send(errorFrame("variable.set requires a device-scoped token"))
+			return
+		}
+		if frame.Key == "" {
+			send(errorFrame("variable key is required"))
+			return
+		}
+		if _, err := actions.UpsertVariable(ctx, device.ID, frame.Key, frame.Value); err != nil {
+			send(errorFrame("failed to save variable"))
+		}
+
+	case "function.result":
+		if frame.CallID == "" {
+			send(errorFrame("call_id is required"))
+			return
+		}
+		bus.ResolveFunctionCall(eventbus.FunctionResult{
+			CallID:      frame.CallID,
+			ReturnValue: frame.ReturnValue,
+			Error:       frame.Error,
+		})
+
+	default:
+		send(errorFrame("unknown frame type"))
+	}
+}
+
+func markDeviceOnline(ctx context.Context, bus *eventbus.Hub, device *models.Device, online bool) {
+	now := date.Now(ctx)
+	err := model.Update(ctx, device, db.Values{
+		"online":       online,
+		"last_seen_at": &now,
+	})
+	var notFound *db.NotFoundError
+	if err != nil && !errors.As(err, &notFound) {
+		return
+	}
+
+	device.Online = online
+	device.LastSeenAt = &now
+	bus.BroadcastPresence(eventbus.PresenceEvent{
+		DeviceID: device.ID,
+		UID:      device.UID,
+		Online:   online,
+	})
+}
+
+func decodeEventData(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+
+	return string(raw)
+}
+
+func errorFrame(message string) map[string]any {
+	return map[string]any{
+		"type":    "error",
+		"message": message,
+	}
+}
