@@ -1,0 +1,334 @@
+package feature_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+
+	"app/actions"
+	"app/models"
+	"app/tests"
+)
+
+type fleetResp struct {
+	Fleet       models.Fleet           `json:"fleet"`
+	Deployments []models.OTADeployment `json:"deployments"`
+}
+
+type fleetListResp struct {
+	Fleets []models.Fleet `json:"fleets"`
+}
+
+func TestFleetsAreTeamScopedRecords(t *testing.T) {
+	client := tests.New(t)
+	team, _ := newTeam(t, client.Context())
+	other, _ := newTeam(t, client.Context())
+	authed := client.WithToken(newToken(t, client.Context(), team, models.TokenScopeAdmin))
+	otherAuthed := client.WithToken(newToken(t, client.Context(), other, models.TokenScopeAdmin))
+
+	created := authed.PostJSON("/api/v1/fleets", map[string]any{
+		"name": "greenhouse", "description": "Soil sensors", "platform": "esp32",
+	}).AssertCreated().JSON[fleetResp]()
+	if created.Fleet.Name != "greenhouse" || created.Fleet.Platform != "esp32" {
+		t.Fatalf("unexpected fleet: %+v", created.Fleet)
+	}
+	authed.PostJSON("/api/v1/fleets", map[string]any{"name": "greenhouse"}).AssertStatus(http.StatusUnprocessableEntity)
+	authed.PostJSON("/api/v1/fleets", map[string]any{"name": "a/b"}).AssertStatus(http.StatusUnprocessableEntity)
+
+	// Naming a fleet that doesn't exist yet creates it, as plain labels used to work.
+	authed.PostJSON("/api/v1/devices", map[string]any{"name": "probe", "fleet": "lab"}).AssertCreated()
+
+	listed := authed.GetJSON("/api/v1/fleets").AssertOK().JSON[fleetListResp]()
+	if len(listed.Fleets) != 2 || listed.Fleets[0].Name != "greenhouse" || listed.Fleets[1].Name != "lab" || listed.Fleets[1].DeviceCount != 1 {
+		t.Fatalf("unexpected fleets: %+v", listed.Fleets)
+	}
+
+	otherAuthed.GetJSON("/api/v1/fleets/greenhouse").AssertNotFound()
+	otherAuthed.PatchJSON("/api/v1/fleets/greenhouse", map[string]any{"description": "mine"}).AssertNotFound()
+	if n := len(otherAuthed.GetJSON("/api/v1/fleets").AssertOK().JSON[fleetListResp]().Fleets); n != 0 {
+		t.Fatalf("other team sees %d fleets", n)
+	}
+}
+
+func TestReleasingFleetFirmwareUpdatesEligibleDevices(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	team, _ := newTeam(t, ctx)
+	authed := client.WithToken(newToken(t, ctx, team, models.TokenScopeAdmin))
+
+	newDevice := func(name, fleet, platform, version string, development bool) models.Device {
+		t.Helper()
+		if _, err := actions.EnsureFleet(ctx, team.ID, fleet); err != nil {
+			t.Fatal(err)
+		}
+		d := models.Device{
+			TeamID: team.ID, UID: "dev_" + name, Name: name, Fleet: fleet,
+			Platform: platform, FirmwareVersion: version, Development: development,
+		}
+		if err := model.Create(ctx, &d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	newFleetRelease := func(version, fleet, platform string) models.FirmwareRelease {
+		t.Helper()
+		r := models.FirmwareRelease{
+			TeamID: team.ID, UID: "rel_" + fleet + version, Version: version, Platform: platform,
+			Fleet: fleet, Filename: "fw.bin", StoragePath: "firmware/x.bin", SHA256: "00",
+		}
+		if err := model.Create(ctx, &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	behind := newDevice("behind", "lab", "esp32", "1.0.0", false)
+	newDevice("dev-board", "lab", "esp32", "1.0.0", true)
+	newDevice("current", "lab", "generic", "2.0.0", false)
+	newDevice("wrong-chip", "lab", "argon", "1.0.0", false)
+	newcomer := newDevice("newcomer", "attic", "esp32", "0.1.0", false)
+	release := newFleetRelease("2.0.0", "lab", "esp32")
+
+	released := authed.PutJSON("/api/v1/fleets/lab/firmware", map[string]any{"release_id": release.ID}).
+		AssertOK().JSON[fleetResp]()
+	if len(released.Deployments) != 1 || released.Deployments[0].DeviceID != behind.ID {
+		t.Fatalf("expected one deployment for %d, got %+v", behind.ID, released.Deployments)
+	}
+	f := released.Fleet
+	if f.FirmwareReleaseID == nil || *f.FirmwareReleaseID != release.ID || f.DeviceCount != 4 || f.UpToDateCount != 1 || f.DevelopmentCount != 1 {
+		t.Fatalf("unexpected fleet after release: %+v", f)
+	}
+
+	// A device moved into the fleet picks up its release.
+	moved := authed.PostJSON("/api/v1/fleets/lab/devices", map[string]any{"device_ids": []int64{newcomer.ID}}).
+		AssertOK().JSON[fleetResp]()
+	if len(moved.Deployments) != 1 || moved.Deployments[0].DeviceID != newcomer.ID {
+		t.Fatalf("expected the moved device to update, got %+v", moved.Deployments)
+	}
+
+	// Reconnecting with an update on its way, or after this release already failed, queues nothing more.
+	if dep, err := actions.SyncDeviceFirmware(ctx, behind); err != nil || dep != nil {
+		t.Fatalf("expected no second deployment while one is pending, got %+v, %v", dep, err)
+	}
+	started := db.Values{"status": models.OTAStatusFailed, "started_at": time.Now().UTC()}
+	if _, err := db.Table("ota_deployments").WhereEq("device_id", behind.ID).Update(ctx, started); err != nil {
+		t.Fatal(err)
+	}
+	if dep, err := actions.SyncDeviceFirmware(ctx, behind); err != nil || dep != nil {
+		t.Fatalf("expected a failed release not to be retried, got %+v, %v", dep, err)
+	}
+
+	// Becoming a development device withdraws a queued update; leaving development queues it again.
+	authed.PatchJSON(fmt.Sprintf("/api/v1/devices/%d", newcomer.ID), map[string]any{"development": true}).AssertOK()
+	withdrawn, err := model.Find[models.OTADeployment](ctx, moved.Deployments[0].ID)
+	if err != nil || withdrawn.Status != models.OTAStatusFailed {
+		t.Fatalf("expected the queued update to be withdrawn, got %q (%v)", withdrawn.Status, err)
+	}
+	authed.PatchJSON(fmt.Sprintf("/api/v1/devices/%d", newcomer.ID), map[string]any{"development": false}).AssertOK()
+	requeued, err := model.Query[models.OTADeployment]().WhereEq("device_id", newcomer.ID).WhereEq("status", models.OTAStatusPending).Count(ctx)
+	if err != nil || requeued != 1 {
+		t.Fatalf("expected the update to be queued again, got %d (%v)", requeued, err)
+	}
+
+	// Firmware for another platform can't be released to a fleet that names its platform.
+	authed.PatchJSON("/api/v1/fleets/lab", map[string]any{"platform": "argon"}).AssertOK()
+	authed.PutJSON("/api/v1/fleets/lab/firmware", map[string]any{"release_id": release.ID}).
+		AssertStatus(http.StatusUnprocessableEntity)
+
+	cleared := authed.PatchJSON("/api/v1/fleets/lab", map[string]any{"platform": "", "description": ""}).AssertOK().JSON[fleetResp]()
+	if cleared.Fleet.Platform != "" {
+		t.Fatalf("expected the platform to clear, got %q", cleared.Fleet.Platform)
+	}
+
+	unreleased := authed.DeleteJSON("/api/v1/fleets/lab/firmware").AssertOK().JSON[fleetResp]()
+	if unreleased.Fleet.FirmwareReleaseID != nil {
+		t.Fatalf("expected no released firmware, got %v", *unreleased.Fleet.FirmwareReleaseID)
+	}
+}
+
+func TestRenamingAndDeletingFleets(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	team, _ := newTeam(t, ctx)
+	authed := client.WithToken(newToken(t, ctx, team, models.TokenScopeAdmin))
+
+	device := authed.PostJSON("/api/v1/devices", map[string]any{"name": "probe", "fleet": "lab"}).
+		AssertCreated().JSON[deviceCreateResp]().Device
+	release := models.FirmwareRelease{
+		TeamID: team.ID, UID: "rel_1", Version: "1.0.0", Fleet: "lab",
+		Filename: "fw.bin", StoragePath: "firmware/x.bin", SHA256: "00",
+	}
+	if err := model.Create(ctx, &release); err != nil {
+		t.Fatal(err)
+	}
+
+	authed.PatchJSON("/api/v1/fleets/lab", map[string]any{"name": "greenhouse"}).AssertOK()
+	moved := authed.GetJSON(fmt.Sprintf("/api/v1/devices/%d", device.ID)).AssertOK().JSON[deviceResp]()
+	if moved.Device.Fleet != "greenhouse" {
+		t.Fatalf("device stayed in fleet %q", moved.Device.Fleet)
+	}
+	renamed, err := model.Find[models.FirmwareRelease](ctx, release.ID)
+	if err != nil || renamed.Fleet != "greenhouse" {
+		t.Fatalf("release stayed in fleet %q (%v)", renamed.Fleet, err)
+	}
+
+	authed.DeleteJSON("/api/v1/fleets/greenhouse").AssertStatus(http.StatusConflict)
+	authed.DeleteJSON(fmt.Sprintf("/api/v1/devices/%d", device.ID)).AssertNoContent()
+	authed.DeleteJSON("/api/v1/fleets/greenhouse").AssertNoContent()
+	authed.GetJSON("/api/v1/fleets/greenhouse").AssertNotFound()
+
+	orphan, err := model.Find[models.FirmwareRelease](ctx, release.ID)
+	if err != nil || orphan.Fleet != models.DefaultFleet {
+		t.Fatalf("release left in fleet %q (%v)", orphan.Fleet, err)
+	}
+}
+
+func TestDeviceConnectingOnOldFirmwareGetsTheFleetRelease(t *testing.T) {
+	app, srv := startLiveTestServer(t)
+	appCtx := app.Context(context.Background())
+	team, _ := newTeam(t, appCtx)
+
+	fleet, err := actions.EnsureFleet(appCtx, team.ID, "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	device := models.Device{TeamID: team.ID, UID: "dev_hello", Name: "probe", Fleet: "lab", Platform: "esp32", FirmwareVersion: "1.0.0"}
+	if err := model.Create(appCtx, &device); err != nil {
+		t.Fatal(err)
+	}
+	_, deviceToken, err := actions.CreateToken(appCtx, team.ID, "probe", models.TokenScopeDevice, &device.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := models.FirmwareRelease{
+		TeamID: team.ID, UID: "rel_hello", Version: "2.0.0", Platform: "esp32", Fleet: "lab",
+		Filename: "fw.bin", StoragePath: "firmware/x.bin", SHA256: "00",
+	}
+	if err := model.Create(appCtx, &release); err != nil {
+		t.Fatal(err)
+	}
+	// Released without queuing anything, so only the hello can start the update...
+	if err := model.Update(appCtx, &fleet, db.Values{"firmware_release_id": &release.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/ws?token="+deviceToken, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	readFrameOfType(t, ctx, conn, "connected")
+	if err := wsjson.Write(ctx, conn, map[string]any{"type": "device.hello", "firmware_version": "1.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+
+	update := readFrameOfType(t, ctx, conn, "ota.update")
+	if update["version"] != "2.0.0" {
+		t.Fatalf("expected an update to 2.0.0, got %+v", update)
+	}
+
+	// The device flashes, then comes back on its old firmware: the update failed, and isn't retried.
+	if _, err := db.Table("ota_deployments").WhereEq("device_id", device.ID).
+		Update(appCtx, db.Values{"status": models.OTAStatusRebooting, "started_at": time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	conn.CloseNow()
+	conn, _, err = websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/ws?token="+deviceToken, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	readFrameOfType(t, ctx, conn, "connected")
+	if err := wsjson.Write(ctx, conn, map[string]any{"type": "device.hello", "firmware_version": "1.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	// Frames are handled in order, so the pong means the hello was handled...
+	if err := wsjson.Write(ctx, conn, map[string]any{"type": "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	readFrameOfType(t, ctx, conn, "pong")
+
+	deployments, err := model.Query[models.OTADeployment]().WhereEq("device_id", device.ID).Get(appCtx)
+	if err != nil || len(deployments) != 1 || deployments[0].Status != models.OTAStatusFailed {
+		t.Fatalf("expected one failed deployment, got %+v (%v)", deployments, err)
+	}
+}
+
+func TestRolloutsDecideAFleetsFirmwareUntilTheyFinish(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	team, _ := newTeam(t, ctx)
+	authed := client.WithToken(newToken(t, ctx, team, models.TokenScopeAdmin))
+
+	v1 := newRelease(t, ctx, team, "1.0.0", "home")
+	v2 := newRelease(t, ctx, team, "2.0.0", "home")
+	probe := authed.PostJSON("/api/v1/devices", map[string]any{
+		"name": "probe", "fleet": "home", "platform": "esp32", "firmware_version": "1.0.0",
+	}).AssertCreated().JSON[deviceCreateResp]().Device
+	bench := authed.PostJSON("/api/v1/devices", map[string]any{
+		"name": "bench", "fleet": "home", "platform": "esp32", "firmware_version": "0.9.0",
+	}).AssertCreated().JSON[deviceCreateResp]().Device
+	authed.PatchJSON(fmt.Sprintf("/api/v1/devices/%d", bench.ID), map[string]any{"development": true}).AssertOK()
+	authed.PutJSON("/api/v1/fleets/home/firmware", map[string]any{"release_id": v1.ID}).AssertOK()
+
+	rollout := authed.PostJSON("/api/v1/rollouts", map[string]any{
+		"release_id": v2.ID, "fleet": "home", "waves": []map[string]any{{"rest": true, "checks": []string{"came_back"}}},
+	}).AssertCreated().JSON[rolloutResp]().Rollout
+	if members := rollout.Waves[0].Members; len(members) != 1 || members[0].DeviceID != probe.ID {
+		t.Fatalf("the rollout should skip the development device: %+v", members)
+	}
+	authed.PutJSON("/api/v1/fleets/home/firmware", map[string]any{"release_id": v1.ID}).AssertStatus(http.StatusUnprocessableEntity)
+
+	// Mid-rollout, a device on the new release isn't sent back to the fleet's old one.
+	installed(t, ctx, team, probe.ID, "2.0.0")
+	updated, err := model.Find[models.Device](ctx, probe.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dep, err := actions.SyncDeviceFirmware(ctx, updated); err != nil || dep != nil {
+		t.Fatalf("expected no deployment during the rollout, got %+v, %v", dep, err)
+	}
+
+	if err := actions.EvaluateRollout(ctx, rollout.ID); err != nil {
+		t.Fatal(err)
+	}
+	fleet := authed.GetJSON("/api/v1/fleets/home").AssertOK().JSON[fleetResp]().Fleet
+	if fleet.FirmwareReleaseID == nil || *fleet.FirmwareReleaseID != v2.ID {
+		t.Fatalf("expected the finished rollout's release to become the fleet's, got %v", fleet.FirmwareReleaseID)
+	}
+}
+
+func TestAbortingARolloutPutsTheFleetBackOnItsRelease(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	team, _ := newTeam(t, ctx)
+	authed := client.WithToken(newToken(t, ctx, team, models.TokenScopeAdmin))
+
+	v1 := newRelease(t, ctx, team, "1.0.0", "home")
+	v2 := newRelease(t, ctx, team, "2.0.0", "home")
+	probe := authed.PostJSON("/api/v1/devices", map[string]any{
+		"name": "probe", "fleet": "home", "platform": "esp32", "firmware_version": "1.0.0",
+	}).AssertCreated().JSON[deviceCreateResp]().Device
+	authed.PutJSON("/api/v1/fleets/home/firmware", map[string]any{"release_id": v1.ID}).AssertOK()
+
+	rollout := authed.PostJSON("/api/v1/rollouts", map[string]any{
+		"release_id": v2.ID, "fleet": "home", "waves": []map[string]any{{"devices": []string{"probe"}, "checks": []string{"manual"}}},
+	}).AssertCreated().JSON[rolloutResp]().Rollout
+	installed(t, ctx, team, probe.ID, "2.0.0")
+	authed.PostJSON(fmt.Sprintf("/api/v1/rollouts/%d/abort", rollout.ID), map[string]any{}).AssertOK()
+
+	latest, err := model.Query[models.OTADeployment]().WhereEq("device_id", probe.ID).OrderByDesc("id").First(ctx)
+	if err != nil || latest.ReleaseID != v1.ID || latest.Status != models.OTAStatusPending {
+		t.Fatalf("expected the device to be sent back to 1.0.0, got %+v (%v)", latest, err)
+	}
+}

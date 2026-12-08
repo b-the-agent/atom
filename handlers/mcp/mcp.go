@@ -128,7 +128,8 @@ func initialize(r *web.Request, requested string) map[string]any {
 		"serverInfo":      map[string]any{"name": "atom", "title": "Atom", "version": laravel.Version},
 		"instructions": fmt.Sprintf("Atom is an IoT device cloud. You are connected to the team %q as %s, and every tool acts on that team only. "+
 			"Devices hold variables, expose functions you can call while they are online, publish events, and stream telemetry. "+
-			"Firmware releases deploy to one device or a whole fleet over the air. "+
+			"Devices belong to fleets, Atom's equivalent of Particle products: firmware released to a fleet installs on every device in it except development devices. "+
+			"Firmware releases also deploy to one device or a whole fleet over the air. "+
 			"Start with list_devices; get_device returns what a device reports about itself. "+
 			"call_api reaches any Atom API route the other tools do not cover.",
 			caller.Team.Name, caller.Name()),

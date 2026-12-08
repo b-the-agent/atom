@@ -6,6 +6,8 @@ export type Device = {
     platform: string;
     firmware_version: string;
     online: boolean;
+    /** Keeps the firmware flashed to it instead of its fleet's released firmware. */
+    development: boolean;
     last_seen_at: string | null;
     functions: string[];
     variables: Record<string, unknown>;
@@ -58,6 +60,42 @@ export type FirmwareRelease = {
     notes: string;
     created_at: string;
     updated_at: string;
+};
+
+/** A group of devices that share a platform and released firmware, like a Particle product. */
+export type Fleet = {
+    id: number;
+    name: string;
+    description: string;
+    platform: string;
+    firmware_release_id: number | null;
+    firmware_release?: FirmwareRelease;
+    device_count: number;
+    online_count: number;
+    up_to_date_count: number;
+    development_count: number;
+    created_at: string;
+    updated_at: string;
+};
+
+export type FleetInput = {
+    name: string;
+    description: string;
+    platform: string;
+};
+
+export type FleetsProps = {
+    fleets: Fleet[];
+};
+
+export type FleetShowProps = {
+    fleet: Fleet;
+    devices: Device[];
+    otherDevices: Pick<Device, 'id' | 'uid' | 'name' | 'fleet'>[];
+    releases: FirmwareRelease[];
+    deployments: OtaDeployment[];
+    /** A rollout still offering a release to this fleet; it decides the fleet's firmware until it finishes. */
+    rollout: Rollout | null;
 };
 
 export type OtaStatus =
@@ -184,6 +222,7 @@ export type UpdateDeviceInput = {
     platform?: string;
     firmware_version?: string;
     tags?: string[];
+    development?: boolean;
     metadata?: Record<string, unknown>;
 };
 

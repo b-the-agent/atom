@@ -32,7 +32,7 @@ type StoreDevice struct {
 func (f *StoreDevice) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Name, rule.Required, rule.Max(120)),
-		rule.Field(&f.Fleet, rule.Max(80)),
+		rule.Field(&f.Fleet, rule.Max(80), rule.Regex(models.FleetNamePattern)),
 		rule.Field(&f.Platform, rule.Max(80)),
 		rule.Field(&f.FirmwareVersion, rule.Max(64)),
 	)
@@ -43,6 +43,7 @@ type UpdateDevice struct {
 	Fleet           validation.Sometimes[string]         `json:"fleet"`
 	Platform        validation.Sometimes[string]         `json:"platform"`
 	FirmwareVersion validation.Sometimes[string]         `json:"firmware_version"`
+	Development     validation.Sometimes[bool]           `json:"development"`
 	Functions       validation.Sometimes[[]string]       `json:"functions"`
 	Tags            validation.Sometimes[[]string]       `json:"tags"`
 	Metadata        validation.Sometimes[map[string]any] `json:"metadata"`
@@ -51,7 +52,7 @@ type UpdateDevice struct {
 func (f *UpdateDevice) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Name, rule.Required, rule.Max(120)),
-		rule.Field(&f.Fleet, rule.Required, rule.Max(80)),
+		rule.Field(&f.Fleet, rule.Required, rule.Max(80), rule.Regex(models.FleetNamePattern)),
 		rule.Field(&f.Platform, rule.Required, rule.Max(80)),
 		rule.Field(&f.FirmwareVersion, rule.Required, rule.Max(64)),
 	)
@@ -97,9 +98,11 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	fleet := form.Fleet
-	if fleet == "" {
-		fleet = "default"
+	team := middleware.CallerFrom(r).Team
+
+	fleet, err := actions.EnsureFleet(r, team.ID, form.Fleet)
+	if err != nil {
+		return web.Fail(err)
 	}
 	platform := form.Platform
 	if platform == "" {
@@ -117,8 +120,6 @@ func Store(r *web.Request) *web.Response {
 		}
 	}
 
-	team := middleware.CallerFrom(r).Team
-
 	tagsJSON, err := json.Marshal(actions.NormalizeTags(form.Tags))
 	if err != nil {
 		return web.Fail(err)
@@ -128,7 +129,7 @@ func Store(r *web.Request) *web.Response {
 		TeamID:          team.ID,
 		UID:             uid,
 		Name:            form.Name,
-		Fleet:           fleet,
+		Fleet:           fleet.Name,
 		Platform:        platform,
 		FirmwareVersion: firmware,
 		FunctionsJSON:   "[]",
@@ -181,6 +182,20 @@ func Update(r *web.Request) *web.Response {
 		"fleet":            form.Fleet,
 		"platform":         form.Platform,
 		"firmware_version": form.FirmwareVersion,
+		"development":      form.Development,
+	}
+
+	fleet, moving := form.Fleet.Get()
+	moving = moving && fleet != device.Fleet
+	if moving {
+		if _, err := actions.EnsureFleet(r, device.TeamID, fleet); err != nil {
+			return web.Fail(err)
+		}
+	}
+	if development, ok := form.Development.Get(); moving || (ok && development && !device.Development) {
+		if err := actions.WithdrawTargetFirmware(r, device); err != nil {
+			return web.Fail(err)
+		}
 	}
 
 	if fns, ok := form.Functions.Get(); ok {
@@ -211,6 +226,9 @@ func Update(r *web.Request) *web.Response {
 
 	updated, err := middleware.Scoped[models.Device](r).Find(r, device.ID)
 	if err != nil {
+		return web.Fail(err)
+	}
+	if _, err := actions.SyncDeviceFirmware(r, updated); err != nil {
 		return web.Fail(err)
 	}
 	if err := actions.HydrateDevice(r, &updated); err != nil {

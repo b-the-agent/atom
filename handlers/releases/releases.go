@@ -35,7 +35,7 @@ func (f *StoreRelease) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Version, rule.Required, rule.Max(64)),
 		rule.Field(&f.Platform, rule.Max(80)),
-		rule.Field(&f.Fleet, rule.Max(80)),
+		rule.Field(&f.Fleet, rule.Max(80), rule.Regex(models.FleetNamePattern)),
 	)
 }
 
@@ -101,9 +101,10 @@ func Store(r *web.Request) *web.Response {
 	if platform == "" {
 		platform = "esp32"
 	}
-	fleet := form.Fleet
-	if fleet == "" {
-		fleet = "default"
+	fleet, err := actions.EnsureFleet(r, middleware.CallerFrom(r).Team.ID, form.Fleet)
+	if err != nil {
+		_ = disk.Delete(r, storagePath)
+		return web.Fail(err)
 	}
 	filename := upload.Name
 	if filename == "" {
@@ -115,7 +116,7 @@ func Store(r *web.Request) *web.Response {
 		UID:         uid,
 		Version:     form.Version,
 		Platform:    platform,
-		Fleet:       fleet,
+		Fleet:       fleet.Name,
 		Filename:    filename,
 		StoragePath: storagePath,
 		SHA256:      hex.EncodeToString(hasher.Sum(nil)),

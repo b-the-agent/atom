@@ -30,6 +30,7 @@
     import UploadReleaseDialog from '@/components/UploadReleaseDialog.svelte';
     import AppShell, { type Section } from '@/layouts/AppShell.svelte';
     import { deleteFirmwareRelease, rolloutFleetOta } from '@/lib/api';
+    import { fleetHref } from '@/lib/fleets';
     import { copyToClipboard, formatBytes, formatRelativeTime, shortSha } from '@/lib/format';
     import { applyOtaFrame, isOtaActive, otaLabel } from '@/lib/ota';
     import { TelemetrySocket } from '@/lib/ws';
@@ -408,7 +409,15 @@
                                     </Status>
                                 </td>
                                 <td class="font-mono text-xs text-fg-muted">{device.uid}</td>
-                                <td>{device.fleet || 'default'}</td>
+                                <td>
+                                    <a
+                                        href={fleetHref(device.fleet || 'default')}
+                                        use:inertia
+                                        class="underline-offset-4 hover:underline"
+                                    >
+                                        {device.fleet || 'default'}
+                                    </a>
+                                </td>
                                 <td>
                                     <span class="flex gap-1">
                                         {#each device.tags ?? [] as tag (tag)}

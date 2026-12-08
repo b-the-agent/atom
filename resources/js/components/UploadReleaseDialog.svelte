@@ -21,10 +21,17 @@
         open: boolean;
         fleets: string[];
         defaultFleet?: string;
+        defaultPlatform?: string;
         onUploaded: (release: FirmwareRelease) => void;
     }
 
-    let { open = $bindable(), fleets, defaultFleet = 'default', onUploaded }: Props = $props();
+    let {
+        open = $bindable(),
+        fleets,
+        defaultFleet = 'default',
+        defaultPlatform = 'esp32',
+        onUploaded,
+    }: Props = $props();
 
     const platforms = ['esp32', 'esp32-cyd', 'esp32-s3', 'esp8266'];
 
@@ -41,13 +48,13 @@
     $effect(() => {
         if (open) {
             fleet = defaultFleet || 'default';
+            platform = defaultPlatform || 'esp32';
         }
     });
 
     function reset() {
         files = [];
         version = '';
-        platform = 'esp32';
         notes = '';
         error = null;
     }

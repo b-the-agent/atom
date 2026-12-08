@@ -22,7 +22,10 @@ import (
 	"app/handlers/devicevariables"
 	"app/handlers/devicevitals"
 	"app/handlers/eventstream"
+	"app/handlers/fleetdevices"
+	"app/handlers/fleetfirmware"
 	"app/handlers/fleetota"
+	"app/handlers/fleets"
 	"app/handlers/ledgerinstances"
 	"app/handlers/ledgers"
 	"app/handlers/otaapplications"
@@ -100,6 +103,14 @@ func API(route *routing.Router, cfg *config.Config) {
 		operate.Get("/ota", otadeployments.Index)
 		operate.Get("/devices/{device}/ota", deviceota.Index)
 		operate.Post("/devices/{device}/ota", deviceota.Store)
+		operate.Get("/fleets", fleets.Index)
+		operate.Post("/fleets", fleets.Store)
+		operate.Get("/fleets/{fleet}", fleets.Show)
+		operate.Patch("/fleets/{fleet}", fleets.Update)
+		operate.Delete("/fleets/{fleet}", fleets.Destroy)
+		operate.Put("/fleets/{fleet}/firmware", fleetfirmware.Update)
+		operate.Delete("/fleets/{fleet}/firmware", fleetfirmware.Destroy)
+		operate.Post("/fleets/{fleet}/devices", fleetdevices.Store)
 		operate.Post("/fleets/{fleet}/ota", fleetota.Store)
 		operate.Post("/ota/{deployment}/apply", otaapplications.Store)
 

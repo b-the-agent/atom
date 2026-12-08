@@ -8,6 +8,7 @@
     import { inertia, page, router } from '@inertiajs/svelte';
     import ActivityIcon from '@lucide/svelte/icons/activity';
     import BookOpenTextIcon from '@lucide/svelte/icons/book-open-text';
+    import BoxesIcon from '@lucide/svelte/icons/boxes';
     import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
     import CpuIcon from '@lucide/svelte/icons/cpu';
     import PackageIcon from '@lucide/svelte/icons/package';
@@ -34,11 +35,12 @@
 
     let { active, crumbs, connectionState, samePage = false, scope, children }: Props = $props();
 
-    // Ledgers and rollouts are their own pages; the other sections are parts of the dashboard.
-    type NavId = Section | 'ledgers' | 'rollouts';
+    // Fleets, ledgers and rollouts are their own pages; the other sections are parts of the dashboard.
+    type NavId = Section | 'fleets' | 'ledgers' | 'rollouts';
 
     const sections: { id: NavId; label: string; icon: Component; page?: string }[] = [
         { id: 'devices', label: 'Devices', icon: CpuIcon },
+        { id: 'fleets', label: 'Fleets', icon: BoxesIcon, page: '/fleets' },
         { id: 'events', label: 'Events', icon: ActivityIcon },
         { id: 'firmware', label: 'Firmware', icon: PackageIcon },
         { id: 'ledgers', label: 'Ledgers', icon: BookOpenTextIcon, page: '/ledgers' },

@@ -6,21 +6,23 @@ import (
 )
 
 type Device struct {
-	ID              int64      `json:"id"`
-	TeamID          int64      `json:"team_id"`
-	UID             string     `json:"uid"`
-	Name            string     `json:"name"`
-	Fleet           string     `json:"fleet" db:",default"`
-	Platform        string     `json:"platform" db:",default"`
-	FirmwareVersion string     `json:"firmware_version" db:",default"`
-	Online          bool       `json:"online" db:",default"`
-	LastSeenAt      *time.Time `json:"last_seen_at"`
-	FunctionsJSON   string     `json:"-" db:"functions_json,default"`
-	ComponentsJSON  string     `json:"-" db:"components_json,default"`
-	MetadataJSON    string     `json:"-" db:"metadata_json,default"`
-	InfoJSON        string     `json:"-" db:"info_json,default"`
-	TagsJSON        string     `json:"-" db:"tags_json,default"`
-	InfoUpdatedAt   *time.Time `json:"info_updated_at"`
+	ID              int64  `json:"id"`
+	TeamID          int64  `json:"team_id"`
+	UID             string `json:"uid"`
+	Name            string `json:"name"`
+	Fleet           string `json:"fleet" db:",default"`
+	Platform        string `json:"platform" db:",default"`
+	FirmwareVersion string `json:"firmware_version" db:",default"`
+	Online          bool   `json:"online" db:",default"`
+	// A development device keeps the firmware flashed to it instead of its fleet's release.
+	Development    bool       `json:"development" db:",default"`
+	LastSeenAt     *time.Time `json:"last_seen_at"`
+	FunctionsJSON  string     `json:"-" db:"functions_json,default"`
+	ComponentsJSON string     `json:"-" db:"components_json,default"`
+	MetadataJSON   string     `json:"-" db:"metadata_json,default"`
+	InfoJSON       string     `json:"-" db:"info_json,default"`
+	TagsJSON       string     `json:"-" db:"tags_json,default"`
+	InfoUpdatedAt  *time.Time `json:"info_updated_at"`
 	// Reported by the device in device.hello and device.goodbye.
 	VariableTypesJSON    string     `json:"-" db:"variable_types_json,default"`
 	LastResetReason      string     `json:"last_reset_reason" db:",default"`

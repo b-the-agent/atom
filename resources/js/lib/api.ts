@@ -17,7 +17,10 @@ import type {
     DeviceEvent,
     DeviceTelemetry,
     FirmwareRelease,
+    Fleet,
+    FleetInput,
     FunctionCallResponse,
+    OtaDeployment,
     PublishEventInput,
     Rollout,
     RolloutFleetOtaInput,
@@ -212,6 +215,43 @@ export async function rolloutFleetOta(fleet: string, input: RolloutFleetOtaInput
         method: 'POST',
         body: JSON.stringify(input),
     });
+}
+
+function fleetUrl(name: string, rest = ''): string {
+    return `/api/v1/fleets/${encodeURIComponent(name)}${rest}`;
+}
+
+export async function createFleet(input: FleetInput): Promise<Fleet> {
+    const res = await requestJson<{ fleet: Fleet }>('/api/v1/fleets', { method: 'POST', body: JSON.stringify(input) });
+    return res.fleet;
+}
+
+export async function updateFleet(name: string, input: Partial<FleetInput>): Promise<Fleet> {
+    const res = await requestJson<{ fleet: Fleet }>(fleetUrl(name), { method: 'PATCH', body: JSON.stringify(input) });
+    return res.fleet;
+}
+
+export async function deleteFleet(name: string): Promise<void> {
+    await requestJson<void>(fleetUrl(name), { method: 'DELETE' });
+}
+
+export async function releaseFleetFirmware(
+    name: string,
+    releaseId: number,
+): Promise<{ fleet: Fleet; deployments: OtaDeployment[] }> {
+    return requestJson(fleetUrl(name, '/firmware'), { method: 'PUT', body: JSON.stringify({ release_id: releaseId }) });
+}
+
+export async function unreleaseFleetFirmware(name: string): Promise<Fleet> {
+    const res = await requestJson<{ fleet: Fleet }>(fleetUrl(name, '/firmware'), { method: 'DELETE' });
+    return res.fleet;
+}
+
+export async function addDevicesToFleet(
+    name: string,
+    deviceIds: number[],
+): Promise<{ devices: Device[]; deployments: OtaDeployment[] }> {
+    return requestJson(fleetUrl(name, '/devices'), { method: 'POST', body: JSON.stringify({ device_ids: deviceIds }) });
 }
 
 export async function createToken(input: CreateTokenInput): Promise<CreateTokenResponse> {

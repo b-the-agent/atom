@@ -37,6 +37,7 @@ var apiMethods = []string{http.MethodGet, http.MethodPost, http.MethodPut, http.
 
 var (
 	deviceParam  = param{Name: "device", Type: "integer", Description: "The device's numeric ID, from list_devices.", Required: true}
+	fleetParam   = param{Name: "fleet", Type: "string", Description: "The fleet's name, from list_fleets.", Required: true}
 	releaseParam = param{Name: "release", Type: "integer", Description: "The release's numeric ID, from list_releases.", Required: true}
 )
 
@@ -77,13 +78,14 @@ var tools = []tool{
 	{
 		Name: "update_device", Title: "Update a device", Ability: middleware.Operate,
 		Method: http.MethodPatch, Path: "/devices/{device}",
-		Description: "Change a device's name, fleet, platform, firmware version, declared functions, or metadata. Only the fields you pass change.",
+		Description: "Change a device's name, fleet, platform, firmware version, development flag, declared functions, or metadata. Only the fields you pass change.",
 		Params: []param{
 			deviceParam,
 			{Name: "name", Type: "string", Description: "New name."},
 			{Name: "fleet", Type: "string", Description: "Move it to this fleet."},
 			{Name: "platform", Type: "string", Description: "New platform."},
 			{Name: "firmware_version", Type: "string", Description: "New firmware version."},
+			{Name: "development", Type: "boolean", Description: "A development device keeps the firmware flashed to it instead of its fleet's released firmware."},
 			{Name: "functions", Type: "array", Description: "Names of the functions the device exposes."},
 			{Name: "tags", Type: "array", Description: "Replaces the device's tags, such as [\"desk\", \"beta\"]. Rollout waves pick devices by tag."},
 			{Name: "metadata", Type: "object", Description: "Replaces the device's metadata."},
@@ -206,6 +208,68 @@ var tools = []tool{
 			deviceParam,
 			{Name: "release_id", Type: "integer", Description: "The release to install, from list_releases.", Required: true},
 		},
+	},
+	{
+		Name: "list_fleets", Title: "List fleets", Ability: middleware.Operate, ReadOnly: true,
+		Method: http.MethodGet, Path: "/fleets",
+		Description: "List the team's fleets, Atom's equivalent of Particle products, with their platform, released firmware, and how many devices are online, on the released firmware, or in development.",
+	},
+	{
+		Name: "get_fleet", Title: "Get a fleet", Ability: middleware.Operate, ReadOnly: true,
+		Method: http.MethodGet, Path: "/fleets/{fleet}",
+		Description: "Get one fleet with its released firmware and device counts. list_devices with fleet lists its devices.",
+		Params:      []param{fleetParam},
+	},
+	{
+		Name: "create_fleet", Title: "Create a fleet", Ability: middleware.Operate,
+		Method: http.MethodPost, Path: "/fleets",
+		Description: "Create a fleet: a group of devices that share a platform, firmware releases, and the firmware they all run.",
+		Params: []param{
+			{Name: "name", Type: "string", Description: "Unique name, up to 80 characters, without slashes.", Required: true},
+			{Name: "description", Type: "string", Description: "What the fleet is for."},
+			{Name: "platform", Type: "string", Description: "Hardware platform such as esp32 or argon. Firmware released to the fleet must be built for it."},
+		},
+	},
+	{
+		Name: "update_fleet", Title: "Update a fleet", Ability: middleware.Operate,
+		Method: http.MethodPatch, Path: "/fleets/{fleet}",
+		Description: "Rename a fleet or change its description or platform. Renaming moves its devices, releases, and fleet ledgers with it.",
+		Params: []param{
+			fleetParam,
+			{Name: "name", Type: "string", Description: "New name."},
+			{Name: "description", Type: "string", Description: "New description."},
+			{Name: "platform", Type: "string", Description: "New platform."},
+		},
+	},
+	{
+		Name: "add_devices_to_fleet", Title: "Add devices to a fleet", Ability: middleware.Operate,
+		Method: http.MethodPost, Path: "/fleets/{fleet}/devices",
+		Description: "Move devices into a fleet. Devices that aren't on its released firmware start updating to it.",
+		Params: []param{
+			fleetParam,
+			{Name: "device_ids", Type: "array", Description: "Numeric device IDs, from list_devices.", Required: true},
+		},
+	},
+	{
+		Name: "release_fleet_firmware", Title: "Release firmware to a fleet", Ability: middleware.Operate,
+		Method: http.MethodPut, Path: "/fleets/{fleet}/firmware",
+		Description: "Make a release the firmware a fleet runs, like releasing Particle product firmware. Every device in the fleet except development devices updates to it now or when it next connects, and devices that join later get it too.",
+		Params: []param{
+			fleetParam,
+			{Name: "release_id", Type: "integer", Description: "A release uploaded to this fleet, from list_releases.", Required: true},
+		},
+	},
+	{
+		Name: "unrelease_fleet_firmware", Title: "Stop releasing fleet firmware", Ability: middleware.Operate,
+		Method: http.MethodDelete, Path: "/fleets/{fleet}/firmware",
+		Description: "Stop keeping a fleet's devices on its released firmware. Updates already queued still install.",
+		Params:      []param{fleetParam},
+	},
+	{
+		Name: "delete_fleet", Title: "Delete a fleet", Ability: middleware.Operate, Destructive: true,
+		Method: http.MethodDelete, Path: "/fleets/{fleet}",
+		Description: "Delete a fleet that has no devices. Its releases move to the default fleet.",
+		Params:      []param{fleetParam},
 	},
 	{
 		Name: "deploy_firmware_to_fleet", Title: "Deploy firmware to a fleet", Ability: middleware.Operate,

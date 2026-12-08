@@ -1,8 +1,6 @@
 package dashboard
 
 import (
-	"slices"
-
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
@@ -54,22 +52,17 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	fleetSet := make(map[string]struct{})
 	onlineCount := 0
 	for _, d := range devices {
 		if d.Online {
 			onlineCount++
 		}
-		if d.Fleet != "" {
-			fleetSet[d.Fleet] = struct{}{}
-		}
 	}
 
-	fleets := make([]string, 0, len(fleetSet))
-	for f := range fleetSet {
-		fleets = append(fleets, f)
+	fleets, err := middleware.Scoped[models.Fleet](r).OrderBy("name").Pluck[string](r, "name")
+	if err != nil {
+		return web.Fail(err)
 	}
-	slices.Sort(fleets)
 
 	stats := Stats{
 		TotalDevices:  len(devices),

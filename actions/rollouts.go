@@ -563,7 +563,8 @@ func startWave(ctx context.Context, rollout *models.Rollout, wave *models.Rollou
 	bus := services.From(ctx).Bus
 	members := []models.Device{}
 	for _, d := range devices {
-		if taken[d.ID] || !platformMatches(d.Platform, release.Platform) {
+		// Development devices keep the firmware flashed to them, as with fleet releases...
+		if taken[d.ID] || d.Development || !platformMatches(d.Platform, release.Platform) {
 			continue
 		}
 		switch {
@@ -853,6 +854,13 @@ func finishRollout(ctx context.Context, rollout *models.Rollout, status, reason 
 		return err
 	}
 	publishRolloutEvent(ctx, *rollout, "rollout/"+status, nil, reason)
+
+	switch status {
+	case models.RolloutStatusCompleted:
+		return PromoteRolloutRelease(ctx, *rollout)
+	case models.RolloutStatusAborted:
+		return ResumeFleetFirmware(ctx, *rollout)
+	}
 	return nil
 }
 

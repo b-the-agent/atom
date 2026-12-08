@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { router } from '@inertiajs/svelte';
+    import { inertia, router } from '@inertiajs/svelte';
     import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
     import PencilIcon from '@lucide/svelte/icons/pencil';
     import RainbowIcon from '@lucide/svelte/icons/rainbow';
@@ -50,6 +50,7 @@
         parseVariableInput,
         shortSha,
     } from '@/lib/format';
+    import { fleetHref } from '@/lib/fleets';
     import { applyOtaFrame, isOtaActive, otaLabel } from '@/lib/ota';
     import { firmwareMain } from '@/lib/snippets';
     import { TelemetrySocket } from '@/lib/ws';
@@ -852,7 +853,14 @@ atom.subscribe('', (event) => {
                         <CopyButton text={liveDevice.uid ?? ''} label="Copy device ID" />
                     </dd>
                     <dt class="text-fg-muted">Fleet</dt>
-                    <dd class="truncate">{liveDevice.fleet || 'default'}</dd>
+                    <dd class="truncate">
+                        <a href={fleetHref(liveDevice.fleet || 'default')} use:inertia class="underline-offset-4 hover:underline">
+                            {liveDevice.fleet || 'default'}
+                        </a>
+                        {#if liveDevice.development}
+                            <span class="ms-2 text-xs text-fg-muted">Development device</span>
+                        {/if}
+                    </dd>
                     <dt class="text-fg-muted">Platform</dt>
                     <dd class="truncate">{liveDevice.platform || 'unknown'}</dd>
                     <dt class="text-fg-muted">Tags</dt>

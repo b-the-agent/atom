@@ -252,7 +252,16 @@ func HandleDeviceHelloOTA(ctx context.Context, device *models.Device, firmwareVe
 				}
 				if rel.Version == firmwareVersion {
 					_, _ = UpdateOTADeploymentStatus(ctx, device.TeamID, dep.ID, device, models.OTAStatusSucceeded, 100, "")
+					continue
 				}
+				// A device that restarts on other firmware can't report the failure itself.
+				// A staged update waits on the old firmware by design, and a device
+				// that is still downloading may only have reconnected its socket.
+				if dep.Status == models.OTAStatusStaged || dep.Status == models.OTAStatusDownloading {
+					continue
+				}
+				msg := fmt.Sprintf("device restarted on v%s instead of v%s", firmwareVersion, rel.Version)
+				_, _ = UpdateOTADeploymentStatus(ctx, device.TeamID, dep.ID, device, models.OTAStatusFailed, dep.Progress, msg)
 			}
 		}
 	}

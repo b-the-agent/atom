@@ -3,6 +3,8 @@ package fleetota
 import (
 	"net/http"
 
+	"go.laravel.com/db"
+	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
@@ -61,6 +63,17 @@ func Store(r *web.Request) *web.Response {
 		if dispatched {
 			dispatchedCount++
 		}
+	}
+
+	// Deploying to a whole fleet that has released firmware releases this build,
+	// so its devices aren't put back on the old one when they reconnect...
+	released, err := middleware.Scoped[models.Fleet](r).WhereEq("name", fleet).WhereNotNull("firmware_release_id").First(r)
+	if err == nil {
+		if err := model.Update(r, &released, db.Values{"firmware_release_id": &release.ID}); err != nil {
+			return web.Fail(err)
+		}
+	} else if !db.IsNotFound(err) {
+		return web.Fail(err)
 	}
 
 	return web.Created(map[string]any{

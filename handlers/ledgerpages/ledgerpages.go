@@ -30,14 +30,17 @@ func Index(r *web.Request) *web.Response {
 	}
 
 	targets := make([]ledgerDevice, 0, len(devices))
-	fleets := []string{"default"}
 	for _, d := range devices {
 		targets = append(targets, ledgerDevice{ID: d.ID, UID: d.UID, Name: d.Name, Fleet: d.Fleet})
-		if d.Fleet != "" && !slices.Contains(fleets, d.Fleet) {
-			fleets = append(fleets, d.Fleet)
-		}
 	}
-	slices.Sort(fleets)
+
+	fleets, err := middleware.Scoped[models.Fleet](r).OrderBy("name").Pluck[string](r, "name")
+	if err != nil {
+		return web.Fail(err)
+	}
+	if !slices.Contains(fleets, models.DefaultFleet) {
+		fleets = append([]string{models.DefaultFleet}, fleets...)
+	}
 
 	return inertia.Render("Ledgers", inertia.Props{
 		"ledgers":   ledgers,

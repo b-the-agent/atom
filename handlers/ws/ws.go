@@ -699,6 +699,7 @@ func (c *connection) handle(ctx context.Context, frame clientFrame) {
 		})
 
 		actions.HandleDeviceHelloOTA(ctx, device, frame.FirmwareVersion)
+		_, _ = actions.SyncDeviceFirmware(ctx, *device)
 		actions.SendLedgersToDevice(ctx, *device)
 
 	case "device.info":

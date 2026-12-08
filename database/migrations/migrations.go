@@ -23,4 +23,5 @@ var All = []db.Migration{
 	{Name: "2026_12_08_000013_create_device_commands_table", Run: createDeviceCommandsTable},
 	{Name: "2026_12_08_000014_create_rollouts_tables", Run: createRolloutsTables},
 	{Name: "2026_12_08_000015_add_components_to_devices_table", Run: addComponentsToDevicesTable},
+	{Name: "2026_12_08_000016_create_fleets_table", Run: createFleetsTable},
 }
