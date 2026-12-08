@@ -2,6 +2,10 @@
 #include <DeviceOS.h>
 #include <TFT_eSPI.h>
 
+#ifndef FIRMWARE_VERSION
+#define FIRMWARE_VERSION "0.2.0"
+#endif
+
 namespace {
 
 // ESP32-2432S028R (Cheap Yellow Display) hardware pins.
@@ -329,11 +333,22 @@ void setup() {
     setRgbColor("red");
   });
 
+  device.onOtaProgress([](const DeviceOSOtaProgress& p) {
+    Serial.printf(
+        "[CYD] OTA #%lld (v%s): %s %d%% %s\n",
+        static_cast<long long>(p.deploymentId),
+        p.version.c_str(),
+        p.status.c_str(),
+        p.progress,
+        p.error.c_str());
+  });
+
   DeviceOSOptions opts;
-  opts.firmwareVersion = "1.0.0-cyd";
+  opts.firmwareVersion = FIRMWARE_VERSION;
   opts.defaultDeviceName = "esp32-cyd";
   opts.autoStartPortalIfUnconfigured = true;
   opts.enableSerialCli = true;
+  opts.enableOta = true;
   opts.variableSyncIntervalMs = 5000;
   device.begin(opts);
 
