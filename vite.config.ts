@@ -28,5 +28,17 @@ export default defineConfig({
     server: {
         host: 'localhost',
         watch: { ignored: ['**/storage/**'] },
+        // Amp orb portals serve one origin, so Vite fronts the app and forwards every non-Vite path to Go.
+        ...(process.env.DEV_BACKEND_URL && {
+            origin: process.env.PUBLIC_URL,
+            hmr: { clientPort: 443, path: '/@vite/hmr' },
+            proxy: {
+                '^/(?!@vite/|@id/|@fs/|resources/|node_modules/)': {
+                    target: process.env.DEV_BACKEND_URL,
+                    ws: true,
+                    xfwd: true,
+                },
+            },
+        }),
     },
 });

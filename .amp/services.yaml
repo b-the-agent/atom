@@ -1,0 +1,15 @@
+services:
+    vite:
+        command: bun run dev:vite --host 127.0.0.1 --port "$PORT" --strictPort
+        env:
+            DEV_BACKEND_URL: http://127.0.0.1:8000
+        portal:
+            title: DeviceOS
+            description: Vite dev server; every non-asset request goes to the Go app.
+    web:
+        port: 8000
+        command: air -build.args_bin "serve --host 127.0.0.1 --port 8000"
+        env:
+            APP_URL: ${services.vite.publicURL}
+    queue:
+        command: air -tmp_dir storage/framework/air-queue -build.args_bin queue:work
