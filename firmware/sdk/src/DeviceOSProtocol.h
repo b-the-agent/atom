@@ -1,0 +1,127 @@
+#ifndef DEVICE_OS_PROTOCOL_H
+#define DEVICE_OS_PROTOCOL_H
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace deviceos {
+
+enum class ValueType {
+  Null,
+  Int,
+  Double,
+  Bool,
+  String
+};
+
+struct DeviceValue {
+  ValueType type = ValueType::Null;
+  int64_t intVal = 0;
+  double doubleVal = 0.0;
+  bool boolVal = false;
+  std::string stringVal;
+
+  DeviceValue() = default;
+  DeviceValue(int v) : type(ValueType::Int), intVal(static_cast<int64_t>(v)) {}
+  DeviceValue(long v) : type(ValueType::Int), intVal(static_cast<int64_t>(v)) {}
+  DeviceValue(int64_t v) : type(ValueType::Int), intVal(v) {}
+  DeviceValue(uint32_t v) : type(ValueType::Int), intVal(static_cast<int64_t>(v)) {}
+  DeviceValue(float v) : type(ValueType::Double), doubleVal(static_cast<double>(v)) {}
+  DeviceValue(double v) : type(ValueType::Double), doubleVal(v) {}
+  DeviceValue(bool v) : type(ValueType::Bool), boolVal(v) {}
+  DeviceValue(const char* v) : type(ValueType::String), stringVal(v ? v : "") {}
+  DeviceValue(std::string v) : type(ValueType::String), stringVal(std::move(v)) {}
+
+  bool operator==(const DeviceValue& other) const;
+  bool operator!=(const DeviceValue& other) const { return !(*this == other); }
+};
+
+struct ParsedServerURL {
+  bool valid = false;
+  std::string host;
+  uint16_t port = 80;
+  bool ssl = false;
+  std::string wsPath;
+  std::string error;
+};
+
+enum class IncomingFrameType {
+  Unknown,
+  Connected,
+  Event,
+  FunctionCall,
+  Presence,
+  Pong,
+  Error
+};
+
+struct DeviceEvent {
+  int64_t id = 0;
+  std::string name;
+  std::string data;
+  bool hasSourceDeviceId = false;
+  int64_t sourceDeviceId = 0;
+  std::string sourceName;
+  std::string fleet;
+  int ttlSeconds = 0;
+  bool isPrivate = false;
+  std::string publishedAt;
+};
+
+struct FunctionCallFrame {
+  std::string callId;
+  std::string name;
+  std::string arg;
+};
+
+struct PresenceFrame {
+  int64_t deviceId = 0;
+  std::string uid;
+  bool online = false;
+};
+
+struct IncomingFrame {
+  IncomingFrameType type = IncomingFrameType::Unknown;
+  std::string clientId;
+  bool hasDeviceId = false;
+  int64_t deviceId = 0;
+  DeviceEvent event;
+  FunctionCallFrame functionCall;
+  PresenceFrame presence;
+  std::string errorMessage;
+};
+
+// Parses http(s):// or ws(s):// URLs into host, port, ssl, and /api/v1/ws?token=...
+ParsedServerURL parseServerUrl(const std::string& serverUrl, const std::string& token);
+
+// Outgoing frame builders matching Go handlers/ws/ws.go wire protocol.
+std::string buildHelloFrame(
+    const std::map<std::string, DeviceValue>& variables,
+    const std::vector<std::string>& functions,
+    const std::string& firmwareVersion);
+
+std::string buildSubscribeFrame(const std::string& prefix, const std::string& fleet = "");
+std::string buildUnsubscribeFrame(const std::string& prefix);
+std::string buildPublishFrame(
+    const std::string& name,
+    const std::string& data,
+    const std::string& fleet = "",
+    bool isPrivate = false);
+std::string buildVariableSetFrame(const std::string& key, const DeviceValue& value);
+std::string buildFunctionResultFrame(
+    const std::string& callId,
+    int returnValue,
+    const std::string& error = "");
+std::string buildPingFrame();
+
+// Incoming frame parser matching Go handlers/ws/ws.go wire protocol.
+bool parseIncomingFrame(const std::string& json, IncomingFrame& out);
+
+// Prefix matcher mirroring Go eventbus.MatchPrefix.
+bool matchEventPrefix(const std::string& prefix, const std::string& name);
+
+}  // namespace deviceos
+
+#endif  // DEVICE_OS_PROTOCOL_H

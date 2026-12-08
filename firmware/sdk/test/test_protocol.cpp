@@ -1,0 +1,236 @@
+#include "DeviceOSProtocol.h"
+
+#include <ArduinoJson.h>
+
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace deviceos;
+
+namespace {
+
+int testsPassed = 0;
+
+void pass(const char* name) {
+  ++testsPassed;
+  std::cout << "  [PASS] " << name << "\n";
+}
+
+void testParseServerUrl() {
+  {
+    auto p = parseServerUrl("http://192.168.1.10:8000", "dos_abc123");
+    assert(p.valid);
+    assert(p.host == "192.168.1.10");
+    assert(p.port == 8000);
+    assert(!p.ssl);
+    assert(p.wsPath == "/api/v1/ws?token=dos_abc123");
+  }
+  {
+    auto p = parseServerUrl("https://cloud.deviceos.io", "tok+1/2");
+    assert(p.valid);
+    assert(p.host == "cloud.deviceos.io");
+    assert(p.port == 443);
+    assert(p.ssl);
+    assert(p.wsPath == "/api/v1/ws?token=tok%2B1%2F2");
+  }
+  {
+    auto p = parseServerUrl("https://example.com:8443/iot/", "my_token");
+    assert(p.valid);
+    assert(p.host == "example.com");
+    assert(p.port == 8443);
+    assert(p.ssl);
+    assert(p.wsPath == "/iot/api/v1/ws?token=my_token");
+  }
+  {
+    auto p = parseServerUrl("ws://localhost:9000/api/v1/ws", "t1");
+    assert(p.valid);
+    assert(p.host == "localhost");
+    assert(p.port == 9000);
+    assert(!p.ssl);
+    assert(p.wsPath == "/api/v1/ws?token=t1");
+  }
+  {
+    auto p = parseServerUrl("", "tok");
+    assert(!p.valid);
+  }
+  {
+    auto p = parseServerUrl("ftp://invalid.example", "tok");
+    assert(!p.valid);
+  }
+  {
+    auto p = parseServerUrl("http://192.168.1.1:99999", "tok");
+    assert(!p.valid);
+  }
+  pass("testParseServerUrl");
+}
+
+void testBuildHelloFrame() {
+  std::map<std::string, DeviceValue> vars;
+  vars["light"] = DeviceValue(420);
+  vars["temp"] = DeviceValue(23.5);
+  vars["active"] = DeviceValue(true);
+  vars["led_state"] = DeviceValue("cyan");
+
+  std::vector<std::string> funcs = {"rgb", "blink", "reboot"};
+  std::string json = buildHelloFrame(vars, funcs, "1.0.0-cyd");
+
+  JsonDocument doc;
+  assert(!deserializeJson(doc, json));
+  assert(std::string(doc["type"].as<const char*>()) == "device.hello");
+  assert(std::string(doc["firmware_version"].as<const char*>()) == "1.0.0-cyd");
+  assert(doc["variables"]["light"].as<int>() == 420);
+  assert(std::fabs(doc["variables"]["temp"].as<double>() - 23.5) < 1e-6);
+  assert(doc["variables"]["active"].as<bool>() == true);
+  assert(std::string(doc["variables"]["led_state"].as<const char*>()) == "cyan");
+  assert(doc["functions"].size() == 3);
+  assert(std::string(doc["functions"][0].as<const char*>()) == "rgb");
+  assert(std::string(doc["functions"][1].as<const char*>()) == "blink");
+  assert(std::string(doc["functions"][2].as<const char*>()) == "reboot");
+  pass("testBuildHelloFrame");
+}
+
+void testBuildPublishAndSubscribeFrames() {
+  {
+    std::string json = buildPublishFrame("cyd/button", "short_press", "lab", true);
+    JsonDocument doc;
+    assert(!deserializeJson(doc, json));
+    assert(std::string(doc["type"].as<const char*>()) == "publish");
+    assert(std::string(doc["name"].as<const char*>()) == "cyd/button");
+    assert(std::string(doc["data"].as<const char*>()) == "short_press");
+    assert(std::string(doc["fleet"].as<const char*>()) == "lab");
+    assert(doc["private"].as<bool>() == true);
+  }
+  {
+    std::string json = buildSubscribeFrame("cyd/", "lab");
+    JsonDocument doc;
+    assert(!deserializeJson(doc, json));
+    assert(std::string(doc["type"].as<const char*>()) == "subscribe");
+    assert(std::string(doc["prefix"].as<const char*>()) == "cyd/");
+    assert(std::string(doc["fleet"].as<const char*>()) == "lab");
+  }
+  {
+    std::string json = buildUnsubscribeFrame("cyd/");
+    JsonDocument doc;
+    assert(!deserializeJson(doc, json));
+    assert(std::string(doc["type"].as<const char*>()) == "unsubscribe");
+    assert(std::string(doc["prefix"].as<const char*>()) == "cyd/");
+  }
+  pass("testBuildPublishAndSubscribeFrames");
+}
+
+void testBuildVariableSetAndFunctionResultAndPing() {
+  {
+    std::string json = buildVariableSetFrame("rssi", DeviceValue(-58));
+    JsonDocument doc;
+    assert(!deserializeJson(doc, json));
+    assert(std::string(doc["type"].as<const char*>()) == "variable.set");
+    assert(std::string(doc["key"].as<const char*>()) == "rssi");
+    assert(doc["value"].as<int>() == -58);
+  }
+  {
+    std::string json = buildFunctionResultFrame("call_1234", 1);
+    JsonDocument doc;
+    assert(!deserializeJson(doc, json));
+    assert(std::string(doc["type"].as<const char*>()) == "function.result");
+    assert(std::string(doc["call_id"].as<const char*>()) == "call_1234");
+    assert(doc["return_value"].as<int>() == 1);
+    assert(doc["error"].isNull());
+  }
+  {
+    std::string json = buildFunctionResultFrame("call_5678", -1, "unknown function");
+    JsonDocument doc;
+    assert(!deserializeJson(doc, json));
+    assert(std::string(doc["type"].as<const char*>()) == "function.result");
+    assert(std::string(doc["call_id"].as<const char*>()) == "call_5678");
+    assert(doc["return_value"].as<int>() == -1);
+    assert(std::string(doc["error"].as<const char*>()) == "unknown function");
+  }
+  {
+    std::string json = buildPingFrame();
+    JsonDocument doc;
+    assert(!deserializeJson(doc, json));
+    assert(std::string(doc["type"].as<const char*>()) == "ping");
+  }
+  pass("testBuildVariableSetAndFunctionResultAndPing");
+}
+
+void testParseIncomingFrames() {
+  IncomingFrame frame;
+
+  // connected
+  assert(parseIncomingFrame(R"({"type":"connected","client_id":"cli_abcd","device_id":42})", frame));
+  assert(frame.type == IncomingFrameType::Connected);
+  assert(frame.clientId == "cli_abcd");
+  assert(frame.hasDeviceId && frame.deviceId == 42);
+
+  // function.call
+  assert(parseIncomingFrame(R"({"type":"function.call","call_id":"call_99","name":"rgb","arg":"cyan"})", frame));
+  assert(frame.type == IncomingFrameType::FunctionCall);
+  assert(frame.functionCall.callId == "call_99");
+  assert(frame.functionCall.name == "rgb");
+  assert(frame.functionCall.arg == "cyan");
+
+  // event
+  const std::string eventJson =
+      R"({"type":"event","event":{"id":101,"name":"cyd/led","data":"blue","source_device_id":7,"source_name":"dashboard","fleet":"default","ttl_seconds":60,"private":true,"published_at":"2026-12-08T03:00:00Z"}})";
+  assert(parseIncomingFrame(eventJson, frame));
+  assert(frame.type == IncomingFrameType::Event);
+  assert(frame.event.id == 101);
+  assert(frame.event.name == "cyd/led");
+  assert(frame.event.data == "blue");
+  assert(frame.event.hasSourceDeviceId && frame.event.sourceDeviceId == 7);
+  assert(frame.event.sourceName == "dashboard");
+  assert(frame.event.fleet == "default");
+  assert(frame.event.ttlSeconds == 60);
+  assert(frame.event.isPrivate == true);
+  assert(frame.event.publishedAt == "2026-12-08T03:00:00Z");
+
+  // presence
+  assert(parseIncomingFrame(R"({"type":"presence","device_id":7,"uid":"cyd-01","online":true})", frame));
+  assert(frame.type == IncomingFrameType::Presence);
+  assert(frame.presence.deviceId == 7);
+  assert(frame.presence.uid == "cyd-01");
+  assert(frame.presence.online == true);
+
+  // pong
+  assert(parseIncomingFrame(R"({"type":"pong"})", frame));
+  assert(frame.type == IncomingFrameType::Pong);
+
+  // error
+  assert(parseIncomingFrame(R"({"type":"error","message":"device not found"})", frame));
+  assert(frame.type == IncomingFrameType::Error);
+  assert(frame.errorMessage == "device not found");
+
+  // invalid json
+  assert(!parseIncomingFrame("{broken", frame));
+
+  pass("testParseIncomingFrames");
+}
+
+void testMatchEventPrefix() {
+  assert(matchEventPrefix("", "anything/here"));
+  assert(matchEventPrefix("*", "anything/here"));
+  assert(matchEventPrefix("cyd/", "cyd/led"));
+  assert(matchEventPrefix("cyd/", "cyd/button"));
+  assert(!matchEventPrefix("cyd/", "other/led"));
+  assert(!matchEventPrefix("cyd/led", "cyd/"));
+  pass("testMatchEventPrefix");
+}
+
+}  // namespace
+
+int main() {
+  std::cout << "Running DeviceOS protocol unit tests...\n";
+  testParseServerUrl();
+  testBuildHelloFrame();
+  testBuildPublishAndSubscribeFrames();
+  testBuildVariableSetAndFunctionResultAndPing();
+  testParseIncomingFrames();
+  testMatchEventPrefix();
+  std::cout << "All " << testsPassed << " test suites passed!\n";
+  return 0;
+}
