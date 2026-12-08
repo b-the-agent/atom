@@ -25,8 +25,9 @@
 #include "AtomTelemetry.h"
 #include "AtomWiFi.h"
 
-// Telemetry defaults: modest on ESP8266, whose heap is shared with the TLS stack.
-#ifdef ESP8266
+// Telemetry defaults: modest on ESP8266, whose heap is shared with the TLS stack, and on the
+// Particle boards' 32 KB heap, which full ESP32-sized buffers (about 20 KB) would nearly fill.
+#if defined(ESP8266) || defined(__ZEPHYR__)
 #define ATOM_TELEMETRY_DEFAULT(esp8266, other) esp8266
 #else
 #define ATOM_TELEMETRY_DEFAULT(esp8266, other) other
