@@ -1,0 +1,40 @@
+{
+  "name": "@diy-deviceos/sdk",
+  "version": "0.1.0",
+  "description": "Zero-dependency TypeScript SDK for DIY DeviceOS — works in Node 22+, Bun, and Browsers.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test dist/.test/test/*.test.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "keywords": [
+    "iot",
+    "deviceos",
+    "fleet",
+    "event-bus",
+    "websocket",
+    "sse",
+    "sdk"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^22.13.5",
+    "typescript": "^5.9.3"
+  }
+}
