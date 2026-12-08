@@ -49,9 +49,7 @@ void setup() {
     Serial.printf("Event %s = %s\n", ev.name.c_str(), ev.data.c_str());
   });
 
-  AtomOptions opts;
-  opts.firmwareVersion = "1.0.0";
-  device.begin(statusLed, opts);
+  device.begin(statusLed);  // connects to https://atom.raygen.dev; -DATOM_SERVER_URL=... overrides it
 }
 
 void loop() {

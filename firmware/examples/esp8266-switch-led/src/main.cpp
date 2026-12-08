@@ -6,10 +6,6 @@
 #define FIRMWARE_VERSION "0.2.0"
 #endif
 
-#ifndef ATOM_SERVER_URL
-#define ATOM_SERVER_URL "https://atom.raygen.dev"
-#endif
-
 namespace {
 
 // The ESP-12 built-in LED on GPIO2 is wired active-LOW. It is the status LED, and while
@@ -69,7 +65,6 @@ void setup() {
 
   AtomOptions opts;
   opts.firmwareVersion = FIRMWARE_VERSION;
-  opts.defaultServerUrl = ATOM_SERVER_URL;
   opts.defaultDeviceName = "esp8266-switch-led";
   opts.autoStartPortalIfUnconfigured = false;
   opts.enableSerialCli = true;

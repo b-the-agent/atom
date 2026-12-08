@@ -39,13 +39,24 @@
 #define ATOM_TELEMETRY_FRAME_BYTES ATOM_TELEMETRY_DEFAULT(3072, 6000)
 #endif
 
+// Build flags override both: -DATOM_SERVER_URL=\"http://192.168.1.20:8000\" for a self-hosted
+// server, and -DFIRMWARE_VERSION=\"1.2.3\" (which the console's platformio.ini already sets).
+#ifndef ATOM_SERVER_URL
+#define ATOM_SERVER_URL "https://atom.raygen.dev"
+#endif
+#ifdef FIRMWARE_VERSION
+#define ATOM_FIRMWARE_VERSION FIRMWARE_VERSION
+#else
+#define ATOM_FIRMWARE_VERSION "1.0.0"
+#endif
+
 namespace atom {
 
 struct AtomOptions {
-  String firmwareVersion = "1.0.0";
+  String firmwareVersion = ATOM_FIRMWARE_VERSION;
   String defaultWifiSsid;
   String defaultWifiPass;
-  String defaultServerUrl;
+  String defaultServerUrl = ATOM_SERVER_URL;
   String defaultDeviceToken;
   String defaultFleet;
   String defaultDeviceName;
@@ -131,6 +142,8 @@ class AtomClient {
   // StatusNeoPixel(pin, index) or StatusMonoLed(pin). It must outlive the client.
   // In safe mode (after enterSafeMode() or the `safe_mode` command) begin() never returns: it
   // runs only the cloud loop (OTA, commands) so the application's setup() and loop() stay off.
+  // Without options, the device uses ATOM_SERVER_URL and FIRMWARE_VERSION and takes Wi-Fi and its
+  // token from the setup portal or `atom serial provision`.
   void begin(StatusDisplay& statusDisplay, const AtomOptions& options = AtomOptions());
   template <typename Missing = void>
   void begin(const AtomOptions& = AtomOptions()) {

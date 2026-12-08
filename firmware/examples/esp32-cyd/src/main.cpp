@@ -8,10 +8,6 @@
 #define FIRMWARE_VERSION "0.2.1"
 #endif
 
-#ifndef ATOM_SERVER_URL
-#define ATOM_SERVER_URL "https://atom.raygen.dev"
-#endif
-
 namespace {
 
 // ESP32-2432S028R (Cheap Yellow Display) hardware pins.
@@ -421,7 +417,6 @@ void setup() {
 
   AtomOptions opts;
   opts.firmwareVersion = FIRMWARE_VERSION;
-  opts.defaultServerUrl = ATOM_SERVER_URL;
   opts.defaultDeviceName = "esp32-cyd";
   opts.autoStartPortalIfUnconfigured = true;
   opts.enableSerialCli = true;

@@ -513,9 +513,7 @@
         succeeded: 4,
     };
 
-    const firmwareSnippet = $derived(
-        firmwareMain({ serverUrl: origin, variables: liveVariables, functions: declaredFunctions }),
-    );
+    const firmwareSnippet = $derived(firmwareMain({ serverUrl: origin }));
 
     const appSnippet = $derived.by(() => {
         const fn = declaredFunctions[0] ?? 'ping';
@@ -1156,8 +1154,9 @@ atom.subscribe('', (event) => {
                 <section aria-labelledby="firmware-snippet-heading">
                     <h3 id="firmware-snippet-heading" class="panel-title">On the device</h3>
                     <p class="mt-1 mb-3 max-w-2xl text-fg-muted">
-                        PlatformIO firmware for {liveDevice.name}: its variables, functions and over-the-air updates
-                        through the C++ firmware SDK.
+                        The smallest PlatformIO sketch for {liveDevice.name}. Give it its token over USB with
+                        <code class="font-mono">atom serial provision --token &lt;token&gt;</code>, and Wi-Fi through
+                        the Atom-Setup network it opens on first boot.
                     </p>
                     <CodeBlock code={firmwareSnippet} class="max-h-96" />
                 </section>
