@@ -4,7 +4,7 @@
 
 #include "AtomTelemetry.h"
 
-#include <ArduinoJson.h>
+#include "AtomJson.h"
 
 #include <algorithm>
 #include <cmath>
@@ -51,27 +51,26 @@ bool fromHex(const std::string& hex, uint8_t* out, size_t len) {
   return true;
 }
 
-template <typename TProxy>
-void writeValue(TProxy dst, const DeviceValue& value) {
+void writeValue(JsonVariant dst, const DeviceValue& value) {
   switch (value.type) {
     case ValueType::Null:
-      dst = nullptr;
+      dst.set(nullptr);
       break;
     case ValueType::Int:
-      dst = value.intVal;
+      dst.set(value.intVal);
       break;
     case ValueType::Double:
       if (std::isfinite(value.doubleVal)) {
-        dst = value.doubleVal;
+        dst.set(value.doubleVal);
       } else {
-        dst = nullptr;
+        dst.set(nullptr);
       }
       break;
     case ValueType::Bool:
-      dst = value.boolVal;
+      dst.set(value.boolVal);
       break;
     case ValueType::String:
-      dst = truncated(value.stringVal, Telemetry::kMaxTextLen);
+      dst.set(truncated(value.stringVal, Telemetry::kMaxTextLen));
       break;
   }
 }
@@ -80,7 +79,7 @@ void writeAttrs(JsonDocument& doc, const TelemetryAttrs& attrs) {
   if (attrs.empty()) return;
   JsonObject obj = doc["attrs"].to<JsonObject>();
   for (const auto& kv : attrs) {
-    writeValue(obj[kv.first], kv.second);
+    writeValue(obj[kv.first].to<JsonVariant>(), kv.second);
   }
 }
 
@@ -123,9 +122,7 @@ const char* statusName(SpanStatus status) {
 }
 
 std::string serialize(const JsonDocument& doc) {
-  std::string out;
-  serializeJson(doc, out);
-  return out;
+  return toJson(doc);
 }
 
 }  // namespace
@@ -440,34 +437,39 @@ bool Telemetry::nextFrame(uint32_t now, size_t maxBytes, TelemetryFrame& out) co
       {"records", &records_, &out.records},
   };
 
-  // Items are appended straight into the frame so a flush holds one copy of it, which
-  // matters on ESP8266 right after a reconnect, when the buffers are fullest.
-  out.json.reserve(std::min(maxBytes, static_cast<size_t>(16384)) + tail.size());
-  out.json = head;
+  // First decide what fits, then build the frame in one exactly sized allocation: a flush holds
+  // one copy of its items and no slack, which matters on ESP8266 right after a reconnect, when
+  // the buffers are fullest.
   size_t used = head.size() + tail.size();
   bool full = false;
   for (const Section& section : sections) {
-    if (full || section.ring->size() == 0) continue;
+    if (full) break;
     // Opening ,"key":[ and closing ] are charged to the section's first item.
     const size_t open = 6 + std::strlen(section.key);
     for (size_t i = 0; i < section.ring->size(); ++i) {
-      const std::string& item = section.ring->at(i);
-      const size_t cost = item.size() + (*section.taken == 0 ? open : 1);
+      const size_t cost = section.ring->at(i).size() + (*section.taken == 0 ? open : 1);
       const bool frameEmpty = out.spans + out.logs + out.records == 0;
       if (used + cost > maxBytes && !frameEmpty) {
         full = true;
         break;
       }
-      if (*section.taken == 0) {
+      used += cost;
+      ++*section.taken;
+    }
+  }
+
+  out.json.reserve(used);
+  out.json = head;
+  for (const Section& section : sections) {
+    for (size_t i = 0; i < *section.taken; ++i) {
+      if (i == 0) {
         out.json += ",\"";
         out.json += section.key;
         out.json += "\":[";
       } else {
         out.json += ',';
       }
-      out.json += item;
-      used += cost;
-      ++*section.taken;
+      out.json += section.ring->at(i);
     }
     if (*section.taken > 0) out.json += ']';
   }

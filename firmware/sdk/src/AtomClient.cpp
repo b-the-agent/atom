@@ -428,12 +428,11 @@ bool AtomClient::ledgerSet(
     Ledger::AckCallback onAck) {
   LedgerState* state = findLedger(name);
   if (!state) return false;
-  const std::string patch(json.c_str());
-  size_t size = 0;
-  if (!jsonObjectSize(patch, size) || size > static_cast<size_t>(limits_.maxLedgerData)) {
+  // Compacting checks it is an object; its length is what the server counts.
+  const std::string compact = mergeJsonObjects("", json.c_str());
+  if (compact.empty() || compact.size() > static_cast<size_t>(limits_.maxLedgerData)) {
     return false;
   }
-  const std::string compact = mergeJsonObjects("", patch);
   const std::string merged =
       mode == Ledger::MERGE ? mergeJsonObjects(state->data, compact) : compact;
   if (merged.empty() || merged.size() > static_cast<size_t>(limits_.maxLedgerData)) {

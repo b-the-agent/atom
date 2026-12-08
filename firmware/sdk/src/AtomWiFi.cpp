@@ -281,7 +281,7 @@ void AtomWiFi::startSetupPortal() {
     JsonArray arr = doc.to<JsonArray>();
     for (int i = 0; i < count; ++i) {
       JsonObject obj = arr.add<JsonObject>();
-      obj["ssid"] = WiFi.SSID(i);
+      obj["ssid"] = WiFi.SSID(i).c_str();
       obj["rssi"] = WiFi.RSSI(i);
       obj["open"] = (WiFi.encryptionType(i) == WIFI_AUTH_OPEN);
     }

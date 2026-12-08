@@ -5,8 +5,9 @@
 #if defined(ESP32)
 #include <Preferences.h>
 #elif defined(ESP8266)
-#include <ArduinoJson.h>
 #include <LittleFS.h>
+
+#include "AtomJson.h"
 #endif
 
 namespace atom {
@@ -103,9 +104,11 @@ bool AtomConfig::load(AtomConfigData& out) const {
   if (!file) {
     return false;
   }
-  JsonDocument doc;
-  const DeserializationError err = deserializeJson(doc, file);
+  // Read as text for the SDK's one JSON parser; a File reader would be another copy of it.
+  const String text = file.readString();
   file.close();
+  JsonDocument doc;
+  const DeserializationError err = parseJson(doc, text.c_str());
   if (err) {
     return false;
   }
@@ -149,13 +152,14 @@ bool AtomConfig::save(const AtomConfigData& data) {
     return false;
   }
   JsonDocument doc;
-  doc[kKeyWifiSsid] = data.wifiSsid;
-  doc[kKeyWifiPass] = data.wifiPass;
-  doc[kKeyServerUrl] = data.serverUrl;
-  doc[kKeyDeviceToken] = data.deviceToken;
-  doc[kKeyFleet] = data.fleet;
-  doc[kKeyDeviceName] = data.deviceName;
-  const size_t written = serializeJson(doc, file);
+  doc[kKeyWifiSsid] = data.wifiSsid.c_str();
+  doc[kKeyWifiPass] = data.wifiPass.c_str();
+  doc[kKeyServerUrl] = data.serverUrl.c_str();
+  doc[kKeyDeviceToken] = data.deviceToken.c_str();
+  doc[kKeyFleet] = data.fleet.c_str();
+  doc[kKeyDeviceName] = data.deviceName.c_str();
+  const std::string text = toJson(doc);
+  const size_t written = file.write(reinterpret_cast<const uint8_t*>(text.data()), text.size());
   file.close();
   return written > 0;
 #else
