@@ -50,7 +50,9 @@ String remainderFrom(const String& input, int pos) {
   if (pos >= len) {
     return "";
   }
-  return input.substring(pos);
+  String out = input.substring(pos);
+  out.trim();
+  return out;
 }
 
 }  // namespace
@@ -390,23 +392,31 @@ void DeviceOSWiFi::handleSerialCli() {
   }
   while (cliStream_->available() > 0) {
     const char c = static_cast<char>(cliStream_->read());
-    if (c == '\r') {
-      continue;
-    }
-    if (c == '\n') {
+    if (c == '\r' || c == '\n') {
       String line = cliBuffer_;
       cliBuffer_ = "";
       line.trim();
       if (line.length() > 0) {
         processCliLine(line);
       }
-    } else if (cliBuffer_.length() < 256) {
+    } else if (c == '\b' || static_cast<unsigned char>(c) == 0x7f) {
+      if (cliBuffer_.length() > 0) {
+        cliBuffer_.remove(cliBuffer_.length() - 1);
+      }
+    } else if ((c == '\t' || static_cast<unsigned char>(c) >= 0x20) && cliBuffer_.length() < 256) {
       cliBuffer_ += c;
     }
   }
 }
 
-void DeviceOSWiFi::processCliLine(const String& line) {
+void DeviceOSWiFi::processCliLine(const String& rawLine) {
+  String line = rawLine;
+  line.replace("\r", "");
+  line.replace("\n", "");
+  line.trim();
+  if (line.length() == 0) {
+    return;
+  }
   int pos = 0;
   const String cmd = nextToken(line, pos);
 
