@@ -54,7 +54,16 @@ enum class IncomingFrameType {
   FunctionCall,
   Presence,
   Pong,
-  Error
+  Error,
+  OtaUpdate
+};
+
+struct OtaUpdate {
+  int64_t deploymentId = 0;
+  std::string version;
+  std::string url;
+  std::string sha256;
+  int64_t sizeBytes = 0;
 };
 
 struct DeviceEvent {
@@ -90,11 +99,15 @@ struct IncomingFrame {
   DeviceEvent event;
   FunctionCallFrame functionCall;
   PresenceFrame presence;
+  OtaUpdate otaUpdate;
   std::string errorMessage;
 };
 
 // Parses http(s):// or ws(s):// URLs into host, port, ssl, and /api/v1/ws?token=...
 ParsedServerURL parseServerUrl(const std::string& serverUrl, const std::string& token);
+
+// Resolves an OTA binary URL (relative path or absolute URL) against the configured server URL.
+std::string buildOtaDownloadUrl(const std::string& serverUrl, const std::string& otaUrl);
 
 // Outgoing frame builders matching Go handlers/ws/ws.go wire protocol.
 std::string buildHelloFrame(
@@ -113,6 +126,11 @@ std::string buildVariableSetFrame(const std::string& key, const DeviceValue& val
 std::string buildFunctionResultFrame(
     const std::string& callId,
     int returnValue,
+    const std::string& error = "");
+std::string buildOtaStatusFrame(
+    int64_t deploymentId,
+    const std::string& status,
+    int progress,
     const std::string& error = "");
 std::string buildPingFrame();
 

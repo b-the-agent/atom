@@ -205,10 +205,74 @@ void testParseIncomingFrames() {
   assert(frame.type == IncomingFrameType::Error);
   assert(frame.errorMessage == "device not found");
 
+  // ota.update
+  const std::string otaJson =
+      R"({"type":"ota.update","deployment_id":1,"version":"0.2.0","url":"/api/v1/releases/1/binary","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","size_bytes":123456})";
+  assert(parseIncomingFrame(otaJson, frame));
+  assert(frame.type == IncomingFrameType::OtaUpdate);
+  assert(frame.otaUpdate.deploymentId == 1);
+  assert(frame.otaUpdate.version == "0.2.0");
+  assert(frame.otaUpdate.url == "/api/v1/releases/1/binary");
+  assert(frame.otaUpdate.sha256 ==
+         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  assert(frame.otaUpdate.sizeBytes == 123456);
+
   // invalid json
   assert(!parseIncomingFrame("{broken", frame));
 
   pass("testParseIncomingFrames");
+}
+
+void testBuildOtaStatusFrame() {
+  {
+    std::string json = buildOtaStatusFrame(1, "downloading", 42);
+    JsonDocument doc;
+    assert(!deserializeJson(doc, json));
+    assert(std::string(doc["type"].as<const char*>()) == "ota.status");
+    assert(doc["deployment_id"].as<int64_t>() == 1);
+    assert(std::string(doc["status"].as<const char*>()) == "downloading");
+    assert(doc["progress"].as<int>() == 42);
+    assert(std::string(doc["error"].as<const char*>()) == "");
+  }
+  {
+    std::string json = buildOtaStatusFrame(7, "failed", 80, "sha256 mismatch");
+    JsonDocument doc;
+    assert(!deserializeJson(doc, json));
+    assert(std::string(doc["type"].as<const char*>()) == "ota.status");
+    assert(doc["deployment_id"].as<int64_t>() == 7);
+    assert(std::string(doc["status"].as<const char*>()) == "failed");
+    assert(doc["progress"].as<int>() == 80);
+    assert(std::string(doc["error"].as<const char*>()) == "sha256 mismatch");
+  }
+  {
+    // Progress clamping [0, 100].
+    JsonDocument docLow;
+    assert(!deserializeJson(docLow, buildOtaStatusFrame(2, "downloading", -5)));
+    assert(docLow["progress"].as<int>() == 0);
+
+    JsonDocument docHigh;
+    assert(!deserializeJson(docHigh, buildOtaStatusFrame(2, "rebooting", 150)));
+    assert(docHigh["progress"].as<int>() == 100);
+  }
+  pass("testBuildOtaStatusFrame");
+}
+
+void testBuildOtaDownloadUrl() {
+  assert(buildOtaDownloadUrl("http://192.168.1.10:8000", "/api/v1/releases/1/binary") ==
+         "http://192.168.1.10:8000/api/v1/releases/1/binary");
+  assert(buildOtaDownloadUrl("http://192.168.1.10:8000/", "/api/v1/releases/1/binary") ==
+         "http://192.168.1.10:8000/api/v1/releases/1/binary");
+  assert(buildOtaDownloadUrl("ws://192.168.1.10:8000/api/v1/ws", "/api/v1/releases/1/binary") ==
+         "http://192.168.1.10:8000/api/v1/releases/1/binary");
+  assert(buildOtaDownloadUrl("wss://cloud.deviceos.io", "/api/v1/releases/2/binary") ==
+         "https://cloud.deviceos.io/api/v1/releases/2/binary");
+  assert(buildOtaDownloadUrl("https://example.com:8443/iot/", "/api/v1/releases/3/binary") ==
+         "https://example.com:8443/iot/api/v1/releases/3/binary");
+  assert(buildOtaDownloadUrl("http://192.168.1.10:8000", "https://cdn.example.com/fw.bin") ==
+         "https://cdn.example.com/fw.bin");
+  assert(buildOtaDownloadUrl("", "/api/v1/releases/1/binary").empty());
+  assert(buildOtaDownloadUrl("http://192.168.1.10:8000", "").empty());
+  pass("testBuildOtaDownloadUrl");
 }
 
 void testMatchEventPrefix() {
@@ -230,6 +294,8 @@ int main() {
   testBuildPublishAndSubscribeFrames();
   testBuildVariableSetAndFunctionResultAndPing();
   testParseIncomingFrames();
+  testBuildOtaStatusFrame();
+  testBuildOtaDownloadUrl();
   testMatchEventPrefix();
   std::cout << "All " << testsPassed << " test suites passed!\n";
   return 0;

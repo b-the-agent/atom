@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "DeviceOSConfig.h"
+#include "DeviceOSOTA.h"
 #include "DeviceOSProtocol.h"
 #include "DeviceOSWiFi.h"
 
@@ -25,6 +26,7 @@ struct DeviceOSOptions {
   String defaultDeviceName;
   bool autoStartPortalIfUnconfigured = true;
   bool enableSerialCli = true;
+  bool enableOta = true;
   uint32_t variableSyncIntervalMs = 5000;
   uint32_t heartbeatIntervalMs = 25000;
   const char* nvsNamespace = "deviceos";
@@ -73,9 +75,10 @@ class DeviceOSClient {
   bool subscribe(const String& prefix, EventCallback callback, const String& fleet = "");
   bool unsubscribe(const String& prefix);
 
-  // Connection lifecycle callbacks & state.
+  // Connection & OTA lifecycle callbacks & state.
   void onConnected(std::function<void()> cb) { onConnectedCb_ = std::move(cb); }
   void onDisconnected(std::function<void()> cb) { onDisconnectedCb_ = std::move(cb); }
+  void onOtaProgress(OtaProgressCallback cb) { onOtaProgressCb_ = std::move(cb); }
   bool isConnected() const { return wsConnected_; }
   bool isWiFiConnected() const { return wifi_ ? wifi_->isWiFiConnected() : false; }
 
@@ -105,6 +108,7 @@ class DeviceOSClient {
   void stopWebSocket();
   void handleWebSocketEvent(WStype_t type, uint8_t* payload, size_t length);
   void handleIncomingText(const std::string& text);
+  void runPendingOta(const OtaUpdate& ota);
   void sendHelloAndResubscribe();
   void syncVariables(bool forceAll);
   bool sendRawFrame(const std::string& json);
@@ -118,6 +122,11 @@ class DeviceOSClient {
   uint32_t lastVarSyncMs_ = 0;
   uint32_t lastPingMs_ = 0;
 
+  bool hasPendingOta_ = false;
+  OtaUpdate pendingOta_;
+  bool otaInProgress_ = false;
+  uint32_t otaRebootAtMs_ = 0;
+
   std::map<std::string, VariableBinding> variables_;
   std::map<std::string, DeviceValue> directVariables_;
   std::map<std::string, FunctionHandler> functions_;
@@ -125,6 +134,7 @@ class DeviceOSClient {
 
   std::function<void()> onConnectedCb_;
   std::function<void()> onDisconnectedCb_;
+  OtaProgressCallback onOtaProgressCb_;
 };
 
 }  // namespace deviceos

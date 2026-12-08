@@ -210,6 +210,55 @@ ParsedServerURL parseServerUrl(const std::string& serverUrl, const std::string& 
   return result;
 }
 
+std::string buildOtaDownloadUrl(const std::string& serverUrl, const std::string& otaUrl) {
+  std::string target = trimWhitespace(otaUrl);
+  if (target.empty()) {
+    return "";
+  }
+
+  std::string lowerTarget = toLowerAscii(target);
+  if (lowerTarget.compare(0, 7, "http://") == 0 ||
+      lowerTarget.compare(0, 8, "https://") == 0) {
+    return target;
+  }
+
+  const ParsedServerURL parsed = parseServerUrl(serverUrl, "");
+  if (!parsed.valid) {
+    return "";
+  }
+
+  std::string base = parsed.ssl ? "https://" : "http://";
+  const bool isIpv6 = parsed.host.find(':') != std::string::npos;
+  if (isIpv6) {
+    base += "[" + parsed.host + "]";
+  } else {
+    base += parsed.host;
+  }
+
+  const bool defaultPort =
+      (parsed.ssl && parsed.port == 443) || (!parsed.ssl && parsed.port == 80);
+  if (!defaultPort) {
+    base += ":" + std::to_string(parsed.port);
+  }
+
+  // Extract any basePath before /api/v1/ws from parsed.wsPath.
+  std::string basePath;
+  constexpr const char* kWsSuffix = "/api/v1/ws";
+  const size_t suffixPos = parsed.wsPath.rfind(kWsSuffix);
+  if (suffixPos != std::string::npos) {
+    basePath = parsed.wsPath.substr(0, suffixPos);
+  }
+  while (!basePath.empty() && basePath.back() == '/') {
+    basePath.pop_back();
+  }
+
+  if (target.front() != '/') {
+    target.insert(target.begin(), '/');
+  }
+
+  return base + basePath + target;
+}
+
 std::string buildHelloFrame(
     const std::map<std::string, DeviceValue>& variables,
     const std::vector<std::string>& functions,
@@ -303,6 +352,28 @@ std::string buildFunctionResultFrame(
   return out;
 }
 
+std::string buildOtaStatusFrame(
+    int64_t deploymentId,
+    const std::string& status,
+    int progress,
+    const std::string& error) {
+  if (progress < 0) {
+    progress = 0;
+  } else if (progress > 100) {
+    progress = 100;
+  }
+
+  JsonDocument doc;
+  doc["type"] = "ota.status";
+  doc["deployment_id"] = deploymentId;
+  doc["status"] = status;
+  doc["progress"] = progress;
+  doc["error"] = error;
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
 std::string buildPingFrame() {
   return R"({"type":"ping"})";
 }
@@ -384,6 +455,16 @@ bool parseIncomingFrame(const std::string& json, IncomingFrame& out) {
   if (type == "error") {
     out.type = IncomingFrameType::Error;
     out.errorMessage = doc["message"] | "";
+    return true;
+  }
+
+  if (type == "ota.update") {
+    out.type = IncomingFrameType::OtaUpdate;
+    out.otaUpdate.deploymentId = doc["deployment_id"] | static_cast<int64_t>(0);
+    out.otaUpdate.version = doc["version"] | "";
+    out.otaUpdate.url = doc["url"] | "";
+    out.otaUpdate.sha256 = doc["sha256"] | "";
+    out.otaUpdate.sizeBytes = doc["size_bytes"] | static_cast<int64_t>(0);
     return true;
   }
 

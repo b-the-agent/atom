@@ -44,6 +44,16 @@ void DeviceOSClient::loop() {
 
   wifi_->loop();
 
+  if (otaRebootAtMs_ != 0 && static_cast<int32_t>(millis() - otaRebootAtMs_) >= 0) {
+    otaRebootAtMs_ = 0;
+#ifdef ESP32
+    ESP.restart();
+#else
+    wifi_->reboot();
+#endif
+    return;
+  }
+
   if (wifi_->isPortalActive() || !wifi_->isWiFiConnected()) {
     if (wsStarted_) {
       stopWebSocket();
@@ -57,6 +67,17 @@ void DeviceOSClient::loop() {
 
   if (wsStarted_) {
     ws_.loop();
+  }
+
+  if (otaRebootAtMs_ != 0) {
+    return;
+  }
+
+  if (hasPendingOta_ && !otaInProgress_) {
+    const OtaUpdate ota = pendingOta_;
+    hasPendingOta_ = false;
+    runPendingOta(ota);
+    return;
   }
 
   if (wsConnected_) {
@@ -357,10 +378,56 @@ void DeviceOSClient::handleIncomingText(const std::string& text) {
       }
       break;
 
+    case IncomingFrameType::OtaUpdate:
+      if (!options_.enableOta) {
+        sendRawFrame(buildOtaStatusFrame(
+            frame.otaUpdate.deploymentId, "failed", 0, "OTA disabled on device"));
+        break;
+      }
+      if (otaInProgress_ || hasPendingOta_ || otaRebootAtMs_ != 0) {
+        sendRawFrame(buildOtaStatusFrame(
+            frame.otaUpdate.deploymentId, "failed", 0, "OTA already in progress"));
+        break;
+      }
+      pendingOta_ = frame.otaUpdate;
+      hasPendingOta_ = true;
+      break;
+
     case IncomingFrameType::Presence:
     case IncomingFrameType::Pong:
     case IncomingFrameType::Unknown:
       break;
+  }
+}
+
+void DeviceOSClient::runPendingOta(const OtaUpdate& ota) {
+  if (!wifi_) {
+    return;
+  }
+
+  otaInProgress_ = true;
+  const DeviceOSConfigData& cfg = wifi_->config();
+
+  auto progressCb = [this](const OtaProgress& p) {
+    sendRawFrame(buildOtaStatusFrame(p.deploymentId, p.status, p.progress, p.error));
+    if (onOtaProgressCb_) {
+      onOtaProgressCb_(p);
+    }
+  };
+
+  const DeviceOSOTA::Result res = DeviceOSOTA::performUpdate(
+      ota,
+      std::string(cfg.serverUrl.c_str()),
+      std::string(cfg.deviceToken.c_str()),
+      progressCb,
+      options_.cliStream);
+
+  otaInProgress_ = false;
+
+  if (res.ok) {
+    // Allow loop() to pump WebSocket traffic briefly so the "rebooting" frame flushes
+    // over TCP before calling ESP.restart().
+    otaRebootAtMs_ = millis() + 500;
   }
 }
 
