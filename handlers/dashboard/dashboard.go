@@ -4,10 +4,10 @@ import (
 	"slices"
 
 	"go.laravel.com/inertia"
-	"go.laravel.com/model"
 	"go.laravel.com/web"
 
 	"app/actions"
+	"app/middleware"
 	"app/models"
 )
 
@@ -19,7 +19,7 @@ type Stats struct {
 }
 
 func Index(r *web.Request) *web.Response {
-	devices, err := model.Query[models.Device]().OrderBy("id").Get(r)
+	devices, err := middleware.Scoped[models.Device](r).OrderBy("id").Get(r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -27,7 +27,7 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	recentEvents, err := model.Query[models.DeviceEvent]().
+	recentEvents, err := middleware.Scoped[models.DeviceEvent](r).
 		OrderByDesc("published_at").
 		OrderByDesc("id").
 		Limit(50).
@@ -36,26 +36,21 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	totalEvents, err := model.Query[models.DeviceEvent]().Count(r)
+	totalEvents, err := middleware.Scoped[models.DeviceEvent](r).Count(r)
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	releases, err := model.Query[models.FirmwareRelease]().OrderByDesc("id").Get(r)
+	releases, err := middleware.Scoped[models.FirmwareRelease](r).OrderByDesc("id").Get(r)
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	recentDeployments, err := model.Query[models.OTADeployment]().OrderByDesc("id").Limit(50).Get(r)
+	recentDeployments, err := middleware.Scoped[models.OTADeployment](r).OrderByDesc("id").Limit(50).Get(r)
 	if err != nil {
 		return web.Fail(err)
 	}
 	if err := actions.HydrateDeployments(r, recentDeployments); err != nil {
-		return web.Fail(err)
-	}
-
-	uiToken, err := actions.EnsureLocalUIToken(r)
-	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -87,7 +82,6 @@ func Index(r *web.Request) *web.Response {
 		"devices":      devices,
 		"recentEvents": recentEvents,
 		"stats":        stats,
-		"apiToken":     uiToken,
 		"fleets":       fleets,
 		"releases":     releases,
 		"deployments":  recentDeployments,
@@ -95,7 +89,7 @@ func Index(r *web.Request) *web.Response {
 }
 
 func Show(r *web.Request) *web.Response {
-	device, err := model.FromRoute[models.Device](r, "device")
+	device, err := middleware.Scoped[models.Device](r).FromRoute(r, "device")
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -103,7 +97,7 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	deviceEvents, err := model.Query[models.DeviceEvent]().
+	deviceEvents, err := middleware.Scoped[models.DeviceEvent](r).
 		WhereEq("source_device_id", device.ID).
 		OrderByDesc("published_at").
 		OrderByDesc("id").
@@ -113,12 +107,12 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	releases, err := model.Query[models.FirmwareRelease]().OrderByDesc("id").Get(r)
+	releases, err := middleware.Scoped[models.FirmwareRelease](r).OrderByDesc("id").Get(r)
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	deviceDeployments, err := model.Query[models.OTADeployment]().
+	deviceDeployments, err := middleware.Scoped[models.OTADeployment](r).
 		WhereEq("device_id", device.ID).
 		OrderByDesc("id").
 		Limit(50).
@@ -130,16 +124,10 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	uiToken, err := actions.EnsureLocalUIToken(r)
-	if err != nil {
-		return web.Fail(err)
-	}
-
 	return inertia.Render("DeviceShow", inertia.Props{
 		"device":       device,
 		"variables":    device.Variables,
 		"recentEvents": deviceEvents,
-		"apiToken":     uiToken,
 		"releases":     releases,
 		"deployments":  deviceDeployments,
 	})

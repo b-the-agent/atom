@@ -1,7 +1,6 @@
 package deviceevents
 
 import (
-	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
@@ -47,7 +46,7 @@ func Index(r *web.Request) *web.Response {
 		limit = 200
 	}
 
-	q := model.Query[models.DeviceEvent]()
+	q := middleware.Scoped[models.DeviceEvent](r)
 	if query.Fleet != "" {
 		q = q.WhereEq("fleet", query.Fleet)
 	}
@@ -72,24 +71,23 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	caller := middleware.CallerFrom(r)
 	fleet := form.Fleet
-	sourceName := "api"
+	sourceName := caller.Name()
 	var sourceDeviceID *int64
 
-	if token, ok := middleware.TokenFromContext(r); ok {
-		sourceName = token.Name
-		if token.DeviceID != nil {
-			sourceDeviceID = token.DeviceID
-			if d, err := model.Find[models.Device](r, *token.DeviceID); err == nil {
-				sourceName = d.Name
-				if fleet == "" {
-					fleet = d.Fleet
-				}
+	if caller.Token != nil && caller.Token.DeviceID != nil {
+		sourceDeviceID = caller.Token.DeviceID
+		if d, err := middleware.Scoped[models.Device](r).Find(r, *caller.Token.DeviceID); err == nil {
+			sourceName = d.Name
+			if fleet == "" {
+				fleet = d.Fleet
 			}
 		}
 	}
 
 	ev, err := actions.PublishEvent(r, actions.PublishEventInput{
+		TeamID:         caller.Team.ID,
 		Name:           form.Name,
 		Data:           form.Data,
 		SourceDeviceID: sourceDeviceID,

@@ -13,6 +13,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/actions"
+	"app/middleware"
 	"app/models"
 )
 
@@ -44,7 +45,7 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	q := model.Query[models.FirmwareRelease]()
+	q := middleware.Scoped[models.FirmwareRelease](r)
 	if query.Fleet != "" {
 		q = q.WhereEq("fleet", query.Fleet)
 	}
@@ -110,6 +111,7 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	release := models.FirmwareRelease{
+		TeamID:      middleware.CallerFrom(r).Team.ID,
 		UID:         uid,
 		Version:     form.Version,
 		Platform:    platform,
@@ -129,7 +131,7 @@ func Store(r *web.Request) *web.Response {
 }
 
 func Show(r *web.Request) *web.Response {
-	release, err := model.FromRoute[models.FirmwareRelease](r, "release")
+	release, err := middleware.Scoped[models.FirmwareRelease](r).FromRoute(r, "release")
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -138,7 +140,7 @@ func Show(r *web.Request) *web.Response {
 }
 
 func Destroy(r *web.Request) *web.Response {
-	release, err := model.FromRoute[models.FirmwareRelease](r, "release")
+	release, err := middleware.Scoped[models.FirmwareRelease](r).FromRoute(r, "release")
 	if err != nil {
 		return web.Fail(err)
 	}

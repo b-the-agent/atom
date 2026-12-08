@@ -3,15 +3,15 @@ package releasebinaries
 import (
 	"strconv"
 
-	"go.laravel.com/model"
 	"go.laravel.com/storage"
 	"go.laravel.com/web"
 
+	"app/middleware"
 	"app/models"
 )
 
 func Show(r *web.Request) *web.Response {
-	release, err := model.FromRoute[models.FirmwareRelease](r, "release")
+	release, err := middleware.Scoped[models.FirmwareRelease](r).FromRoute(r, "release")
 	if err != nil {
 		return web.Fail(err)
 	}

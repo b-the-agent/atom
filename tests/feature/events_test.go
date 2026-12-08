@@ -65,10 +65,8 @@ func startLiveTestServer(t *testing.T, env ...string) (*laravel.App, *httptest.S
 
 func TestEventsPublishAndFilter(t *testing.T) {
 	client := tests.New(t)
-	_, adminToken, err := actions.CreateToken(client.Context(), "events-admin", models.TokenScopeAdmin, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	team, _ := newTeam(t, client.Context())
+	adminToken := newToken(t, client.Context(), team, models.TokenScopeAdmin)
 	authed := client.WithToken(adminToken)
 
 	ev1 := authed.PostJSON("/api/v1/events", map[string]any{
@@ -101,10 +99,8 @@ func TestEventsSSEStream(t *testing.T) {
 	app, srv := startLiveTestServer(t)
 	ctx := app.Context(context.Background())
 
-	_, adminToken, err := actions.CreateToken(ctx, "sse-admin", models.TokenScopeAdmin, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	team, _ := newTeam(t, ctx)
+	adminToken := newToken(t, ctx, team, models.TokenScopeAdmin)
 
 	reqCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -127,14 +123,16 @@ func TestEventsSSEStream(t *testing.T) {
 	go func() {
 		time.Sleep(50 * time.Millisecond)
 		_, _ = actions.PublishEvent(ctx, actions.PublishEventInput{
-			Name:  "humidity/lab",
-			Data:  "40",
-			Fleet: "lab",
+			TeamID: team.ID,
+			Name:   "humidity/lab",
+			Data:   "40",
+			Fleet:  "lab",
 		})
 		_, _ = actions.PublishEvent(ctx, actions.PublishEventInput{
-			Name:  "temp/bench",
-			Data:  "24.1",
-			Fleet: "lab",
+			TeamID: team.ID,
+			Name:   "temp/bench",
+			Data:   "24.1",
+			Fleet:  "lab",
 		})
 	}()
 

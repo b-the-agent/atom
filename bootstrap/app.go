@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"slices"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
@@ -20,6 +21,7 @@ import (
 	"app/database/seeders"
 	"app/jobs"
 	"app/listeners"
+	"app/middleware"
 	"app/models"
 	"app/resources"
 	"app/routes"
@@ -46,6 +48,7 @@ func Options() laravel.Options {
 			}
 
 			m.Web.Append(auth.Session[models.User]{})
+			m.API.Append(middleware.Authenticate{Session: slices.Clone(m.Web)})
 
 			m.Web.Append(inertia.Middleware{
 				Share:     share,
@@ -92,7 +95,7 @@ func exportLogs(next slog.Handler, env *config.Env) (slog.Handler, error) {
 
 func share(r *web.Request) (inertia.Props, error) {
 	return inertia.Props{
-		"name":   config.From(r).App.Name,
-		"status": r.Session().Get("status"),
+		"name":      config.From(r).App.Name,
+		"auth.user": models.CurrentUser(r),
 	}, nil
 }

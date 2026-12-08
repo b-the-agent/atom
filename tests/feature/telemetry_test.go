@@ -18,7 +18,6 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
-	"app/actions"
 	"app/models"
 	"app/services"
 )
@@ -100,10 +99,8 @@ func TestDeviceTelemetryIsExportedAsOTLP(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	_, adminToken, err := actions.CreateToken(appCtx, "telemetry-admin", models.TokenScopeAdmin, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	team, _ := newTeam(t, appCtx)
+	adminToken := newToken(t, appCtx, team, models.TokenScopeAdmin)
 	post := func(path string, body any) *http.Response {
 		encoded, _ := json.Marshal(body)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+path, bytes.NewReader(encoded))

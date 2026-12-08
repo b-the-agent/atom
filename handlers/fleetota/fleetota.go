@@ -3,12 +3,12 @@ package fleetota
 import (
 	"net/http"
 
-	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"app/actions"
+	"app/middleware"
 	"app/models"
 )
 
@@ -34,12 +34,12 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	release, err := model.Find[models.FirmwareRelease](r, form.ReleaseID)
+	release, err := middleware.Scoped[models.FirmwareRelease](r).Find(r, form.ReleaseID)
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	q := model.Query[models.Device]().WhereEq("fleet", fleet)
+	q := middleware.Scoped[models.Device](r).WhereEq("fleet", fleet)
 	if form.OnlineOnly {
 		q = q.WhereEq("online", true)
 	}

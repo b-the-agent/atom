@@ -19,32 +19,28 @@ type tokenListResp struct {
 	Tokens []models.APIToken `json:"tokens"`
 }
 
-func TestTokenBootstrapAndLifecycle(t *testing.T) {
+func TestTokenLifecycle(t *testing.T) {
 	client := tests.New(t)
+	team, _ := newTeam(t, client.Context())
+	adminToken := newToken(t, client.Context(), team, models.TokenScopeAdmin)
 
-	// Bootstrap: first token creation succeeds without auth when zero tokens exist.
-	created := client.PostJSON("/api/v1/tokens", map[string]any{
-		"name":  "root-admin",
-		"scope": "admin",
-	}).AssertCreated().JSON[tokenCreateResp]()
-
-	if !strings.HasPrefix(created.Plaintext, "dos_") {
-		t.Fatalf("expected plaintext token prefix dos_, got %q", created.Plaintext)
-	}
-	if created.Token.Scope != "admin" {
-		t.Fatalf("expected admin scope, got %q", created.Token.Scope)
-	}
-
-	// Subsequent unauthenticated token creation is rejected with 401.
+	// Nobody gets a token without credentials, even on an empty database.
 	client.PostJSON("/api/v1/tokens", map[string]any{
 		"name": "unauthorized",
 	}).AssertStatus(http.StatusUnauthorized)
 
 	// Admin can create a fleet-scoped token.
-	fleetTok := client.WithToken(created.Plaintext).PostJSON("/api/v1/tokens", map[string]any{
+	fleetTok := client.WithToken(adminToken).PostJSON("/api/v1/tokens", map[string]any{
 		"name":  "fleet-reader",
 		"scope": "fleet",
 	}).AssertCreated().JSON[tokenCreateResp]()
+
+	if !strings.HasPrefix(fleetTok.Plaintext, "dos_") {
+		t.Fatalf("expected plaintext token prefix dos_, got %q", fleetTok.Plaintext)
+	}
+	if fleetTok.Token.Scope != "fleet" || fleetTok.Token.TeamID != team.ID {
+		t.Fatalf("expected fleet token in team %d, got %+v", team.ID, fleetTok.Token)
+	}
 
 	// Non-admin token cannot create or list tokens (403).
 	client.WithToken(fleetTok.Plaintext).PostJSON("/api/v1/tokens", map[string]any{
@@ -53,7 +49,7 @@ func TestTokenBootstrapAndLifecycle(t *testing.T) {
 	client.WithToken(fleetTok.Plaintext).GetJSON("/api/v1/tokens").AssertStatus(http.StatusForbidden)
 
 	// Admin can list tokens and hashes are never exposed.
-	listRes := client.WithToken(created.Plaintext).GetJSON("/api/v1/tokens").AssertOK()
+	listRes := client.WithToken(adminToken).GetJSON("/api/v1/tokens").AssertOK()
 	if strings.Contains(listRes.Body, "token_hash") {
 		t.Fatal("token list response must not expose token_hash")
 	}
@@ -63,7 +59,7 @@ func TestTokenBootstrapAndLifecycle(t *testing.T) {
 	}
 
 	// Admin can revoke the fleet token, and revoked token stops working.
-	client.WithToken(created.Plaintext).
+	client.WithToken(adminToken).
 		DeleteJSON(fmt.Sprintf("/api/v1/tokens/%d", fleetTok.Token.ID)).
 		AssertStatus(http.StatusNoContent)
 

@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/actions"
+	"app/middleware"
 	"app/models"
 )
 
@@ -58,7 +59,7 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	q := model.Query[models.Device]()
+	q := middleware.Scoped[models.Device](r)
 	if query.Fleet != "" {
 		q = q.WhereEq("fleet", query.Fleet)
 	}
@@ -106,7 +107,10 @@ func Store(r *web.Request) *web.Response {
 		}
 	}
 
+	team := middleware.CallerFrom(r).Team
+
 	device := models.Device{
+		TeamID:          team.ID,
 		UID:             uid,
 		Name:            form.Name,
 		Fleet:           fleet,
@@ -119,7 +123,7 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	_, plaintext, err := actions.CreateToken(r, device.Name+" device token", models.TokenScopeDevice, &device.ID)
+	_, plaintext, err := actions.CreateToken(r, team.ID, device.Name+" device token", models.TokenScopeDevice, &device.ID, nil)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -133,7 +137,7 @@ func Store(r *web.Request) *web.Response {
 }
 
 func Show(r *web.Request) *web.Response {
-	device, err := model.FromRoute[models.Device](r, "device")
+	device, err := middleware.Scoped[models.Device](r).FromRoute(r, "device")
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -146,7 +150,7 @@ func Show(r *web.Request) *web.Response {
 }
 
 func Update(r *web.Request) *web.Response {
-	device, err := model.FromRoute[models.Device](r, "device")
+	device, err := middleware.Scoped[models.Device](r).FromRoute(r, "device")
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -182,7 +186,7 @@ func Update(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	updated, err := model.Find[models.Device](r, device.ID)
+	updated, err := middleware.Scoped[models.Device](r).Find(r, device.ID)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -194,7 +198,7 @@ func Update(r *web.Request) *web.Response {
 }
 
 func Destroy(r *web.Request) *web.Response {
-	device, err := model.FromRoute[models.Device](r, "device")
+	device, err := middleware.Scoped[models.Device](r).FromRoute(r, "device")
 	if err != nil {
 		return web.Fail(err)
 	}

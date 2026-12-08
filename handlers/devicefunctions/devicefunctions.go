@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"time"
 
-	"go.laravel.com/model"
 	"go.laravel.com/web"
 
 	"app/eventbus"
+	"app/middleware"
 	"app/models"
 	"app/services"
 )
@@ -19,7 +19,7 @@ type InvokeFunction struct {
 }
 
 func Store(r *web.Request) *web.Response {
-	device, err := model.FromRoute[models.Device](r, "device")
+	device, err := middleware.Scoped[models.Device](r).FromRoute(r, "device")
 	if err != nil {
 		return web.Fail(err)
 	}

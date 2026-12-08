@@ -1,12 +1,12 @@
 package deviceota
 
 import (
-	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"app/actions"
+	"app/middleware"
 	"app/models"
 )
 
@@ -21,12 +21,12 @@ func (f *StoreDeployment) Rules() validation.Rules {
 }
 
 func Index(r *web.Request) *web.Response {
-	device, err := model.FromRoute[models.Device](r, "device")
+	device, err := middleware.Scoped[models.Device](r).FromRoute(r, "device")
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	items, err := model.Query[models.OTADeployment]().
+	items, err := middleware.Scoped[models.OTADeployment](r).
 		WhereEq("device_id", device.ID).
 		OrderByDesc("id").
 		Limit(50).
@@ -43,7 +43,7 @@ func Index(r *web.Request) *web.Response {
 }
 
 func Store(r *web.Request) *web.Response {
-	device, err := model.FromRoute[models.Device](r, "device")
+	device, err := middleware.Scoped[models.Device](r).FromRoute(r, "device")
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -53,7 +53,7 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	release, err := model.Find[models.FirmwareRelease](r, form.ReleaseID)
+	release, err := middleware.Scoped[models.FirmwareRelease](r).Find(r, form.ReleaseID)
 	if err != nil {
 		return web.Fail(err)
 	}

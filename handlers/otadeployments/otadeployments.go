@@ -1,10 +1,10 @@
 package otadeployments
 
 import (
-	"go.laravel.com/model"
 	"go.laravel.com/web"
 
 	"app/actions"
+	"app/middleware"
 	"app/models"
 )
 
@@ -28,7 +28,7 @@ func Index(r *web.Request) *web.Response {
 		limit = 200
 	}
 
-	q := model.Query[models.OTADeployment]()
+	q := middleware.Scoped[models.OTADeployment](r)
 	if query.DeviceID != nil {
 		q = q.WhereEq("device_id", *query.DeviceID)
 	}

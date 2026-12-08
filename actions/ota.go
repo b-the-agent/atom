@@ -103,6 +103,7 @@ func CreateOTADeployment(ctx context.Context, device models.Device, release mode
 	}
 
 	dep := models.OTADeployment{
+		TeamID:    device.TeamID,
 		UID:       uid,
 		ReleaseID: release.ID,
 		DeviceID:  device.ID,
@@ -131,6 +132,7 @@ func CreateOTADeployment(ctx context.Context, device models.Device, release mode
 
 func UpdateOTADeploymentStatus(
 	ctx context.Context,
+	teamID int64,
 	deploymentID int64,
 	device *models.Device,
 	status string,
@@ -141,7 +143,7 @@ func UpdateOTADeploymentStatus(
 		return models.OTADeployment{}, ErrInvalidOTAStatus
 	}
 
-	dep, err := model.Find[models.OTADeployment](ctx, deploymentID)
+	dep, err := model.Query[models.OTADeployment]().WhereEq("team_id", teamID).Find(ctx, deploymentID)
 	if err != nil {
 		return models.OTADeployment{}, fmt.Errorf("find ota deployment: %w", err)
 	}
@@ -195,6 +197,7 @@ func UpdateOTADeploymentStatus(
 	})
 	sourceDeviceID := dep.DeviceID
 	_, _ = PublishEvent(ctx, PublishEventInput{
+		TeamID:         dep.TeamID,
 		Name:           "device/ota",
 		Data:           string(payload),
 		SourceDeviceID: &sourceDeviceID,
@@ -203,6 +206,7 @@ func UpdateOTADeploymentStatus(
 	})
 
 	services.From(ctx).Bus.BroadcastOTAStatus(eventbus.OTAStatusEvent{
+		TeamID:       dep.TeamID,
 		DeploymentID: dep.ID,
 		DeviceID:     dep.DeviceID,
 		ReleaseID:    dep.ReleaseID,
@@ -232,7 +236,7 @@ func HandleDeviceHelloOTA(ctx context.Context, device *models.Device, firmwareVe
 					continue
 				}
 				if rel.Version == firmwareVersion {
-					_, _ = UpdateOTADeploymentStatus(ctx, dep.ID, device, models.OTAStatusSucceeded, 100, "")
+					_, _ = UpdateOTADeploymentStatus(ctx, device.TeamID, dep.ID, device, models.OTAStatusSucceeded, 100, "")
 				}
 			}
 		}

@@ -3,10 +3,10 @@ package devicevariables
 import (
 	"net/http"
 
-	"go.laravel.com/model"
 	"go.laravel.com/web"
 
 	"app/actions"
+	"app/middleware"
 	"app/models"
 )
 
@@ -15,7 +15,7 @@ type PutVariable struct {
 }
 
 func Index(r *web.Request) *web.Response {
-	device, err := model.FromRoute[models.Device](r, "device")
+	device, err := middleware.Scoped[models.Device](r).FromRoute(r, "device")
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -29,7 +29,7 @@ func Index(r *web.Request) *web.Response {
 }
 
 func Update(r *web.Request) *web.Response {
-	device, err := model.FromRoute[models.Device](r, "device")
+	device, err := middleware.Scoped[models.Device](r).FromRoute(r, "device")
 	if err != nil {
 		return web.Fail(err)
 	}

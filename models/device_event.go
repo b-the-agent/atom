@@ -4,6 +4,7 @@ import "time"
 
 type DeviceEvent struct {
 	ID             int64     `json:"id"`
+	TeamID         int64     `json:"team_id"`
 	Name           string    `json:"name"`
 	Data           string    `json:"data"`
 	SourceDeviceID *int64    `json:"source_device_id"`

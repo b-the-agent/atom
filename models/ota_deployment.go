@@ -13,6 +13,7 @@ const (
 
 type OTADeployment struct {
 	ID           int64      `json:"id"`
+	TeamID       int64      `json:"team_id"`
 	UID          string     `json:"uid"`
 	ReleaseID    int64      `json:"release_id"`
 	DeviceID     int64      `json:"device_id"`

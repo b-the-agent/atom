@@ -22,6 +22,7 @@ var (
 )
 
 type PresenceEvent struct {
+	TeamID   int64  `json:"-"`
 	DeviceID int64  `json:"device_id"`
 	UID      string `json:"uid"`
 	Online   bool   `json:"online"`
@@ -50,6 +51,7 @@ type OTAUpdate struct {
 }
 
 type OTAStatusEvent struct {
+	TeamID       int64  `json:"-"`
 	DeploymentID int64  `json:"deployment_id"`
 	DeviceID     int64  `json:"device_id"`
 	ReleaseID    int64  `json:"release_id"`
@@ -66,6 +68,7 @@ type Subscriber struct {
 	OTAUpdates chan OTAUpdate
 	OTAStatus  chan OTAStatusEvent
 
+	teamID    int64
 	deviceID  *int64
 	deviceUID string
 
@@ -79,6 +82,11 @@ func (s *Subscriber) DeviceID() *int64 {
 
 func (s *Subscriber) DeviceUID() string {
 	return s.deviceUID
+}
+
+// observes keeps a device's connection from watching the rest of its team's fleet.
+func (s *Subscriber) observes(deviceID int64) bool {
+	return s.deviceID == nil || *s.deviceID == deviceID
 }
 
 func (s *Subscriber) matches(ev models.DeviceEvent) bool {
@@ -105,22 +113,27 @@ func MatchPrefix(prefix, name string) bool {
 	return strings.HasPrefix(name, prefix)
 }
 
+type pendingCall struct {
+	target *Subscriber
+	result chan FunctionResult
+}
+
 type Hub struct {
 	mu           sync.RWMutex
 	subscribers  map[string]*Subscriber
 	deviceConns  map[int64]map[string]*Subscriber
-	pendingCalls map[string]chan FunctionResult
+	pendingCalls map[string]pendingCall
 }
 
 func New() *Hub {
 	return &Hub{
 		subscribers:  make(map[string]*Subscriber),
 		deviceConns:  make(map[int64]map[string]*Subscriber),
-		pendingCalls: make(map[string]chan FunctionResult),
+		pendingCalls: make(map[string]pendingCall),
 	}
 }
 
-func (h *Hub) Register(deviceID *int64, deviceUID string) *Subscriber {
+func (h *Hub) Register(teamID int64, deviceID *int64, deviceUID string) *Subscriber {
 	sub := &Subscriber{
 		ID:         randomID("cli_"),
 		Events:     make(chan models.DeviceEvent, 64),
@@ -128,6 +141,7 @@ func (h *Hub) Register(deviceID *int64, deviceUID string) *Subscriber {
 		Functions:  make(chan FunctionCall, 16),
 		OTAUpdates: make(chan OTAUpdate, 16),
 		OTAStatus:  make(chan OTAStatusEvent, 32),
+		teamID:     teamID,
 		deviceID:   deviceID,
 		deviceUID:  deviceUID,
 		subs:       make(map[string]string),
@@ -175,14 +189,7 @@ func (h *Hub) Unsubscribe(sub *Subscriber, prefix string) {
 }
 
 func (h *Hub) Publish(ev models.DeviceEvent) {
-	h.mu.RLock()
-	subs := make([]*Subscriber, 0, len(h.subscribers))
-	for _, s := range h.subscribers {
-		subs = append(subs, s)
-	}
-	h.mu.RUnlock()
-
-	for _, s := range subs {
+	for _, s := range h.teamSubscribers(ev.TeamID) {
 		if !s.matches(ev) {
 			continue
 		}
@@ -194,14 +201,10 @@ func (h *Hub) Publish(ev models.DeviceEvent) {
 }
 
 func (h *Hub) BroadcastPresence(p PresenceEvent) {
-	h.mu.RLock()
-	subs := make([]*Subscriber, 0, len(h.subscribers))
-	for _, s := range h.subscribers {
-		subs = append(subs, s)
-	}
-	h.mu.RUnlock()
-
-	for _, s := range subs {
+	for _, s := range h.teamSubscribers(p.TeamID) {
+		if !s.observes(p.DeviceID) {
+			continue
+		}
 		select {
 		case s.Presence <- p:
 		default:
@@ -231,14 +234,10 @@ func (h *Hub) SendOTAUpdate(deviceID int64, upd OTAUpdate) bool {
 }
 
 func (h *Hub) BroadcastOTAStatus(st OTAStatusEvent) {
-	h.mu.RLock()
-	subs := make([]*Subscriber, 0, len(h.subscribers))
-	for _, s := range h.subscribers {
-		subs = append(subs, s)
-	}
-	h.mu.RUnlock()
-
-	for _, s := range subs {
+	for _, s := range h.teamSubscribers(st.TeamID) {
+		if !s.observes(st.DeviceID) {
+			continue
+		}
 		select {
 		case s.OTAStatus <- st:
 		default:
@@ -281,7 +280,7 @@ func (h *Hub) CallFunction(ctx context.Context, deviceID int64, name, arg string
 
 	callID := randomID("call_")
 	respCh := make(chan FunctionResult, 1)
-	h.pendingCalls[callID] = respCh
+	h.pendingCalls[callID] = pendingCall{target: target, result: respCh}
 	h.mu.Unlock()
 
 	defer func() {
@@ -316,20 +315,35 @@ func (h *Hub) CallFunction(ctx context.Context, deviceID int64, name, arg string
 	}
 }
 
-func (h *Hub) ResolveFunctionCall(res FunctionResult) bool {
+// ResolveFunctionCall delivers a result only from the connection the call was sent to.
+func (h *Hub) ResolveFunctionCall(from *Subscriber, res FunctionResult) bool {
 	h.mu.RLock()
-	ch, ok := h.pendingCalls[res.CallID]
+	call, ok := h.pendingCalls[res.CallID]
 	h.mu.RUnlock()
-	if !ok {
+	if !ok || call.target != from {
 		return false
 	}
 
 	select {
-	case ch <- res:
+	case call.result <- res:
 		return true
 	default:
 		return false
 	}
+}
+
+func (h *Hub) teamSubscribers(teamID int64) []*Subscriber {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	subs := make([]*Subscriber, 0, len(h.subscribers))
+	for _, s := range h.subscribers {
+		if s.teamID == teamID {
+			subs = append(subs, s)
+		}
+	}
+
+	return subs
 }
 
 func randomID(prefix string) string {

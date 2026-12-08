@@ -56,14 +56,11 @@ func Handler() http.Handler {
 
 func serveWS(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	token, ok := middleware.TokenFromContext(ctx)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
+	caller := middleware.CallerFrom(ctx)
 
+	// A browser sends its session cookie to any origin's socket, so only token callers skip the origin check...
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		InsecureSkipVerify: caller.Token != nil,
 	})
 	if err != nil {
 		return
@@ -71,9 +68,10 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 	defer conn.CloseNow()
 
 	var device *models.Device
+	var deviceID *int64
 	var deviceUID string
-	if token.DeviceID != nil {
-		d, err := model.Find[models.Device](ctx, *token.DeviceID)
+	if caller.Token != nil && caller.Token.DeviceID != nil {
+		d, err := middleware.Scoped[models.Device](ctx).Find(ctx, *caller.Token.DeviceID)
 		if err != nil {
 			_ = wsjson.Write(ctx, conn, map[string]any{
 				"type":    "error",
@@ -82,11 +80,12 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		device = &d
+		deviceID = &d.ID
 		deviceUID = d.UID
 	}
 
 	bus := services.From(ctx).Bus
-	sub := bus.Register(token.DeviceID, deviceUID)
+	sub := bus.Register(caller.Team.ID, deviceID, deviceUID)
 	appCtx := context.WithoutCancel(ctx)
 
 	if device != nil {
@@ -120,7 +119,7 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 	connCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	go writeLoop(connCtx, conn, sub, writeCh, cancel)
+	go writeLoop(connCtx, conn, sub, writeCh, caller, cancel)
 
 	for {
 		var frame clientFrame
@@ -129,13 +128,23 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 		}
 
 		traceFrame(appCtx, sub, device, frame, func(ctx context.Context) {
-			handleFrame(ctx, bus, sub, token, device, frame, send)
+			handleFrame(ctx, bus, sub, caller, device, frame, send)
 		})
 	}
 }
 
-func writeLoop(ctx context.Context, conn *websocket.Conn, sub *eventbus.Subscriber, writeCh <-chan any, cancel context.CancelFunc) {
+func writeLoop(
+	ctx context.Context,
+	conn *websocket.Conn,
+	sub *eventbus.Subscriber,
+	writeCh <-chan any,
+	caller middleware.Caller,
+	cancel context.CancelFunc,
+) {
 	defer cancel()
+
+	recheck := time.NewTicker(services.From(ctx).StreamRecheck)
+	defer recheck.Stop()
 
 	writeFrame := func(payload any) bool {
 		wCtx, wCancel := context.WithTimeout(ctx, 10*time.Second)
@@ -148,6 +157,10 @@ func writeLoop(ctx context.Context, conn *websocket.Conn, sub *eventbus.Subscrib
 		select {
 		case <-ctx.Done():
 			return
+		case <-recheck.C:
+			if !caller.StillAuthorized(ctx) {
+				return
+			}
 		case frame := <-writeCh:
 			if !writeFrame(frame) {
 				return
@@ -229,7 +242,7 @@ func handleFrame(
 	ctx context.Context,
 	bus *eventbus.Hub,
 	sub *eventbus.Subscriber,
-	token models.APIToken,
+	caller middleware.Caller,
 	device *models.Device,
 	frame clientFrame,
 	send func(any),
@@ -251,7 +264,7 @@ func handleFrame(
 		}
 
 		fleet := frame.Fleet
-		sourceName := token.Name
+		sourceName := caller.Name()
 		var sourceDeviceID *int64
 		if device != nil {
 			sourceDeviceID = &device.ID
@@ -262,6 +275,7 @@ func handleFrame(
 		}
 
 		_, err := actions.PublishEvent(ctx, actions.PublishEventInput{
+			TeamID:         caller.Team.ID,
 			Name:           frame.Name,
 			Data:           decodeEventData(frame.Data),
 			SourceDeviceID: sourceDeviceID,
@@ -307,6 +321,7 @@ func handleFrame(
 		}
 
 		bus.BroadcastPresence(eventbus.PresenceEvent{
+			TeamID:   device.TeamID,
 			DeviceID: device.ID,
 			UID:      device.UID,
 			Online:   true,
@@ -315,11 +330,15 @@ func handleFrame(
 		actions.HandleDeviceHelloOTA(ctx, device, frame.FirmwareVersion)
 
 	case "ota.status":
+		if device == nil {
+			send(errorFrame("ota.status requires a device-scoped token"))
+			return
+		}
 		if frame.DeploymentID <= 0 {
 			send(errorFrame("deployment_id is required"))
 			return
 		}
-		if _, err := actions.UpdateOTADeploymentStatus(ctx, frame.DeploymentID, device, frame.Status, frame.Progress, frame.Error); err != nil {
+		if _, err := actions.UpdateOTADeploymentStatus(ctx, caller.Team.ID, frame.DeploymentID, device, frame.Status, frame.Progress, frame.Error); err != nil {
 			send(errorFrame("failed to update ota status"))
 		}
 
@@ -354,7 +373,7 @@ func handleFrame(
 			send(errorFrame("call_id is required"))
 			return
 		}
-		bus.ResolveFunctionCall(eventbus.FunctionResult{
+		bus.ResolveFunctionCall(sub, eventbus.FunctionResult{
 			CallID:      frame.CallID,
 			ReturnValue: frame.ReturnValue,
 			Error:       frame.Error,
@@ -379,6 +398,7 @@ func markDeviceOnline(ctx context.Context, bus *eventbus.Hub, device *models.Dev
 	device.Online = online
 	device.LastSeenAt = &now
 	bus.BroadcastPresence(eventbus.PresenceEvent{
+		TeamID:   device.TeamID,
 		DeviceID: device.ID,
 		UID:      device.UID,
 		Online:   online,

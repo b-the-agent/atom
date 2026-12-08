@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"app/actions"
 	"app/models"
 	"app/tests"
 )
@@ -35,10 +34,8 @@ type variablePutResp struct {
 
 func TestDevicesAndVariablesCRUD(t *testing.T) {
 	client := tests.New(t)
-	_, adminToken, err := actions.CreateToken(client.Context(), "test-admin", models.TokenScopeAdmin, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	team, _ := newTeam(t, client.Context())
+	adminToken := newToken(t, client.Context(), team, models.TokenScopeAdmin)
 
 	// Unauthenticated request fails with 401.
 	client.GetJSON("/api/v1/devices").AssertStatus(http.StatusUnauthorized)

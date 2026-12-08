@@ -7,6 +7,7 @@ import (
 
 type Device struct {
 	ID              int64      `json:"id"`
+	TeamID          int64      `json:"team_id"`
 	UID             string     `json:"uid"`
 	Name            string     `json:"name"`
 	Fleet           string     `json:"fleet" db:",default"`

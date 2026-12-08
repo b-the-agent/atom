@@ -42,28 +42,38 @@ func extractInertiaPage(t *testing.T, htmlBody string) inertiaPage {
 
 func TestTheDashboardPageRenders(t *testing.T) {
 	client := tests.New(t)
+	team, owner := newTeam(t, client.Context())
 
-	res := client.Get("/").AssertOK()
+	client.Get("/").AssertRedirect("/login")
+
+	res := client.ActingAs(&owner).Get("/").AssertOK()
 	page := extractInertiaPage(t, res.Body)
 
 	if page.Component != "Dashboard" {
 		t.Fatalf("expected Inertia component Dashboard, got %q", page.Component)
 	}
-	apiToken, _ := page.Props["apiToken"].(string)
-	if !strings.HasPrefix(apiToken, "dos_") {
-		t.Fatalf("expected usable apiToken prop, got %q", apiToken)
+	if strings.Contains(res.Body, "dos_") {
+		t.Fatal("the dashboard must not embed an API token")
 	}
 	for _, key := range []string{"devices", "recentEvents", "stats", "fleets"} {
 		if _, ok := page.Props[key]; !ok {
 			t.Errorf("expected Dashboard prop %q to be present", key)
 		}
 	}
+
+	auth, _ := page.Props["auth"].(map[string]any)
+	current, _ := auth["team"].(map[string]any)
+	if current["name"] != team.Name || auth["role"] != models.RoleOwner {
+		t.Fatalf("expected shared auth props for %q's owner, got %+v", team.Name, auth)
+	}
 }
 
 func TestTheDeviceShowPageRenders(t *testing.T) {
 	client := tests.New(t)
+	team, owner := newTeam(t, client.Context())
 
 	device := models.Device{
+		TeamID:          team.ID,
 		UID:             "dev_0011223344556677",
 		Name:            "greenhouse-node",
 		Fleet:           "farm",
@@ -79,15 +89,18 @@ func TestTheDeviceShowPageRenders(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := client.Get(fmt.Sprintf("/devices/%d", device.ID)).AssertOK()
+	res := client.ActingAs(&owner).Get(fmt.Sprintf("/devices/%d", device.ID)).AssertOK()
 	page := extractInertiaPage(t, res.Body)
 
 	if page.Component != "DeviceShow" {
 		t.Fatalf("expected Inertia component DeviceShow, got %q", page.Component)
 	}
-	for _, key := range []string{"device", "variables", "recentEvents", "apiToken"} {
+	for _, key := range []string{"device", "variables", "recentEvents"} {
 		if _, ok := page.Props[key]; !ok {
 			t.Errorf("expected DeviceShow prop %q to be present", key)
 		}
 	}
+
+	_, stranger := newTeam(t, client.Context())
+	client.ActingAs(&stranger).Get(fmt.Sprintf("/devices/%d", device.ID)).AssertNotFound()
 }

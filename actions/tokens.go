@@ -5,17 +5,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 
-	"go.laravel.com/db"
 	"go.laravel.com/model"
 
 	"app/models"
-	"app/services"
 )
-
-const localUITokenName = "local-dashboard"
 
 func HashToken(plaintext string) string {
 	sum := sha256.Sum256([]byte(plaintext))
@@ -23,28 +18,20 @@ func HashToken(plaintext string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func GenerateToken() (plaintext, hash string, err error) {
-	var b [24]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", "", fmt.Errorf("generate token bytes: %w", err)
-	}
-
-	plaintext = "dos_" + hex.EncodeToString(b[:])
-
-	return plaintext, HashToken(plaintext), nil
-}
-
-func CreateToken(ctx context.Context, name, scope string, deviceID *int64) (models.APIToken, string, error) {
-	plaintext, hash, err := GenerateToken()
+// CreateToken records createdBy so the token can be revoked when that member loses access.
+func CreateToken(ctx context.Context, teamID int64, name, scope string, deviceID, createdBy *int64) (models.APIToken, string, error) {
+	plaintext, hash, err := generateSecret("dos_")
 	if err != nil {
 		return models.APIToken{}, "", err
 	}
 
 	token := models.APIToken{
+		TeamID:    teamID,
 		Name:      name,
 		TokenHash: hash,
 		Scope:     scope,
 		DeviceID:  deviceID,
+		CreatedBy: createdBy,
 	}
 	if err := model.Create(ctx, &token); err != nil {
 		return models.APIToken{}, "", fmt.Errorf("create api token: %w", err)
@@ -53,52 +40,13 @@ func CreateToken(ctx context.Context, name, scope string, deviceID *int64) (mode
 	return token, plaintext, nil
 }
 
-// EnsureLocalUIToken returns a valid admin token for the control-plane web UI,
-// creating or rotating the local dashboard token once per process boot.
-func EnsureLocalUIToken(ctx context.Context) (string, error) {
-	svc := services.From(ctx)
-	if cached := svc.UIToken(); cached != "" {
-		exists, err := model.Query[models.APIToken]().
-			WhereEq("token_hash", HashToken(cached)).
-			Exists(ctx)
-		if err == nil && exists {
-			return cached, nil
-		}
+func generateSecret(prefix string) (plaintext, hash string, err error) {
+	var b [24]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", "", fmt.Errorf("generate secret: %w", err)
 	}
 
-	plaintext, hash, err := GenerateToken()
-	if err != nil {
-		return "", err
-	}
+	plaintext = prefix + hex.EncodeToString(b[:])
 
-	existing, err := model.Query[models.APIToken]().
-		WhereEq("name", localUITokenName).
-		WhereEq("scope", models.TokenScopeAdmin).
-		First(ctx)
-	if err == nil {
-		if err := model.Update(ctx, &existing, db.Values{"token_hash": hash}); err != nil {
-			return "", fmt.Errorf("rotate local UI token: %w", err)
-		}
-		svc.SetUIToken(plaintext)
-
-		return plaintext, nil
-	}
-
-	var notFound *db.NotFoundError
-	if !errors.As(err, &notFound) {
-		return "", fmt.Errorf("lookup local UI token: %w", err)
-	}
-
-	token := models.APIToken{
-		Name:      localUITokenName,
-		TokenHash: hash,
-		Scope:     models.TokenScopeAdmin,
-	}
-	if err := model.Create(ctx, &token); err != nil {
-		return "", fmt.Errorf("create local UI token: %w", err)
-	}
-
-	svc.SetUIToken(plaintext)
-
-	return plaintext, nil
+	return plaintext, HashToken(plaintext), nil
 }

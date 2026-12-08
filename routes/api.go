@@ -22,41 +22,41 @@ import (
 )
 
 func API(route *routing.Router, cfg *config.Config) {
-	route.Get("/version", version)
+	route.Get("/version", version).Without(middleware.Authenticate{})
 
 	route.Prefix("/v1").Group(func(v1 *routing.Router) {
-		v1.Post("/tokens", tokens.Store)
+		manage := v1.Middleware(middleware.Require{Ability: middleware.Manage})
+		manage.Get("/tokens", tokens.Index)
+		manage.Post("/tokens", tokens.Store)
+		manage.Delete("/tokens/{token}", tokens.Destroy)
 
-		admin := v1.Middleware(middleware.TokenAuth{RequireAdmin: true})
-		admin.Get("/tokens", tokens.Index)
-		admin.Delete("/tokens/{token}", tokens.Destroy)
+		operate := v1.Middleware(middleware.Require{Ability: middleware.Operate})
+		operate.Get("/devices", devices.Index)
+		operate.Post("/devices", devices.Store)
+		operate.Get("/devices/{device}", devices.Show)
+		operate.Patch("/devices/{device}", devices.Update)
+		operate.Delete("/devices/{device}", devices.Destroy)
 
-		authed := v1.Middleware(middleware.TokenAuth{})
-		authed.Get("/devices", devices.Index)
-		authed.Post("/devices", devices.Store)
-		authed.Get("/devices/{device}", devices.Show)
-		authed.Patch("/devices/{device}", devices.Update)
-		authed.Delete("/devices/{device}", devices.Destroy)
+		operate.Get("/devices/{device}/variables", devicevariables.Index)
+		operate.Put("/devices/{device}/variables/{key}", devicevariables.Update)
+		operate.Post("/devices/{device}/functions/{name}", devicefunctions.Store)
 
-		authed.Get("/devices/{device}/variables", devicevariables.Index)
-		authed.Put("/devices/{device}/variables/{key}", devicevariables.Update)
-		authed.Post("/devices/{device}/functions/{name}", devicefunctions.Store)
+		operate.Get("/releases", releases.Index)
+		operate.Post("/releases", releases.Store).Limits(web.Limits{Uploads: 64 << 20})
+		operate.Get("/releases/{release}", releases.Show)
+		operate.Delete("/releases/{release}", releases.Destroy)
 
-		authed.Get("/releases", releases.Index)
-		authed.Post("/releases", releases.Store).Limits(web.Limits{Uploads: 64 << 20})
-		authed.Get("/releases/{release}", releases.Show)
-		authed.Get("/releases/{release}/binary", releasebinaries.Show)
-		authed.Delete("/releases/{release}", releases.Destroy)
+		operate.Get("/ota", otadeployments.Index)
+		operate.Get("/devices/{device}/ota", deviceota.Index)
+		operate.Post("/devices/{device}/ota", deviceota.Store)
+		operate.Post("/fleets/{fleet}/ota", fleetota.Store)
 
-		authed.Get("/ota", otadeployments.Index)
-		authed.Get("/devices/{device}/ota", deviceota.Index)
-		authed.Post("/devices/{device}/ota", deviceota.Store)
-		authed.Post("/fleets/{fleet}/ota", fleetota.Store)
-
-		authed.Get("/events", deviceevents.Index)
-		authed.Post("/events", deviceevents.Store)
-		authed.Get("/events/stream", eventstream.Show)
-		authed.Handle("GET /ws", ws.Handler())
+		// Device tokens reach only the routes below...
+		v1.Get("/releases/{release}/binary", releasebinaries.Show)
+		v1.Get("/events", deviceevents.Index)
+		v1.Post("/events", deviceevents.Store)
+		v1.Get("/events/stream", eventstream.Show)
+		v1.Handle("GET /ws", ws.Handler())
 	})
 }
 

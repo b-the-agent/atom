@@ -1,10 +1,6 @@
 package tokens
 
 import (
-	"errors"
-	"net/http"
-
-	"go.laravel.com/db"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
@@ -29,7 +25,7 @@ func (f *StoreToken) Rules() validation.Rules {
 }
 
 func Index(r *web.Request) *web.Response {
-	items, err := model.Query[models.APIToken]().OrderByDesc("id").Get(r)
+	items, err := middleware.Scoped[models.APIToken](r).OrderByDesc("id").Get(r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -38,30 +34,6 @@ func Index(r *web.Request) *web.Response {
 }
 
 func Store(r *web.Request) *web.Response {
-	count, err := model.Query[models.APIToken]().Count(r)
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	if count > 0 {
-		raw := middleware.ExtractBearerToken(r.Request)
-		if raw == "" {
-			return web.Abort(http.StatusUnauthorized)
-		}
-
-		caller, err := middleware.AuthenticateToken(r, raw)
-		if err != nil {
-			var notFound *db.NotFoundError
-			if errors.As(err, &notFound) {
-				return web.Abort(http.StatusUnauthorized)
-			}
-			return web.Fail(err)
-		}
-		if caller.Scope != models.TokenScopeAdmin {
-			return web.Abort(http.StatusForbidden)
-		}
-	}
-
 	form, err := r.Validate[StoreToken]()
 	if err != nil {
 		return web.Fail(err)
@@ -72,7 +44,22 @@ func Store(r *web.Request) *web.Response {
 		scope = models.TokenScopeAdmin
 	}
 
-	token, plaintext, err := actions.CreateToken(r, form.Name, scope, form.DeviceID)
+	if (scope == models.TokenScopeDevice) != (form.DeviceID != nil) {
+		return web.Invalid("device_id", "A device token needs a device, and only a device token takes one.")
+	}
+	if form.DeviceID != nil {
+		owned, err := middleware.Scoped[models.Device](r).WhereEq("id", *form.DeviceID).Exists(r)
+		if err != nil {
+			return web.Fail(err)
+		}
+		if !owned {
+			return web.Invalid("device_id", "The selected device is invalid.")
+		}
+	}
+
+	caller := middleware.CallerFrom(r)
+
+	token, plaintext, err := actions.CreateToken(r, caller.Team.ID, form.Name, scope, form.DeviceID, caller.Grantor())
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -84,7 +71,7 @@ func Store(r *web.Request) *web.Response {
 }
 
 func Destroy(r *web.Request) *web.Response {
-	token, err := model.FromRoute[models.APIToken](r, "token")
+	token, err := middleware.Scoped[models.APIToken](r).FromRoute(r, "token")
 	if err != nil {
 		return web.Fail(err)
 	}

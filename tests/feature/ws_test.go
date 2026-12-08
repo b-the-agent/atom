@@ -37,10 +37,8 @@ func TestWebSocketPubSubPresenceAndFunctions(t *testing.T) {
 	app, srv := startLiveTestServer(t)
 	appCtx := app.Context(context.Background())
 
-	_, adminToken, err := actions.CreateToken(appCtx, "ws-admin", models.TokenScopeAdmin, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	team, _ := newTeam(t, appCtx)
+	adminToken := newToken(t, appCtx, team, models.TokenScopeAdmin)
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/ws"
 

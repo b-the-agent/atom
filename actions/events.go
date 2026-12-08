@@ -12,6 +12,7 @@ import (
 )
 
 type PublishEventInput struct {
+	TeamID         int64
 	Name           string
 	Data           string
 	SourceDeviceID *int64
@@ -38,6 +39,7 @@ func PublishEvent(ctx context.Context, in PublishEventInput) (models.DeviceEvent
 	}
 
 	ev := models.DeviceEvent{
+		TeamID:         in.TeamID,
 		Name:           in.Name,
 		Data:           in.Data,
 		SourceDeviceID: in.SourceDeviceID,

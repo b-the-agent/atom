@@ -21,7 +21,6 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"go.laravel.com/model"
 
-	"app/actions"
 	"app/models"
 )
 
@@ -107,10 +106,8 @@ func TestFirmwareReleasesUploadListDownloadDelete(t *testing.T) {
 	app, srv := startLiveTestServer(t)
 	appCtx := app.Context(context.Background())
 
-	_, adminToken, err := actions.CreateToken(appCtx, "ota-admin", models.TokenScopeAdmin, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	team, _ := newTeam(t, appCtx)
+	adminToken := newToken(t, appCtx, team, models.TokenScopeAdmin)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -258,10 +255,8 @@ func TestOTASingleDeviceLiveWebSocketLifecycle(t *testing.T) {
 	app, srv := startLiveTestServer(t)
 	appCtx := app.Context(context.Background())
 
-	_, adminToken, err := actions.CreateToken(appCtx, "ota-ws-admin", models.TokenScopeAdmin, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	team, _ := newTeam(t, appCtx)
+	adminToken := newToken(t, appCtx, team, models.TokenScopeAdmin)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -456,10 +451,8 @@ func TestOTAOfflinePendingPushOnReconnect(t *testing.T) {
 	app, srv := startLiveTestServer(t)
 	appCtx := app.Context(context.Background())
 
-	_, adminToken, err := actions.CreateToken(appCtx, "ota-offline-admin", models.TokenScopeAdmin, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	team, _ := newTeam(t, appCtx)
+	adminToken := newToken(t, appCtx, team, models.TokenScopeAdmin)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -535,10 +528,8 @@ func TestOTAFleetRollout(t *testing.T) {
 	app, srv := startLiveTestServer(t)
 	appCtx := app.Context(context.Background())
 
-	_, adminToken, err := actions.CreateToken(appCtx, "ota-fleet-admin", models.TokenScopeAdmin, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	team, _ := newTeam(t, appCtx)
+	adminToken := newToken(t, appCtx, team, models.TokenScopeAdmin)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
