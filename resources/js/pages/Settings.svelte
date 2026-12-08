@@ -1,16 +1,61 @@
 <script lang="ts">
-    import { Link, page, router, useForm } from '@inertiajs/svelte';
-    import AccountMenu from '@/components/AccountMenu.svelte';
-    import TextField from '@/components/TextField.svelte';
+    import { page, router, useForm } from '@inertiajs/svelte';
+    import { createConfirm } from '@ui-sdk/svelte/alert-dialog';
+    import { Button } from '@ui-sdk/svelte/button';
+    import { Field, FieldDescription, FieldError, FieldLabel } from '@ui-sdk/svelte/field';
+    import { Input } from '@ui-sdk/svelte/input';
+    import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ui-sdk/svelte/select';
+    import { toast } from '@ui-sdk/svelte/toast';
+    import ConfirmDialog, { type ConfirmRequest } from '@/components/ConfirmDialog.svelte';
+    import CopyButton from '@/components/CopyButton.svelte';
+    import PageHeader from '@/components/PageHeader.svelte';
+    import AppShell from '@/layouts/AppShell.svelte';
     import { createToken, deleteToken } from '@/lib/api';
-    import { copyToClipboard, formatRelativeTime } from '@/lib/format';
-    import type { Auth, CreateTokenResponse, Membership, SettingsProps, TeamRole, TokenScope } from '@/types/deviceos';
+    import { formatRelativeTime } from '@/lib/format';
+    import type {
+        ApiToken,
+        Auth,
+        CreateTokenResponse,
+        Membership,
+        SettingsProps,
+        TeamRole,
+        TokenScope,
+    } from '@/types/deviceos';
 
     let { members, canManage, invitations = [], tokens = [] }: SettingsProps = $props();
 
     const auth = $derived(page.props.auth as Auth);
-    const flash = $derived(page.flash as Record<string, unknown>);
-    const status = $derived(typeof flash.status === 'string' ? flash.status : null);
+    // The link is flashed once; holding it here keeps it on screen through later partial reloads.
+    let invitationLink = $state<string | null>(null);
+    $effect(() => {
+        const link = (page.flash as Record<string, unknown> | undefined)?.invitationLink;
+        if (typeof link === 'string') {
+            invitationLink = link;
+        }
+    });
+
+    const roleLabel: Record<TeamRole, string> = { owner: 'Owner', admin: 'Admin', member: 'Member' };
+    const roleHelp: Record<'admin' | 'member', string> = {
+        member: 'Members register devices, upload firmware and run rollouts.',
+        admin: 'Admins do everything members do, and manage people and API tokens.',
+    };
+    const assignableRoles = [
+        { value: 'member', label: 'Member' },
+        { value: 'admin', label: 'Admin' },
+    ];
+
+    const scopeLabel: Record<TokenScope, string> = { admin: 'Admin', fleet: 'Fleet', device: 'Device' };
+    const scopeHelp: Record<TokenScope, string> = {
+        admin: 'Everything in this team, including creating and revoking tokens.',
+        fleet: 'Devices, firmware and rollouts. Cannot manage tokens or people.',
+        device: 'One device’s socket and events.',
+    };
+    const creatableScopes = [
+        { value: 'admin', label: 'Admin' },
+        { value: 'fleet', label: 'Fleet' },
+    ];
+
+    const confirm = createConfirm<ConfirmRequest>();
 
     const teamForm = useForm({ name: '' });
     const inviteForm = useForm<{ role: TeamRole }>({ role: 'member' });
@@ -20,27 +65,20 @@
     let creatingToken = $state(false);
     let tokenError = $state<string | null>(null);
     let createdToken = $state<CreateTokenResponse | null>(null);
-    let invitationLink = $state<string | null>(null);
-    let copied = $state<'link' | 'token' | null>(null);
-    let confirmingMemberId = $state<number | null>(null);
-    let confirmingTokenId = $state<number | null>(null);
 
+    // Tracks the name itself: every Inertia response replaces `auth`, which must not undo unsaved typing.
+    const savedTeamName = $derived(auth.team?.name ?? '');
     $effect(() => {
-        teamForm.name = auth.team?.name ?? '';
+        teamForm.name = savedTeamName;
     });
 
-    // Flash data is gone after the next visit, and the link cannot be shown again.
-    $effect(() => {
-        if (typeof flash.invitationLink === 'string') invitationLink = flash.invitationLink;
-    });
-
-    function renameTeam(e: SubmitEvent) {
-        e.preventDefault();
+    function renameTeam(event: SubmitEvent) {
+        event.preventDefault();
         teamForm.patch('/settings/team', { preserveScroll: true });
     }
 
-    function invite(e: SubmitEvent) {
-        e.preventDefault();
+    function invite(event: SubmitEvent) {
+        event.preventDefault();
         inviteForm.post('/settings/invitations', { preserveScroll: true });
     }
 
@@ -49,24 +87,53 @@
         router.delete(`/settings/invitations/${id}`, { preserveScroll: true });
     }
 
-    function changeRole(member: Membership, role: string) {
+    async function changeRole(member: Membership, role: string) {
+        if (role === member.role) {
+            return;
+        }
+        // The server revokes what an admin handed out when they become a member.
+        if (role === 'member') {
+            const agreed = await confirm({
+                title: `Make ${member.user?.name ?? 'this admin'} a member?`,
+                description: 'The API tokens and invite links they created for this team stop working.',
+                action: 'Change role',
+            });
+            if (!agreed) {
+                return;
+            }
+        }
         router.patch(`/settings/members/${member.id}`, { role }, { preserveScroll: true });
     }
 
-    function removeMember(member: Membership) {
-        confirmingMemberId = null;
-        router.delete(`/settings/members/${member.id}`, { preserveScroll: true });
-    }
-
-    async function copy(kind: 'link' | 'token', text: string) {
-        if (await copyToClipboard(text)) {
-            copied = kind;
-            setTimeout(() => (copied = null), 2000);
+    async function removeMember(member: Membership, isSelf: boolean) {
+        const team = auth.team?.name ?? 'this team';
+        const agreed = await confirm(
+            isSelf
+                ? {
+                      title: `Leave ${team}?`,
+                      description:
+                          'You lose access to its devices, firmware and events until someone invites you again. API tokens and invite links you created for it stop working.',
+                      action: 'Leave team',
+                      destructive: true,
+                  }
+                : {
+                      title: `Remove ${member.user?.name ?? 'this member'}?`,
+                      description: `They lose access to ${team} right away, and the API tokens and invite links they created for it stop working. Their own team is not affected.`,
+                      action: 'Remove member',
+                      destructive: true,
+                  },
+        );
+        if (agreed) {
+            router.delete(`/settings/members/${member.id}`, { preserveScroll: true });
         }
     }
 
-    async function handleCreateToken(e: SubmitEvent) {
-        e.preventDefault();
+    async function handleCreateToken(event: SubmitEvent) {
+        event.preventDefault();
+        if (tokenName.trim() === '') {
+            tokenError = 'Name the token so you can recognize it later.';
+            return;
+        }
         creatingToken = true;
         tokenError = null;
         try {
@@ -74,338 +141,334 @@
             tokenName = '';
             router.reload({ only: ['tokens'] });
         } catch (err) {
-            tokenError = err instanceof Error ? err.message : 'Could not create the token.';
+            tokenError = err instanceof Error ? err.message : 'The token was not created.';
         } finally {
             creatingToken = false;
         }
     }
 
-    async function handleRevokeToken(id: number) {
-        confirmingTokenId = null;
+    async function revokeToken(token: ApiToken) {
+        const agreed = await confirm({
+            title: `Revoke ${token.name}?`,
+            description: 'Anything signed in with this token stops working right away. This cannot be undone.',
+            action: 'Revoke token',
+            destructive: true,
+        });
+        if (!agreed) {
+            return;
+        }
         tokenError = null;
         try {
-            await deleteToken(id);
+            await deleteToken(token.id);
+            if (createdToken?.token.id === token.id) {
+                createdToken = null;
+            }
             router.reload({ only: ['tokens'] });
+            toast.success(`Revoked ${token.name}`);
         } catch (err) {
-            tokenError = err instanceof Error ? err.message : 'Could not revoke the token.';
+            toast.error('Token was not revoked', {
+                description: err instanceof Error ? err.message : undefined,
+            });
         }
     }
-
-    const scopeHelp: Record<TokenScope, string> = {
-        admin: 'Everything, including tokens',
-        fleet: 'Devices, firmware, and rollouts',
-        device: 'One device’s socket and events',
-    };
 </script>
 
 <svelte:head>
-    <title>Team settings — DIY DeviceOS</title>
+    <title>Team settings · Atom</title>
 </svelte:head>
 
-<div class="min-h-screen bg-zinc-950 text-zinc-100">
-    <header class="sticky top-0 z-30 border-b border-zinc-800/90 bg-zinc-950/90 backdrop-blur-md">
-        <div class="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
-            <div class="flex min-w-0 items-center gap-3">
-                <Link
-                    href="/"
-                    class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
-                >
-                    ← Fleet
-                </Link>
-                <div class="min-w-0">
-                    <h1 class="truncate text-base font-semibold tracking-tight text-zinc-100">Team settings</h1>
-                    <p class="truncate font-mono text-[11px] text-zinc-400">{auth.team?.name} · you are {auth.role}</p>
-                </div>
-            </div>
-            <AccountMenu />
-        </div>
-    </header>
-
-    <main class="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6">
-        {#if status}
-            <p role="status" class="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-200">
-                {status}
-            </p>
-        {/if}
+<AppShell active="settings" crumbs={[{ label: 'Team settings' }]}>
+    <div class="max-w-3xl">
+        <PageHeader title="Team settings">
+            {#snippet meta()}
+                {auth.team?.name} · you are {auth.role === 'member' ? 'a' : 'an'}
+                {auth.role}
+            {/snippet}
+        </PageHeader>
 
         {#if canManage}
-            <section class="rounded-xl border border-zinc-800 bg-zinc-900/70" aria-labelledby="team-name-heading">
-                <div class="border-b border-zinc-800 px-4 py-3">
-                    <h2 id="team-name-heading" class="text-sm font-semibold tracking-tight text-zinc-100">Team name</h2>
-                </div>
-                <form onsubmit={renameTeam} class="flex flex-wrap items-end gap-3 p-4">
-                    <div class="min-w-56 flex-1">
-                        <TextField
-                            id="team-name"
-                            label="Name"
-                            type="text"
+            <section aria-labelledby="team-name-heading" class="border-t border-line py-6">
+                <h2 id="team-name-heading" class="text-base font-medium">Team name</h2>
+                <form onsubmit={renameTeam} class="mt-4 flex flex-wrap items-start gap-3">
+                    <Field name="name" invalid={teamForm.errors.name ? true : undefined} class="min-w-56 flex-1">
+                        <FieldLabel class="sr-only">Team name</FieldLabel>
+                        <Input
+                            bind:value={teamForm.name}
                             required
                             maxlength={80}
-                            bind:value={teamForm.name}
-                            error={teamForm.errors.name}
+                            autocomplete="off"
+                            onValueChange={() => teamForm.clearErrors('name')}
                         />
-                    </div>
-                    <button
+                        <FieldError match="valueMissing">Enter a team name.</FieldError>
+                        {#if teamForm.errors.name}
+                            <FieldError match>{teamForm.errors.name}</FieldError>
+                        {/if}
+                    </Field>
+                    <Button
                         type="submit"
-                        disabled={teamForm.processing || teamForm.name === auth.team?.name}
-                        class="cursor-pointer rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-sm font-medium text-zinc-200 transition hover:border-cyan-500/50 hover:text-cyan-300 disabled:cursor-not-allowed disabled:opacity-50"
+                        disabled={teamForm.processing || teamForm.name === savedTeamName}
+                        focusableWhenDisabled
                     >
-                        Save
-                    </button>
+                        {teamForm.processing ? 'Saving…' : 'Save'}
+                    </Button>
                 </form>
             </section>
         {/if}
 
-        <section class="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/70" aria-labelledby="members-heading">
-            <div class="flex items-center gap-2 border-b border-zinc-800 px-4 py-3">
-                <h2 id="members-heading" class="text-sm font-semibold tracking-tight text-zinc-100">Members</h2>
-                <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">{members.length}</span>
+        <section aria-labelledby="members-heading" class="border-t border-line py-6">
+            <h2 id="members-heading" class="text-base font-medium">Members</h2>
+            <div class="scroll-thin mt-4 overflow-x-auto">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">Name</th>
+                            <th scope="col">Email</th>
+                            <th scope="col">Role</th>
+                            <th scope="col"><span class="sr-only">Actions</span></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {#each members as member (member.id)}
+                            {@const isSelf = member.user_id === auth.user?.id}
+                            <tr>
+                                <td class="font-medium text-fg">
+                                    {member.user?.name}
+                                    {#if isSelf}<span class="font-normal text-fg-muted">(you)</span>{/if}
+                                </td>
+                                <td class="text-fg-muted">{member.user?.email}</td>
+                                <td>
+                                    {#if canManage && member.role !== 'owner' && !isSelf}
+                                        <Select
+                                            items={assignableRoles}
+                                            value={member.role}
+                                            onValueChange={(value, details) => {
+                                                // The select shows the saved role; it changes when the server confirms.
+                                                details.cancel();
+                                                void changeRole(member, String(value));
+                                            }}
+                                        >
+                                            <SelectTrigger
+                                                aria-label={`Role for ${member.user?.name}`}
+                                                class="h-8 w-28 min-w-0 justify-between"
+                                            >
+                                                <SelectValue />
+                                            </SelectTrigger>
+                                            <SelectContent>
+                                                {#each assignableRoles as item (item.value)}
+                                                    <SelectItem value={item.value}>{item.label}</SelectItem>
+                                                {/each}
+                                            </SelectContent>
+                                        </Select>
+                                    {:else}
+                                        {roleLabel[member.role]}
+                                    {/if}
+                                </td>
+                                <td class="text-end">
+                                    {#if member.role !== 'owner' && (canManage || isSelf)}
+                                        <Button data-size="sm" onclick={() => void removeMember(member, isSelf)}>
+                                            {isSelf ? 'Leave team' : 'Remove'}
+                                        </Button>
+                                    {/if}
+                                </td>
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
             </div>
-            <ul class="divide-y divide-zinc-800">
-                {#each members as member (member.id)}
-                    {@const isSelf = member.user_id === auth.user?.id}
-                    <li class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                        <div class="min-w-0">
-                            <p class="truncate text-sm font-medium text-zinc-100">
-                                {member.user?.name}
-                                {#if isSelf}<span class="font-normal text-zinc-400">(you)</span>{/if}
-                            </p>
-                            <p class="truncate font-mono text-[11px] text-zinc-400">{member.user?.email}</p>
-                        </div>
-                        <div class="flex items-center gap-2">
-                            {#if canManage && member.role !== 'owner' && !isSelf}
-                                <select
-                                    value={member.role}
-                                    onchange={(e) => changeRole(member, e.currentTarget.value)}
-                                    aria-label={`Role for ${member.user?.name}`}
-                                    class="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 font-mono text-xs text-zinc-200 focus:border-cyan-500/60 focus:outline-none"
-                                >
-                                    <option value="admin">admin</option>
-                                    <option value="member">member</option>
-                                </select>
-                            {:else}
-                                <span class="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-300">
-                                    {member.role}
-                                </span>
-                            {/if}
-
-                            {#if member.role !== 'owner' && (canManage || isSelf)}
-                                {#if confirmingMemberId === member.id}
-                                    <button
-                                        type="button"
-                                        onclick={() => removeMember(member)}
-                                        class="cursor-pointer rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
-                                    >
-                                        Confirm
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onclick={() => (confirmingMemberId = null)}
-                                        class="cursor-pointer rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-700"
-                                    >
-                                        Cancel
-                                    </button>
-                                {:else}
-                                    <button
-                                        type="button"
-                                        onclick={() => (confirmingMemberId = member.id)}
-                                        class="cursor-pointer rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-200"
-                                    >
-                                        {isSelf ? 'Leave team' : 'Remove'}
-                                    </button>
-                                {/if}
-                            {/if}
-                        </div>
-                    </li>
-                {/each}
-            </ul>
         </section>
 
         {#if canManage}
-            <section class="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/70" aria-labelledby="invitations-heading">
-                <div class="border-b border-zinc-800 px-4 py-3">
-                    <h2 id="invitations-heading" class="text-sm font-semibold tracking-tight text-zinc-100">Invitations</h2>
-                    <p class="mt-0.5 text-xs text-zinc-400">
-                        Each link lets one person join and expires after 7 days. Send it to them yourself.
-                    </p>
-                </div>
+            <section aria-labelledby="invitations-heading" class="border-t border-line py-6">
+                <h2 id="invitations-heading" class="text-base font-medium">Invitations</h2>
+                <p class="mt-1 text-fg-muted">
+                    Each link lets one person join and expires after 7 days. Atom does not email it, so send it
+                    yourself.
+                </p>
 
-                <form onsubmit={invite} class="flex flex-wrap items-end gap-3 p-4">
-                    <div>
-                        <label for="invite-role" class="block text-xs font-medium text-zinc-300">Role</label>
-                        <select
-                            id="invite-role"
-                            bind:value={inviteForm.role}
-                            class="mt-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 focus:border-cyan-500/60 focus:outline-none"
+                <form onsubmit={invite} class="mt-4 flex flex-wrap items-start gap-3">
+                    <Field class="w-40">
+                        <FieldLabel>Role</FieldLabel>
+                        <Select
+                            items={assignableRoles}
+                            value={inviteForm.role}
+                            onValueChange={(value) => (inviteForm.role = String(value) as TeamRole)}
                         >
-                            <option value="member">Member: operates devices</option>
-                            <option value="admin">Admin: also manages people and tokens</option>
-                        </select>
-                    </div>
-                    <button
+                            <SelectTrigger class="justify-between">
+                                <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                                {#each assignableRoles as item (item.value)}
+                                    <SelectItem value={item.value}>{item.label}</SelectItem>
+                                {/each}
+                            </SelectContent>
+                        </Select>
+                    </Field>
+                    <Button
                         type="submit"
+                        data-variant="solid"
+                        class="mt-[1.625rem]"
                         disabled={inviteForm.processing}
-                        class="cursor-pointer rounded-lg bg-cyan-400 px-3.5 py-2 text-sm font-semibold text-zinc-950 transition hover:bg-cyan-300 disabled:opacity-60"
+                        focusableWhenDisabled
                     >
-                        Create invite link
-                    </button>
+                        {inviteForm.processing ? 'Creating…' : 'Create invite link'}
+                    </Button>
                 </form>
+                <p class="mt-2 text-xs text-fg-muted">
+                    {roleHelp[inviteForm.role === 'admin' ? 'admin' : 'member']}
+                </p>
 
                 {#if invitationLink}
-                    <div class="mx-4 mb-4 rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-3" role="status">
-                        <p class="text-xs text-cyan-200">Copy this link now. It won't be shown again.</p>
-                        <div class="mt-2 flex items-center gap-2">
-                            <code class="min-w-0 flex-1 truncate rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-200">
-                                {invitationLink}
-                            </code>
-                            <button
-                                type="button"
-                                onclick={() => invitationLink && copy('link', invitationLink)}
-                                class="cursor-pointer rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:border-cyan-500/50 hover:text-cyan-300"
-                            >
-                                {copied === 'link' ? 'Copied' : 'Copy'}
-                            </button>
+                    <div class="mt-4" role="status">
+                        <p class="mb-1.5 text-xs font-medium text-fg-muted">
+                            Copy this invite link now. It is shown once.
+                        </p>
+                        <div class="flex items-center gap-2 rounded-md border border-warn/50 bg-chrome py-1.5 ps-3 pe-1.5">
+                            <code class="min-w-0 flex-1 text-xs break-all text-fg">{invitationLink}</code>
+                            <CopyButton text={invitationLink} label="Copy link" showLabel />
                         </div>
                     </div>
                 {/if}
 
                 {#if invitations.length > 0}
-                    <ul class="divide-y divide-zinc-800 border-t border-zinc-800">
-                        {#each invitations as invitation (invitation.id)}
-                            <li class="flex items-center justify-between gap-3 px-4 py-3">
-                                <p class="text-sm text-zinc-200">
-                                    <span class="font-mono text-xs text-cyan-300">{invitation.role}</span>
-                                    <span class="text-zinc-400">
-                                        · created {formatRelativeTime(invitation.created_at)} · expires
-                                        {new Date(invitation.expires_at).toLocaleDateString()}
-                                    </span>
-                                </p>
-                                <button
-                                    type="button"
-                                    onclick={() => revokeInvitation(invitation.id)}
-                                    class="cursor-pointer rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-200"
-                                >
-                                    Revoke
-                                </button>
-                            </li>
-                        {/each}
-                    </ul>
+                    <div class="scroll-thin mt-5 overflow-x-auto">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Role</th>
+                                    <th scope="col">Created</th>
+                                    <th scope="col">Expires</th>
+                                    <th scope="col"><span class="sr-only">Actions</span></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {#each invitations as invitation (invitation.id)}
+                                    <tr>
+                                        <td class="text-fg">{roleLabel[invitation.role]}</td>
+                                        <td class="text-fg-muted">{formatRelativeTime(invitation.created_at)}</td>
+                                        <td class="text-fg-muted">
+                                            {new Date(invitation.expires_at).toLocaleDateString(undefined, {
+                                                dateStyle: 'medium',
+                                            })}
+                                        </td>
+                                        <td class="text-end">
+                                            <Button data-size="sm" onclick={() => revokeInvitation(invitation.id)}>
+                                                Revoke
+                                            </Button>
+                                        </td>
+                                    </tr>
+                                {/each}
+                            </tbody>
+                        </table>
+                    </div>
                 {/if}
             </section>
 
-            <section class="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/70" aria-labelledby="tokens-heading">
-                <div class="border-b border-zinc-800 px-4 py-3">
-                    <h2 id="tokens-heading" class="text-sm font-semibold tracking-tight text-zinc-100">API tokens</h2>
-                    <p class="mt-0.5 text-xs text-zinc-400">
-                        For the <span class="font-mono">atom</span> CLI and the SDK. Device tokens are issued when you register a device.
-                    </p>
-                </div>
+            <section aria-labelledby="tokens-heading" class="border-t border-line py-6">
+                <h2 id="tokens-heading" class="text-base font-medium">API tokens</h2>
+                <p class="mt-1 text-fg-muted">
+                    For the <code class="text-xs text-fg">atom</code> CLI and the SDK. Device tokens are issued when
+                    you register a device.
+                </p>
 
-                <form onsubmit={handleCreateToken} class="flex flex-wrap items-end gap-3 p-4">
-                    <div class="min-w-48 flex-1">
-                        <TextField
-                            id="token-name"
-                            label="Name"
-                            type="text"
+                <form onsubmit={handleCreateToken} class="mt-4 flex flex-wrap items-start gap-3">
+                    <Field name="name" class="min-w-48 flex-1">
+                        <FieldLabel>Name</FieldLabel>
+                        <Input
+                            bind:value={tokenName}
                             required
                             maxlength={120}
-                            placeholder="e.g. laptop CLI"
-                            bind:value={tokenName}
+                            placeholder="laptop CLI"
+                            autocomplete="off"
                         />
-                    </div>
-                    <div>
-                        <label for="token-scope" class="block text-xs font-medium text-zinc-300">Access</label>
-                        <select
-                            id="token-scope"
-                            bind:value={tokenScope}
-                            class="mt-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 focus:border-cyan-500/60 focus:outline-none"
+                        <FieldError match="valueMissing">Name the token so you can recognize it later.</FieldError>
+                    </Field>
+                    <Field class="w-32">
+                        <FieldLabel>Access</FieldLabel>
+                        <Select
+                            items={creatableScopes}
+                            value={tokenScope}
+                            onValueChange={(value) => (tokenScope = String(value) as TokenScope)}
                         >
-                            <option value="admin">Admin: {scopeHelp.admin.toLowerCase()}</option>
-                            <option value="fleet">Fleet: {scopeHelp.fleet.toLowerCase()}</option>
-                        </select>
-                    </div>
-                    <button
+                            <SelectTrigger class="justify-between">
+                                <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                                {#each creatableScopes as item (item.value)}
+                                    <SelectItem value={item.value}>{item.label}</SelectItem>
+                                {/each}
+                            </SelectContent>
+                        </Select>
+                    </Field>
+                    <Button
                         type="submit"
-                        disabled={creatingToken || tokenName.trim() === ''}
-                        class="cursor-pointer rounded-lg bg-cyan-400 px-3.5 py-2 text-sm font-semibold text-zinc-950 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-60"
+                        data-variant="solid"
+                        class="mt-[1.625rem]"
+                        disabled={creatingToken}
+                        focusableWhenDisabled
                     >
-                        Create token
-                    </button>
+                        {creatingToken ? 'Creating…' : 'Create token'}
+                    </Button>
                 </form>
+                <p class="mt-2 text-xs text-fg-muted">{scopeHelp[tokenScope]}</p>
 
                 {#if tokenError}
-                    <p role="alert" class="mx-4 mb-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-                        {tokenError}
-                    </p>
+                    <p role="alert" class="mt-3 text-xs text-danger">{tokenError}</p>
                 {/if}
 
                 {#if createdToken}
-                    <div class="mx-4 mb-4 rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-3" role="status">
-                        <p class="text-xs text-cyan-200">
-                            Copy the token for “{createdToken.token.name}” now. It won't be shown again.
+                    <div class="mt-4" role="status">
+                        <p class="mb-1.5 text-xs font-medium text-fg-muted">
+                            Copy the token for {createdToken.token.name} now. It is shown once.
                         </p>
-                        <div class="mt-2 flex items-center gap-2">
-                            <code class="min-w-0 flex-1 truncate rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-200">
-                                {createdToken.plaintext}
-                            </code>
-                            <button
-                                type="button"
-                                onclick={() => createdToken && copy('token', createdToken.plaintext)}
-                                class="cursor-pointer rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:border-cyan-500/50 hover:text-cyan-300"
-                            >
-                                {copied === 'token' ? 'Copied' : 'Copy'}
-                            </button>
+                        <div class="flex items-center gap-2 rounded-md border border-warn/50 bg-chrome py-1.5 ps-3 pe-1.5">
+                            <code class="min-w-0 flex-1 text-xs break-all text-fg">{createdToken.plaintext}</code>
+                            <CopyButton text={createdToken.plaintext} label="Copy token" showLabel />
                         </div>
                     </div>
                 {/if}
 
                 {#if tokens.length === 0}
-                    <p class="border-t border-zinc-800 px-4 py-6 text-center text-xs text-zinc-400">
-                        No tokens yet. Create one to sign the CLI in with <span class="font-mono">atom login --token</span>.
+                    <p class="mt-5 border-t border-line pt-5 text-fg-muted">
+                        No tokens yet. Create one, then sign the CLI in with
+                        <code class="text-xs text-fg">atom login --token</code>.
                     </p>
                 {:else}
-                    <ul class="divide-y divide-zinc-800 border-t border-zinc-800">
-                        {#each tokens as token (token.id)}
-                            <li class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                                <div class="min-w-0">
-                                    <p class="truncate text-sm font-medium text-zinc-100">{token.name}</p>
-                                    <p class="truncate font-mono text-[11px] text-zinc-400">
-                                        {token.scope} · {scopeHelp[token.scope]}
-                                        {#if token.device}· {token.device.name}{/if}
-                                        · {token.last_used_at ? `used ${formatRelativeTime(token.last_used_at)}` : 'never used'}
-                                    </p>
-                                </div>
-                                {#if confirmingTokenId === token.id}
-                                    <div class="flex items-center gap-2">
-                                        <button
-                                            type="button"
-                                            onclick={() => handleRevokeToken(token.id)}
-                                            class="cursor-pointer rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
-                                        >
-                                            Confirm
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onclick={() => (confirmingTokenId = null)}
-                                            class="cursor-pointer rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-700"
-                                        >
-                                            Cancel
-                                        </button>
-                                    </div>
-                                {:else}
-                                    <button
-                                        type="button"
-                                        onclick={() => (confirmingTokenId = token.id)}
-                                        class="cursor-pointer rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-200"
-                                    >
-                                        Revoke
-                                    </button>
-                                {/if}
-                            </li>
-                        {/each}
-                    </ul>
+                    <div class="scroll-thin mt-5 overflow-x-auto">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Name</th>
+                                    <th scope="col">Access</th>
+                                    <th scope="col">Last used</th>
+                                    <th scope="col">Created</th>
+                                    <th scope="col"><span class="sr-only">Actions</span></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {#each tokens as token (token.id)}
+                                    <tr>
+                                        <td class="font-medium text-fg">{token.name}</td>
+                                        <td class="text-fg-muted">
+                                            {scopeLabel[token.scope]}{#if token.device}
+                                                <span> · {token.device.name}</span>
+                                            {/if}
+                                        </td>
+                                        <td class="text-fg-muted">
+                                            {token.last_used_at ? formatRelativeTime(token.last_used_at) : 'Never'}
+                                        </td>
+                                        <td class="text-fg-muted">{formatRelativeTime(token.created_at)}</td>
+                                        <td class="text-end">
+                                            <Button data-size="sm" onclick={() => void revokeToken(token)}>Revoke</Button>
+                                        </td>
+                                    </tr>
+                                {/each}
+                            </tbody>
+                        </table>
+                    </div>
                 {/if}
             </section>
         {/if}
-    </main>
-</div>
+    </div>
+</AppShell>
+
+<ConfirmDialog {confirm} />

@@ -1,61 +1,62 @@
 <script lang="ts">
-    import { Link, useForm } from '@inertiajs/svelte';
-    import AuthCard from '@/components/AuthCard.svelte';
-    import TextField from '@/components/TextField.svelte';
+    import { inertia, useForm } from '@inertiajs/svelte';
+    import { Button } from '@ui-sdk/svelte/button';
+    import { Checkbox, CheckboxIndicator } from '@ui-sdk/svelte/checkbox';
+    import { Field, FieldError, FieldLabel } from '@ui-sdk/svelte/field';
+    import { Input } from '@ui-sdk/svelte/input';
+    import PasswordField from '@/components/PasswordField.svelte';
+    import AuthLayout from '@/layouts/AuthLayout.svelte';
 
     const form = useForm({ email: '', password: '', remember: false });
 
-    function submit(e: SubmitEvent) {
-        e.preventDefault();
+    function submit(event: SubmitEvent) {
+        event.preventDefault();
         form.post('/login', { onFinish: () => form.reset('password') });
     }
 </script>
 
 <svelte:head>
-    <title>Sign in — DIY DeviceOS</title>
+    <title>Sign in · Atom</title>
 </svelte:head>
 
-<AuthCard eyebrow="Control Plane" title="Sign in to your fleet">
-    <form onsubmit={submit} class="space-y-4" novalidate>
-        <TextField
-            id="email"
-            label="Email"
-            type="email"
-            autocomplete="username"
-            required
-            bind:value={form.email}
-            error={form.errors.email}
-        />
-        <TextField
-            id="password"
-            label="Password"
-            type="password"
-            autocomplete="current-password"
-            required
+<AuthLayout title="Sign in" description="Manage your devices, firmware and team.">
+    <form onsubmit={submit} class="flex flex-col gap-4">
+        <Field name="email" invalid={form.errors.email ? true : undefined}>
+            <FieldLabel>Email</FieldLabel>
+            <Input
+                type="email"
+                bind:value={form.email}
+                required
+                autocomplete="username"
+                onValueChange={() => form.clearErrors('email')}
+            />
+            <FieldError match="valueMissing">Enter your email address.</FieldError>
+            <FieldError match="typeMismatch">Enter an email address like you@example.com.</FieldError>
+            {#if form.errors.email}
+                <FieldError match>{form.errors.email}</FieldError>
+            {/if}
+        </Field>
+
+        <PasswordField
             bind:value={form.password}
+            label="Password"
+            name="password"
+            autoComplete="current-password"
             error={form.errors.password}
+            onInput={() => form.clearErrors('password')}
         />
 
-        <label class="flex items-center gap-2 text-xs text-zinc-300">
-            <input
-                type="checkbox"
-                bind:checked={form.remember}
-                class="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 accent-cyan-400"
-            />
+        <label>
+            <Checkbox bind:checked={form.remember}><CheckboxIndicator /></Checkbox>
             Keep me signed in on this device
         </label>
 
-        <button
-            type="submit"
-            disabled={form.processing}
-            class="w-full cursor-pointer rounded-lg bg-cyan-400 px-3.5 py-2 text-sm font-semibold text-zinc-950 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-60"
-        >
+        <Button type="submit" data-variant="solid" disabled={form.processing} focusableWhenDisabled>
             {form.processing ? 'Signing in…' : 'Sign in'}
-        </button>
+        </Button>
     </form>
 
     {#snippet footer()}
-        New here?
-        <Link href="/register" class="font-medium text-cyan-300 hover:text-cyan-200">Create an account</Link>
+        New to Atom? <a href="/register" use:inertia class="text-fg underline underline-offset-4">Create an account</a>
     {/snippet}
-</AuthCard>
+</AuthLayout>

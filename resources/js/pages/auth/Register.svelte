@@ -1,75 +1,85 @@
 <script lang="ts">
-    import { Link, useForm } from '@inertiajs/svelte';
-    import AuthCard from '@/components/AuthCard.svelte';
-    import TextField from '@/components/TextField.svelte';
+    import { inertia, useForm } from '@inertiajs/svelte';
+    import { Button } from '@ui-sdk/svelte/button';
+    import { Field, FieldError, FieldLabel } from '@ui-sdk/svelte/field';
+    import { Input } from '@ui-sdk/svelte/input';
+    import PasswordField from '@/components/PasswordField.svelte';
+    import AuthLayout from '@/layouts/AuthLayout.svelte';
 
     const form = useForm({ name: '', email: '', password: '', password_confirmation: '' });
 
-    function submit(e: SubmitEvent) {
-        e.preventDefault();
+    function submit(event: SubmitEvent) {
+        event.preventDefault();
         form.post('/register', { onFinish: () => form.reset('password', 'password_confirmation') });
     }
 </script>
 
 <svelte:head>
-    <title>Create an account — DIY DeviceOS</title>
+    <title>Create an account · Atom</title>
 </svelte:head>
 
-<AuthCard eyebrow="Control Plane" title="Create your account">
-    <form onsubmit={submit} class="space-y-4" novalidate>
-        <TextField
-            id="name"
-            label="Name"
-            type="text"
-            autocomplete="name"
-            required
-            bind:value={form.name}
-            error={form.errors.name}
-        />
-        <TextField
-            id="email"
-            label="Email"
-            type="email"
-            autocomplete="username"
-            required
-            bind:value={form.email}
-            error={form.errors.email}
-        />
-        <TextField
-            id="password"
-            label="Password"
-            type="password"
-            autocomplete="new-password"
-            required
-            minlength={8}
+<AuthLayout
+    title="Create your account"
+    description="You get a team of your own to register devices in. Teammates join by invitation."
+>
+    <form onsubmit={submit} class="flex flex-col gap-4">
+        <Field name="name" invalid={form.errors.name ? true : undefined}>
+            <FieldLabel>Name</FieldLabel>
+            <Input
+                bind:value={form.name}
+                required
+                maxlength={255}
+                autocomplete="name"
+                onValueChange={() => form.clearErrors('name')}
+            />
+            <FieldError match="valueMissing">Enter your name.</FieldError>
+            {#if form.errors.name}
+                <FieldError match>{form.errors.name}</FieldError>
+            {/if}
+        </Field>
+
+        <Field name="email" invalid={form.errors.email ? true : undefined}>
+            <FieldLabel>Email</FieldLabel>
+            <Input
+                type="email"
+                bind:value={form.email}
+                required
+                autocomplete="username"
+                onValueChange={() => form.clearErrors('email')}
+            />
+            <FieldError match="valueMissing">Enter your email address.</FieldError>
+            <FieldError match="typeMismatch">Enter an email address like you@example.com.</FieldError>
+            {#if form.errors.email}
+                <FieldError match>{form.errors.email}</FieldError>
+            {/if}
+        </Field>
+
+        <PasswordField
             bind:value={form.password}
+            label="Password"
+            name="password"
+            autoComplete="new-password"
+            description="At least 8 characters."
+            minLength={8}
             error={form.errors.password}
+            onInput={() => form.clearErrors('password')}
         />
-        <TextField
-            id="password_confirmation"
-            label="Confirm password"
-            type="password"
-            autocomplete="new-password"
-            required
+
+        <PasswordField
             bind:value={form.password_confirmation}
+            label="Confirm password"
+            name="password_confirmation"
+            autoComplete="new-password"
             error={form.errors.password_confirmation}
+            onInput={() => form.clearErrors('password_confirmation')}
         />
 
-        <p class="text-xs text-zinc-400">
-            You get a team of your own to register devices in. Teammates join by invitation.
-        </p>
-
-        <button
-            type="submit"
-            disabled={form.processing}
-            class="w-full cursor-pointer rounded-lg bg-cyan-400 px-3.5 py-2 text-sm font-semibold text-zinc-950 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-60"
-        >
+        <Button type="submit" data-variant="solid" disabled={form.processing} focusableWhenDisabled>
             {form.processing ? 'Creating account…' : 'Create account'}
-        </button>
+        </Button>
     </form>
 
     {#snippet footer()}
-        Already have an account?
-        <Link href="/login" class="font-medium text-cyan-300 hover:text-cyan-200">Sign in</Link>
+        Already have an account? <a href="/login" use:inertia class="text-fg underline underline-offset-4">Sign in</a>
     {/snippet}
-</AuthCard>
+</AuthLayout>
