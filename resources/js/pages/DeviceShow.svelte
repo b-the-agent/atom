@@ -17,6 +17,7 @@
         parseVariableInput,
         shortSha,
     } from '@/lib/format';
+    import { firmwareMain } from '@/lib/snippets';
     import { TelemetrySocket } from '@/lib/ws';
     import type {
         ConnectionState,
@@ -98,7 +99,7 @@
 
     // Copy feedback state
     let copiedUid = $state(false);
-    let copiedSdk = $state(false);
+    let copiedSnippet = $state(false);
 
     $effect(() => {
         liveDevice = { ...device };
@@ -335,39 +336,31 @@
 
     const origin = $derived(typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000');
 
-    const sdkQuickConnect = $derived.by(() => {
-        const fns =
-            declaredFunctions.length > 0
-                ? declaredFunctions
-                      .map((fn) => `    ${JSON.stringify(fn)}: async (arg) => ({ ok: true, arg }),`)
-                      .join('\n')
-                : `    ping: async (arg) => ({ ok: true, echo: arg }),`;
+    const firmwareSnippet = $derived(
+        firmwareMain({ serverUrl: origin, variables: liveVariables, functions: declaredFunctions }),
+    );
 
-        const vars =
-            variableEntries.length > 0
-                ? JSON.stringify(liveVariables, null, 2).replace(/\n/g, '\n  ')
-                : `{ status: 'online' }`;
-
+    const appSnippet = $derived.by(() => {
+        const fn = declaredFunctions[0] ?? 'ping';
         return `import { DeviceOS } from '@diy-deviceos/sdk';
 
-const client = new DeviceOS({
+// Use an app token (atom tokens create my-app --scope fleet), not the device token.
+const atom = new DeviceOS({
   baseUrl: '${origin}',
-  token: process.env.DEVICEOS_TOKEN!, // Device token for ${liveDevice.name} (${liveDevice.uid})
+  token: process.env.ATOM_TOKEN!,
 });
 
-const node = await client.connectDevice({
-  firmwareVersion: '${liveDevice.firmware_version || '1.0.0'}',
-  variables: ${vars},
-  functions: {
-${fns}
-  },
-});
+const variables = await atom.variables.getAll(${liveDevice.id});
+const result = await atom.functions.call(${liveDevice.id}, ${JSON.stringify(fn)}, '');
 
-await node.publish('telemetry/heartbeat', {
-  device: '${liveDevice.name}',
-  uptime: process.uptime(),
-});`;
+atom.subscribe('', (event) => {
+  if (event.source_device_id === ${liveDevice.id}) {
+    console.log(event.name, event.data);
+  }
+}, { fleet: ${JSON.stringify(liveDevice.fleet || 'default')} });`;
     });
+
+    let activeSnippet = $state<'firmware' | 'app'>('firmware');
 
     async function handleSaveDevice(e: SubmitEvent) {
         e.preventDefault();
@@ -516,11 +509,11 @@ await node.publish('telemetry/heartbeat', {
         }
     }
 
-    async function handleCopySdk() {
-        copiedSdk = await copyToClipboard(sdkQuickConnect);
-        if (copiedSdk) {
+    async function handleCopySnippet() {
+        copiedSnippet = await copyToClipboard(activeSnippet === 'firmware' ? firmwareSnippet : appSnippet);
+        if (copiedSnippet) {
             setTimeout(() => {
-                copiedSdk = false;
+                copiedSnippet = false;
             }, 1800);
         }
     }
@@ -1094,24 +1087,41 @@ await node.publish('telemetry/heartbeat', {
                     </div>
                 </section>
 
-                <!-- SDK Quick-Connect Snippet -->
+                <!-- Code Quick-Start -->
                 <section class="rounded-xl border border-zinc-800 bg-zinc-900/70 overflow-hidden">
                     <div class="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/90 px-4 py-3">
                         <div>
-                            <h2 class="text-sm font-semibold text-zinc-100">SDK Quick-Connect</h2>
-                            <p class="mt-0.5 text-xs text-zinc-500">
-                                Connect this node with <span class="font-mono text-cyan-300">@diy-deviceos/sdk</span>
-                            </p>
+                            <h2 class="text-sm font-semibold text-zinc-100">Code Quick-Start</h2>
+                            <div class="mt-1 flex items-center gap-1">
+                                {#each [['firmware', 'Firmware · PlatformIO'], ['app', 'App · TypeScript SDK']] as const as [key, label] (key)}
+                                    <button
+                                        type="button"
+                                        onclick={() => (activeSnippet = key)}
+                                        class={`rounded-md px-2 py-0.5 font-mono text-[11px] transition cursor-pointer ${
+                                            activeSnippet === key
+                                                ? 'bg-zinc-800 text-cyan-300'
+                                                : 'text-zinc-500 hover:text-zinc-200'
+                                        }`}
+                                    >
+                                        {label}
+                                    </button>
+                                {/each}
+                            </div>
                         </div>
                         <button
                             type="button"
-                            onclick={handleCopySdk}
+                            onclick={handleCopySnippet}
                             class="rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 font-mono text-xs text-zinc-200 hover:border-zinc-600 hover:bg-zinc-700 cursor-pointer"
                         >
-                            {copiedSdk ? 'Copied!' : 'Copy'}
+                            {copiedSnippet ? 'Copied!' : 'Copy'}
                         </button>
                     </div>
-                    <pre class="telemetry-scroll overflow-x-auto bg-zinc-950/80 p-4 font-mono text-[11px] leading-relaxed text-zinc-200">{sdkQuickConnect}</pre>
+                    <p class="border-b border-zinc-800/70 px-4 py-2 text-[11px] text-zinc-500">
+                        {activeSnippet === 'firmware'
+                            ? 'Runs on the device: variables, functions, and OTA via the C++ firmware SDK.'
+                            : 'Runs in your own app or website to read and control this device.'}
+                    </p>
+                    <pre class="telemetry-scroll overflow-x-auto bg-zinc-950/80 p-4 font-mono text-[11px] leading-relaxed text-zinc-200">{activeSnippet === 'firmware' ? firmwareSnippet : appSnippet}</pre>
                 </section>
             </div>
 

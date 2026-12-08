@@ -1,6 +1,8 @@
 # `@diy-deviceos/sdk`
 
-Zero-dependency TypeScript SDK for **DIY DeviceOS** — works identically in **Node 22+**, **Bun**, and **Browsers**.
+Zero-dependency TypeScript client for **DIY DeviceOS**, for apps that work with your devices: dashboards, control panels, data pipelines, and other services. It runs in **Node 22+**, **Bun**, and **Browsers**.
+
+Devices themselves run the C++ firmware SDK in [`firmware/sdk`](../../firmware/sdk), built with PlatformIO. That is where OTA updates, Wi-Fi provisioning, and the device side of variables and functions live. Start from the examples in [`firmware/examples`](../../firmware/examples).
 
 ## Installation
 
@@ -10,6 +12,8 @@ bun add @diy-deviceos/sdk
 
 Zero runtime dependencies: relies on standard `fetch`, `WebSocket`, and `AbortController`, with optional `fetchImpl` and `WebSocketImpl` injection for custom runtimes or tests.
 
+Authenticate with an app token (`atom tokens create my-app --scope fleet`), not a device token. Keep it on your server; don't ship it to browsers you don't control.
+
 ## Quick Start (Node 22+, Bun, or Browser)
 
 ```ts
@@ -17,7 +21,7 @@ import { DeviceOS } from '@diy-deviceos/sdk';
 
 const os = new DeviceOS({
   baseUrl: 'http://localhost:8080',
-  token: process.env.DEVICEOS_TOKEN!,
+  token: process.env.ATOM_TOKEN!,
 });
 
 // 1. Register a device (returns a device-scoped token)
@@ -69,50 +73,6 @@ const stream = os.streamSSE('temp/', (event) => {
 stream.close();
 ```
 
-## Virtual Device Mode (Edge Scripts / Vercel Boards / Simulators)
-
-Connect any Node/Bun process or web app as a first-class DeviceOS device with live variables, remote functions, and pub/sub:
-
-```ts
-import { DeviceOS } from '@diy-deviceos/sdk';
-
-const deviceClient = new DeviceOS({
-  baseUrl: 'http://localhost:8080',
-  token: deviceToken,
-});
-
-const handle = deviceClient.connectDevice({
-  firmwareVersion: '1.0.0',
-  variables: {
-    status: 'idle',
-    uptimeSec: 0,
-  },
-  functions: {
-    setMode: async (arg) => {
-      handle.setVariable('status', arg);
-      handle.publish('board/mode-changed', { mode: arg });
-      return 1;
-    },
-    ping: () => 'pong',
-  },
-});
-
-await handle.ready();
-
-// Update variables or publish telemetry over the device WebSocket
-handle.setVariable('uptimeSec', 42);
-handle.publish('telemetry/heartbeat', { ok: true });
-
-// Subscribe to commands from the fleet
-const unsub = handle.subscribe('cmd/', (event) => {
-  console.log('Command received:', event.name, event.data);
-});
-
-// Clean shutdown
-unsub();
-handle.disconnect();
-```
-
 ## Firmware Releases & OTA Updates
 
 ```ts
@@ -152,4 +112,48 @@ try {
     console.error('Device is offline');
   }
 }
+```
+
+## Simulated Devices (testing only)
+
+`connectDevice` connects a process as a device with a device token, so you can test apps and event flows without hardware. It is not a device runtime: it has no OTA updates or provisioning. Real devices should use the firmware SDK.
+
+```ts
+import { DeviceOS } from '@diy-deviceos/sdk';
+
+const deviceClient = new DeviceOS({
+  baseUrl: 'http://localhost:8080',
+  token: deviceToken,
+});
+
+const handle = deviceClient.connectDevice({
+  firmwareVersion: '1.0.0',
+  variables: {
+    status: 'idle',
+    uptimeSec: 0,
+  },
+  functions: {
+    setMode: async (arg) => {
+      handle.setVariable('status', arg);
+      handle.publish('board/mode-changed', { mode: arg });
+      return 1;
+    },
+    ping: () => 'pong',
+  },
+});
+
+await handle.ready();
+
+// Update variables or publish telemetry over the device WebSocket
+handle.setVariable('uptimeSec', 42);
+handle.publish('telemetry/heartbeat', { ok: true });
+
+// Subscribe to commands from the fleet
+const unsub = handle.subscribe('cmd/', (event) => {
+  console.log('Command received:', event.name, event.data);
+});
+
+// Clean shutdown
+unsub();
+handle.disconnect();
 ```

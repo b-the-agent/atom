@@ -1,6 +1,7 @@
 <script lang="ts">
     import { createDevice } from '@/lib/api';
     import { copyToClipboard } from '@/lib/format';
+    import { firmwareMain, platformioIni } from '@/lib/snippets';
     import type { CreateDeviceResponse, Device } from '@/types/deviceos';
 
     type Props = {
@@ -15,38 +16,24 @@
 
     let name = $state('');
     let fleet = $state('default');
-    let platform = $state('node-virtual');
+    let platform = $state('esp32');
     let firmwareVersion = $state('1.0.0');
     let submitting = $state(false);
     let error = $state<string | null>(null);
     let created = $state<CreateDeviceResponse | null>(null);
-    let activeSnippet = $state<'sdk' | 'curl'>('sdk');
+    let activeSnippet = $state<'main' | 'ini' | 'curl'>('main');
     let copiedToken = $state(false);
     let copiedSnippet = $state(false);
 
     const origin = $derived(typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000');
 
-    const sdkSnippet = $derived.by(() => {
-        if (!created) {
-            return '';
-        }
-        return `import { DeviceOS } from '@diy-deviceos/sdk';
+    const mainSnippet = $derived(
+        created ? firmwareMain({ serverUrl: origin, token: created.token }) : '',
+    );
 
-const client = new DeviceOS({
-  baseUrl: '${origin}',
-  token: '${created.token}',
-});
-
-const device = await client.connectDevice({
-  firmwareVersion: '${created.device.firmware_version}',
-  variables: { status: 'ready' },
-  functions: {
-    ping: async (arg) => ({ ok: true, echo: arg }),
-  },
-});
-
-await device.publish('device/boot', { uid: '${created.device.uid}' });`;
-    });
+    const iniSnippet = $derived(
+        created ? platformioIni(created.device.platform, created.device.firmware_version) : '',
+    );
 
     const curlSnippet = $derived.by(() => {
         if (!created) {
@@ -58,15 +45,18 @@ await device.publish('device/boot', { uid: '${created.device.uid}' });`;
   -d '{"name":"device/boot","data":"{\\"uid\\":\\"${created.device.uid}\\"}","fleet":"${created.device.fleet}"}'`;
     });
 
+    const snippets = $derived({ main: mainSnippet, ini: iniSnippet, curl: curlSnippet });
+
     function resetAndClose() {
         name = '';
         fleet = 'default';
-        platform = 'node-virtual';
+        platform = 'esp32';
         firmwareVersion = '1.0.0';
         error = null;
         created = null;
         copiedToken = false;
         copiedSnippet = false;
+        activeSnippet = 'main';
         onClose();
     }
 
@@ -91,7 +81,7 @@ await device.publish('device/boot', { uid: '${created.device.uid}' });`;
             const response = await createDevice(apiToken, {
                 name: trimmedName,
                 fleet: fleet.trim() || 'default',
-                platform: platform.trim() || 'node-virtual',
+                platform: platform.trim() || 'esp32',
                 firmware_version: firmwareVersion.trim() || '1.0.0',
             });
             created = response;
@@ -116,7 +106,7 @@ await device.publish('device/boot', { uid: '${created.device.uid}' });`;
     }
 
     async function handleCopySnippet() {
-        const text = activeSnippet === 'sdk' ? sdkSnippet : curlSnippet;
+        const text = snippets[activeSnippet];
         copiedSnippet = await copyToClipboard(text);
         if (copiedSnippet) {
             setTimeout(() => {
@@ -201,13 +191,10 @@ await device.publish('device/boot', { uid: '${created.device.uid}' });`;
                                 bind:value={platform}
                                 class="mt-1.5 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-cyan-500/60 focus:outline-none"
                             >
-                                <option value="node-virtual">node-virtual</option>
-                                <option value="linux-arm64">linux-arm64</option>
-                                <option value="linux-amd64">linux-amd64</option>
-                                <option value="raspberry-pi">raspberry-pi</option>
                                 <option value="esp32">esp32</option>
-                                <option value="macos-arm64">macos-arm64</option>
-                                <option value="browser">browser</option>
+                                <option value="esp32-cyd">esp32-cyd</option>
+                                <option value="esp32-s3">esp32-s3</option>
+                                <option value="esp8266">esp8266</option>
                             </select>
                         </div>
                     </div>
@@ -289,28 +276,19 @@ await device.publish('device/boot', { uid: '${created.device.uid}' });`;
                     <div>
                         <div class="flex items-center justify-between">
                             <div class="flex items-center gap-1">
-                                <button
-                                    type="button"
-                                    onclick={() => (activeSnippet = 'sdk')}
-                                    class={`rounded-md px-2.5 py-1 font-mono text-xs transition cursor-pointer ${
-                                        activeSnippet === 'sdk'
-                                            ? 'bg-zinc-800 text-cyan-300'
-                                            : 'text-zinc-400 hover:text-zinc-200'
-                                    }`}
-                                >
-                                    TypeScript SDK
-                                </button>
-                                <button
-                                    type="button"
-                                    onclick={() => (activeSnippet = 'curl')}
-                                    class={`rounded-md px-2.5 py-1 font-mono text-xs transition cursor-pointer ${
-                                        activeSnippet === 'curl'
-                                            ? 'bg-zinc-800 text-cyan-300'
-                                            : 'text-zinc-400 hover:text-zinc-200'
-                                    }`}
-                                >
-                                    curl
-                                </button>
+                                {#each [['main', 'src/main.cpp'], ['ini', 'platformio.ini'], ['curl', 'curl']] as const as [key, label] (key)}
+                                    <button
+                                        type="button"
+                                        onclick={() => (activeSnippet = key)}
+                                        class={`rounded-md px-2.5 py-1 font-mono text-xs transition cursor-pointer ${
+                                            activeSnippet === key
+                                                ? 'bg-zinc-800 text-cyan-300'
+                                                : 'text-zinc-400 hover:text-zinc-200'
+                                        }`}
+                                    >
+                                        {label}
+                                    </button>
+                                {/each}
                             </div>
                             <button
                                 type="button"
@@ -321,7 +299,7 @@ await device.publish('device/boot', { uid: '${created.device.uid}' });`;
                             </button>
                         </div>
 
-                        <pre class="telemetry-scroll mt-2 max-h-56 overflow-auto rounded-lg border border-zinc-800 bg-zinc-900/90 p-3 font-mono text-[11px] leading-relaxed text-zinc-200">{activeSnippet === 'sdk' ? sdkSnippet : curlSnippet}</pre>
+                        <pre class="telemetry-scroll mt-2 max-h-56 overflow-auto rounded-lg border border-zinc-800 bg-zinc-900/90 p-3 font-mono text-[11px] leading-relaxed text-zinc-200">{snippets[activeSnippet]}</pre>
                     </div>
 
                     <div class="flex items-center justify-end gap-2 pt-2 border-t border-zinc-800/80">

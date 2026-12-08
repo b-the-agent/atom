@@ -241,11 +241,9 @@
                         />
                         <datalist id="release-platform-suggestions">
                             <option value="esp32"></option>
+                            <option value="esp32-cyd"></option>
                             <option value="esp32-s3"></option>
-                            <option value="node-virtual"></option>
-                            <option value="linux-arm64"></option>
-                            <option value="linux-amd64"></option>
-                            <option value="raspberry-pi"></option>
+                            <option value="esp8266"></option>
                         </datalist>
                     </div>
 

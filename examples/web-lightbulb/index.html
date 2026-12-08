@@ -41,6 +41,15 @@
       gap: 28px;
     }
 
+    button {
+      padding: 0;
+      border: 0;
+      background: none;
+      cursor: pointer;
+    }
+
+    button:disabled { cursor: progress; }
+
     svg {
       width: min(46vw, 240px);
       height: auto;
@@ -113,6 +122,7 @@
   <div class="status"><span class="dot"></span><span id="status">connecting…</span></div>
 
   <main>
+    <button id="bulb" type="button" aria-label="Toggle the switch">
     <svg viewBox="0 0 120 180" aria-hidden="true">
       <path class="glass" d="M60 6C30 6 10 28 10 56c0 20 10 32 20 44 6 8 9 14 9 22v8h42v-8c0-8 3-14 9-22 10-12 20-24 20-44C110 28 90 6 60 6Z"/>
       <path class="filament" d="M48 128V96l-6-18 9 8 9-12 9 12 9-8-6 18v32"/>
@@ -121,6 +131,7 @@
       <rect class="base" x="42" y="152" width="36" height="8" rx="3"/>
       <path class="base-dark" d="M50 162h20l-4 10h-12z"/>
     </svg>
+    </button>
     <h1 id="label">Off</h1>
     <p id="source">waiting for switch</p>
   </main>
@@ -129,6 +140,14 @@
     const label = document.getElementById('label');
     const source = document.getElementById('source');
     const status = document.getElementById('status');
+    const bulb = document.getElementById('bulb');
+
+    bulb.onclick = async () => {
+      bulb.disabled = true;
+      const res = await fetch('/toggle', { method: 'POST' }).catch(() => null);
+      if (!res?.ok) source.textContent = 'switch did not respond';
+      bulb.disabled = false;
+    };
 
     const events = new EventSource('/events');
 
@@ -138,7 +157,7 @@
       document.body.classList.toggle('connected', light.connected);
       label.textContent = light.on ? 'On' : 'Off';
       source.textContent = `via ${light.source}`;
-      status.textContent = light.connected ? 'online' : 'offline';
+      status.textContent = light.connected ? 'switch online' : 'switch offline';
       document.title = light.on ? '💡 Lightbulb' : 'Lightbulb';
     };
 

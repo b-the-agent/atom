@@ -460,7 +460,7 @@
                         </p>
                         <p class="mt-2 max-w-sm text-xs text-zinc-500">
                             {#if liveDevices.length === 0}
-                                Register your first hardware node or virtual SDK device to start streaming telemetry.
+                                Register your first device and flash it with the PlatformIO firmware SDK to start streaming telemetry.
                             {:else}
                                 No devices match the active fleet or search filters.
                             {/if}

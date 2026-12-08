@@ -1,8 +1,8 @@
 {
-  "name": "node-lightbulb",
+  "name": "web-lightbulb",
   "version": "0.1.0",
   "private": true,
-  "description": "A tiny virtual lightbulb that follows switch/state on the DIY DeviceOS Event Bus.",
+  "description": "A web page that shows and flips the CYD light switch through the DIY DeviceOS TypeScript SDK.",
   "type": "module",
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js"

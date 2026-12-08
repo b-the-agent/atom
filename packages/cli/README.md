@@ -2,7 +2,7 @@
 
 Ergonomic, zero-bloat terminal CLI for **Atom** (DIY DeviceOS) built with Bun and `@diy-deviceos/sdk`.
 
-Manage devices, variables, remote functions, live pub/sub event streams, firmware releases, OTA deployments (with live progress bars), USB serial provisioning, and virtual devices — all from your terminal, with crisp ANSI tables and `--json` output on every command.
+Manage devices, variables, remote functions, live pub/sub event streams, firmware releases, OTA deployments (with live progress bars), USB serial provisioning, and simulated test devices — all from your terminal, with crisp ANSI tables and `--json` output on every command.
 
 ## Installation & Build
 
@@ -102,7 +102,7 @@ atom ota build-and-flash cyd-desk \
   --fleet lab
 ```
 
-### USB Serial & Virtual Devices
+### USB Serial & Simulated Devices
 ```bash
 # Discover connected USB serial ports
 atom serial list
@@ -116,7 +116,7 @@ atom serial provision \
 # Open serial monitor (uses PlatformIO or screen)
 atom serial monitor --port /dev/cu.usbserial-0001 --baud 115200
 
-# Run a live virtual device from your terminal
+# Simulate a device for testing apps without hardware (no OTA or provisioning)
 atom virtual-device \
   --token <device-token> \
   --var temp=21.5 --var mode=auto \
