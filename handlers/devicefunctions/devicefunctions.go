@@ -1,0 +1,73 @@
+package devicefunctions
+
+import (
+	"errors"
+	"net/http"
+	"time"
+
+	"go.laravel.com/model"
+	"go.laravel.com/web"
+
+	"app/eventbus"
+	"app/models"
+	"app/services"
+)
+
+type InvokeFunction struct {
+	Arg       string `json:"arg"`
+	TimeoutMS int    `json:"timeout_ms"`
+}
+
+func Store(r *web.Request) *web.Response {
+	device, err := model.FromRoute[models.Device](r, "device")
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	name := r.PathValue("name")
+	if name == "" {
+		return web.Abort(http.StatusBadRequest)
+	}
+
+	input, err := r.Bind[InvokeFunction]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	timeout := 10 * time.Second
+	if input.TimeoutMS > 0 {
+		timeout = time.Duration(input.TimeoutMS) * time.Millisecond
+		if timeout > 60*time.Second {
+			timeout = 60 * time.Second
+		}
+	}
+
+	res, err := services.From(r).Bus.CallFunction(r, device.ID, name, input.Arg, timeout)
+	if err != nil {
+		if errors.Is(err, eventbus.ErrDeviceOffline) {
+			return web.JSON(map[string]any{
+				"device_id": device.ID,
+				"name":      name,
+				"error":     "device is offline",
+			}).WithStatus(http.StatusServiceUnavailable)
+		}
+		if errors.Is(err, eventbus.ErrFunctionTimeout) {
+			return web.JSON(map[string]any{
+				"call_id":   res.CallID,
+				"device_id": device.ID,
+				"name":      name,
+				"error":     "function invocation timed out",
+			}).WithStatus(http.StatusGatewayTimeout)
+		}
+
+		return web.Fail(err)
+	}
+
+	return web.JSON(map[string]any{
+		"call_id":      res.CallID,
+		"device_id":    device.ID,
+		"name":         name,
+		"return_value": res.ReturnValue,
+		"error":        res.Error,
+	})
+}
