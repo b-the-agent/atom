@@ -117,28 +117,36 @@ func RedeemCLILogin(ctx context.Context, secret string) (string, models.Team, er
 			return redeemed{}, ErrCLILoginInvalid
 		}
 
-		member, err := FindMembership(ctx, *login.UserID, *login.TeamID)
+		plaintext, team, err := createMemberToken(ctx, *login.UserID, *login.TeamID, "CLI on "+login.Name)
 		if db.IsNotFound(err) {
 			return redeemed{}, ErrCLILoginInvalid
 		}
-		if err != nil {
-			return redeemed{}, err
-		}
 
-		scope := models.TokenScopeFleet
-		if member.CanManageTeam() {
-			scope = models.TokenScopeAdmin
-		}
-
-		_, plaintext, err := CreateToken(ctx, member.TeamID, "CLI on "+login.Name, scope, nil, login.UserID)
-		if err != nil {
-			return redeemed{}, err
-		}
-
-		return redeemed{plaintext, *member.Team}, nil
+		return redeemed{plaintext, team}, err
 	})
 
 	return result.plaintext, result.team, err
+}
+
+// createMemberToken issues a token that reaches as far as the member's role
+// does right now, revoked with the rest of their grants if they lose it.
+func createMemberToken(ctx context.Context, userID, teamID int64, name string) (string, models.Team, error) {
+	member, err := FindMembership(ctx, userID, teamID)
+	if err != nil {
+		return "", models.Team{}, err
+	}
+
+	scope := models.TokenScopeFleet
+	if member.CanManageTeam() {
+		scope = models.TokenScopeAdmin
+	}
+
+	_, plaintext, err := CreateToken(ctx, member.TeamID, name, scope, nil, &userID)
+	if err != nil {
+		return "", models.Team{}, err
+	}
+
+	return plaintext, *member.Team, nil
 }
 
 func cliLoginCode() (string, error) {

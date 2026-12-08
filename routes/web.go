@@ -13,6 +13,7 @@ import (
 	"app/handlers/currentteam"
 	"app/handlers/dashboard"
 	"app/handlers/invitationacceptances"
+	"app/handlers/oauthauthorizations"
 	"app/handlers/registrations"
 	"app/handlers/sessions"
 	"app/handlers/settings"
@@ -46,6 +47,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 			team.Post("/cli/login", cliauthorizations.Store).
 				Middleware(laravelmiddleware.ThrottlePerMinute(10).WithBucket("cli-login-approvals"))
 			team.Delete("/settings/members/{member}", teammembers.Destroy)
+			team.Get("/oauth/authorize", oauthauthorizations.Create).Name("oauth.authorize")
+			team.Post("/oauth/authorize", oauthauthorizations.Store)
 
 			manage := team.Middleware(middleware.Require{Ability: middleware.Manage})
 			manage.Patch("/settings/team", teams.Update)

@@ -41,6 +41,11 @@ func Options() laravel.Options {
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 			m.Proxies = []string{"*"}
+			// Browser-based MCP clients, such as the MCP Inspector, call these from their own origin...
+			m.Replace(laravelmiddleware.HandleCORS{
+				Paths:          []string{"api/*", "mcp", ".well-known/*", "oauth/register", "oauth/token"},
+				ExposedHeaders: []string{"WWW-Authenticate"},
+			})
 			if flyApp := os.Getenv("FLY_APP_NAME"); flyApp != "" {
 				hosts := []string{flyApp + ".fly.dev"}
 				if u, err := url.Parse(cfg.App.URL); err == nil && u.Hostname() != "" {

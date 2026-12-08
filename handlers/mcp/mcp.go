@@ -85,17 +85,20 @@ func Store(r *web.Request) *web.Response {
 }
 
 // RequireBearer turns away a request without a bearer token before the API's
-// authentication runs, since MCP clients never sign in with a cookie.
+// authentication runs, since MCP clients never sign in with a cookie. Its
+// challenge points clients at the OAuth metadata, so they can sign in.
 type RequireBearer struct{}
 
 func (RequireBearer) Handle(r *web.Request, next web.Next) *web.Response {
-	scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-	if strings.EqualFold(scheme, "Bearer") && strings.TrimSpace(token) != "" {
-		return next(r)
+	res := web.JSON(map[string]string{"message": "Sign in with OAuth, or send an Atom API token as a bearer token."}).
+		WithStatus(http.StatusUnauthorized)
+	if scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " "); strings.EqualFold(scheme, "Bearer") && strings.TrimSpace(token) != "" {
+		res = next(r)
 	}
 
-	res := web.JSON(map[string]string{"message": "Send an Atom API token as a bearer token."}).WithStatus(http.StatusUnauthorized)
-	res.Header.Set("WWW-Authenticate", `Bearer realm="Atom"`)
+	if res.Status == http.StatusUnauthorized {
+		res.Header.Set("WWW-Authenticate", `Bearer resource_metadata="`+r.Root()+`/.well-known/oauth-protected-resource/mcp"`)
+	}
 
 	return res
 }
