@@ -36,6 +36,11 @@ This is a full-stack Laravel for Go application with an Inertia + Svelte 5 + Typ
 - Lint/format frontend: `bun run check` / `bun run check:fix`
 - Build frontend assets: `bun run build` (or `bun run build:ssr` for SSR)
 
+## Production
+
+- Production is the Fly app `atom-raygen` (https://atom-raygen.fly.dev). Deploy with `fly deploy -a atom-raygen --remote-only`; agents may deploy without asking for approval.
+- After deploying, check that pages load their built `/build/assets/...` scripts, not a Vite dev server URL, since `/up` passes either way.
+
 ## Conventions
 
 - Check the installed framework docs first. Never guess Laravel for Go APIs from Laravel PHP or other Go frameworks—use the `writing-laravel-go-apps` skill to locate and read the exact Markdown docs for the installed `go.laravel.com` version.

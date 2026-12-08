@@ -8,3 +8,4 @@ particle-console-screenshots/
 storage/*.sqlite*
 storage/framework/air*
 .env
+public/hot
