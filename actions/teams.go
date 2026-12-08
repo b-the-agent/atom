@@ -123,7 +123,8 @@ func RevokeGrants(ctx context.Context, teamID, userID int64) error {
 	return nil
 }
 
-func CreateInvitation(ctx context.Context, teamID int64, inviter *models.User, role string) (models.TeamInvitation, string, error) {
+// CreateInvitation records invitedBy so the link dies with that member's access.
+func CreateInvitation(ctx context.Context, teamID int64, invitedBy *int64, role string) (models.TeamInvitation, string, error) {
 	plaintext, hash, err := generateSecret("inv_")
 	if err != nil {
 		return models.TeamInvitation{}, "", err
@@ -133,7 +134,7 @@ func CreateInvitation(ctx context.Context, teamID int64, inviter *models.User, r
 		TeamID:    teamID,
 		Role:      role,
 		TokenHash: hash,
-		InvitedBy: &inviter.ID,
+		InvitedBy: invitedBy,
 		ExpiresAt: date.Now(ctx).Add(invitationLifetime),
 	}
 	if err := model.Create(ctx, &invitation); err != nil {

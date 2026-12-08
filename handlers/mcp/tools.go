@@ -239,6 +239,62 @@ var tools = []tool{
 		},
 	},
 	{
+		Name: "get_team", Title: "Get the team", Ability: middleware.Operate, ReadOnly: true,
+		Method: http.MethodGet, Path: "/team",
+		Description: "Get the team this connection acts for.",
+	},
+	{
+		Name: "rename_team", Title: "Rename the team", Ability: middleware.Manage,
+		Method: http.MethodPatch, Path: "/team",
+		Description: "Rename the team.",
+		Params: []param{
+			{Name: "name", Type: "string", Description: "New name, up to 80 characters.", Required: true},
+		},
+	},
+	{
+		Name: "list_members", Title: "List team members", Ability: middleware.Operate, ReadOnly: true,
+		Method: http.MethodGet, Path: "/members",
+		Description: "List the team's members with their name, email, and role (owner, admin, or member).",
+	},
+	{
+		Name: "change_member_role", Title: "Change a member's role", Ability: middleware.Manage,
+		Method: http.MethodPatch, Path: "/members/{member}",
+		Description: "Make a member an admin or a plain member. Demoting an admin revokes the API tokens and invitations they issued. The owner's role never changes.",
+		Params: []param{
+			{Name: "member", Type: "integer", Description: "The membership's numeric ID, from list_members.", Required: true},
+			{Name: "role", Type: "string", Description: "New role.", Required: true, Enum: []any{"admin", "member"}},
+		},
+	},
+	{
+		Name: "remove_member", Title: "Remove a member", Ability: middleware.Manage, Destructive: true,
+		Method: http.MethodDelete, Path: "/members/{member}",
+		Description: "Remove someone from the team and revoke the API tokens and invitations they issued. The owner cannot be removed.",
+		Params: []param{
+			{Name: "member", Type: "integer", Description: "The membership's numeric ID, from list_members.", Required: true},
+		},
+	},
+	{
+		Name: "list_invitations", Title: "List invitations", Ability: middleware.Manage, ReadOnly: true,
+		Method: http.MethodGet, Path: "/invitations",
+		Description: "List invitations that have not expired or been used.",
+	},
+	{
+		Name: "create_invitation", Title: "Invite someone", Ability: middleware.Manage,
+		Method: http.MethodPost, Path: "/invitations",
+		Description: "Create a one-time invitation link to join the team, valid for 7 days. Returns the link to send to the person.",
+		Params: []param{
+			{Name: "role", Type: "string", Description: "The role they join with.", Required: true, Enum: []any{"admin", "member"}},
+		},
+	},
+	{
+		Name: "revoke_invitation", Title: "Revoke an invitation", Ability: middleware.Manage, Destructive: true,
+		Method: http.MethodDelete, Path: "/invitations/{invitation}",
+		Description: "Revoke an invitation so its link stops working.",
+		Params: []param{
+			{Name: "invitation", Type: "integer", Description: "The invitation's numeric ID, from list_invitations.", Required: true},
+		},
+	},
+	{
 		Name: "call_api", Title: "Call the Atom API", Ability: middleware.Connect, Destructive: true,
 		Description: "Call any route of the Atom REST API (under /api/v1) as yourself, for anything the other tools do not cover.",
 		Params: []param{

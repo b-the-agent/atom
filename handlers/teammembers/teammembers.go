@@ -25,6 +25,15 @@ func (f *ChangeRole) Rules() validation.Rules {
 	)
 }
 
+func Index(r *web.Request) *web.Response {
+	members, err := middleware.Scoped[models.TeamMember](r).With("user").OrderBy("id").Get(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return web.JSON(map[string]any{"members": members})
+}
+
 func Update(r *web.Request) *web.Response {
 	member, err := middleware.Scoped[models.TeamMember](r).FromRoute(r, "member")
 	if err != nil {
@@ -52,6 +61,10 @@ func Update(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	if r.ExpectsJSON() {
+		return web.JSON(map[string]any{"member": member})
+	}
+
 	return web.Back()
 }
 
@@ -63,7 +76,7 @@ func Destroy(r *web.Request) *web.Response {
 	}
 
 	caller := middleware.CallerFrom(r)
-	leaving := member.UserID == caller.User.ID
+	leaving := caller.User != nil && member.UserID == caller.User.ID
 	if member.Role == models.RoleOwner || !leaving && !caller.Can(middleware.Manage) {
 		return web.Abort(http.StatusForbidden)
 	}
@@ -79,6 +92,9 @@ func Destroy(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	if r.ExpectsJSON() {
+		return web.NoContent()
+	}
 	if leaving {
 		return web.RedirectRoute("dashboard")
 	}

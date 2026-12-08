@@ -21,6 +21,9 @@ import (
 	"app/handlers/otadeployments"
 	"app/handlers/releasebinaries"
 	"app/handlers/releases"
+	"app/handlers/teaminvitations"
+	"app/handlers/teammembers"
+	"app/handlers/teams"
 	"app/handlers/tokens"
 	"app/handlers/ws"
 	"app/middleware"
@@ -39,8 +42,16 @@ func API(route *routing.Router, cfg *config.Config) {
 		manage.Get("/tokens", tokens.Index)
 		manage.Post("/tokens", tokens.Store)
 		manage.Delete("/tokens/{token}", tokens.Destroy)
+		manage.Patch("/team", teams.Update)
+		manage.Patch("/members/{member}", teammembers.Update)
+		manage.Delete("/members/{member}", teammembers.Destroy)
+		manage.Get("/invitations", teaminvitations.Index)
+		manage.Post("/invitations", teaminvitations.Store)
+		manage.Delete("/invitations/{invitation}", teaminvitations.Destroy)
 
 		operate := v1.Middleware(middleware.Require{Ability: middleware.Operate})
+		operate.Get("/team", teams.Show)
+		operate.Get("/members", teammembers.Index)
 		operate.Get("/devices", devices.Index)
 		operate.Post("/devices", devices.Store)
 		operate.Get("/devices/{device}", devices.Show)

@@ -1,6 +1,7 @@
 package teaminvitations
 
 import (
+	"go.laravel.com/date"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/urls"
@@ -23,6 +24,18 @@ func (f *Invite) Rules() validation.Rules {
 	)
 }
 
+func Index(r *web.Request) *web.Response {
+	invitations, err := middleware.Scoped[models.TeamInvitation](r).
+		Where("expires_at", ">", date.Now(r)).
+		OrderByDesc("id").
+		Get(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return web.JSON(map[string]any{"invitations": invitations})
+}
+
 func Store(r *web.Request) *web.Response {
 	form, err := r.Validate[Invite]()
 	if err != nil {
@@ -31,7 +44,7 @@ func Store(r *web.Request) *web.Response {
 
 	caller := middleware.CallerFrom(r)
 
-	_, plaintext, err := actions.CreateInvitation(r, caller.Team.ID, caller.User, form.Role)
+	invitation, plaintext, err := actions.CreateInvitation(r, caller.Team.ID, caller.Grantor(), form.Role)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -39,6 +52,10 @@ func Store(r *web.Request) *web.Response {
 	link, err := urls.Route(r, "invitations.accept", "token", plaintext)
 	if err != nil {
 		return web.Fail(err)
+	}
+
+	if r.ExpectsJSON() {
+		return web.Created(map[string]any{"invitation": invitation, "link": link})
 	}
 
 	inertia.Flash(r, "invitationLink", link)
@@ -54,6 +71,10 @@ func Destroy(r *web.Request) *web.Response {
 
 	if err := model.Delete(r, &invitation); err != nil {
 		return web.Fail(err)
+	}
+
+	if r.ExpectsJSON() {
+		return web.NoContent()
 	}
 
 	return web.Back()

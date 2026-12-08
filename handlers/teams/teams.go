@@ -37,6 +37,10 @@ func Store(r *web.Request) *web.Response {
 	return web.RedirectRoute("dashboard")
 }
 
+func Show(r *web.Request) *web.Response {
+	return web.JSON(map[string]any{"team": middleware.CallerFrom(r).Team})
+}
+
 func Update(r *web.Request) *web.Response {
 	form, err := r.Validate[TeamName]()
 	if err != nil {
@@ -46,6 +50,10 @@ func Update(r *web.Request) *web.Response {
 	team := middleware.CallerFrom(r).Team
 	if err := model.Update(r, &team, db.Values{"name": form.Name}); err != nil {
 		return web.Fail(err)
+	}
+
+	if r.ExpectsJSON() {
+		return web.JSON(map[string]any{"team": team})
 	}
 
 	inertia.Flash(r, "status", "Team renamed.")

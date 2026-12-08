@@ -57,7 +57,7 @@ func TestInvitationsExpire(t *testing.T) {
 	team, owner := newTeam(t, client.Context())
 	_, guest := newTeam(t, client.Context())
 
-	_, token, err := actions.CreateInvitation(client.Context(), team.ID, &owner, models.RoleMember)
+	_, token, err := actions.CreateInvitation(client.Context(), team.ID, &owner.ID, models.RoleMember)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,4 +208,56 @@ func TestLosingAManagerRoleRevokesWhatItHandedOut(t *testing.T) {
 			client.WithToken(ownersToken).GetJSON("/api/v1/devices").AssertOK()
 		})
 	}
+}
+
+func TestAdminTokensManageTheTeamOverTheAPI(t *testing.T) {
+	client := tests.New(t)
+	team, owner := newTeam(t, client.Context())
+	other, _ := newTeam(t, client.Context())
+	admin := newMember(t, client.Context(), team, models.RoleAdmin)
+	_, adminsToken, err := actions.CreateToken(client.Context(), team.ID, "admin's", models.TokenScopeAdmin, nil, &admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerToken := client.WithToken(newToken(t, client.Context(), team, models.TokenScopeAdmin))
+	fleetToken := client.WithToken(newToken(t, client.Context(), team, models.TokenScopeFleet))
+
+	fleetToken.PatchJSON("/api/v1/team", map[string]any{"name": "Nope"}).AssertForbidden()
+	ownerToken.PatchJSON("/api/v1/team", map[string]any{"name": "Greenhouse"}).AssertOK().AssertJSONPath("team.name", "Greenhouse")
+	fleetToken.GetJSON("/api/v1/team").AssertOK().AssertJSONPath("team.name", "Greenhouse")
+
+	type memberList struct {
+		Members []models.TeamMember `json:"members"`
+	}
+	members := fleetToken.GetJSON("/api/v1/members").AssertOK().JSON[memberList]().Members
+	byUser := map[int64]models.TeamMember{}
+	for _, m := range members {
+		byUser[m.UserID] = m
+	}
+	if len(members) != 2 || byUser[owner.ID].User == nil || byUser[owner.ID].User.Email != owner.Email {
+		t.Fatalf("expected the owner and the admin with their emails, got %+v", members)
+	}
+
+	ownerToken.PatchJSON(fmt.Sprintf("/api/v1/members/%d", byUser[owner.ID].ID), map[string]any{"role": models.RoleMember}).AssertForbidden()
+	ownerToken.PatchJSON(fmt.Sprintf("/api/v1/members/%d", byUser[admin.ID].ID), map[string]any{"role": models.RoleMember}).
+		AssertOK().AssertJSONPath("member.role", models.RoleMember)
+	client.WithToken(adminsToken).GetJSON("/api/v1/team").AssertUnauthorized()
+
+	created := ownerToken.PostJSON("/api/v1/invitations", map[string]any{"role": models.RoleAdmin}).AssertCreated()
+	if link := created.JSON[map[string]any]()["link"].(string); !strings.Contains(link, "/invitations/inv_") {
+		t.Fatalf("expected an invitation link, got %q", link)
+	}
+	type invitationList struct {
+		Invitations []models.TeamInvitation `json:"invitations"`
+	}
+	invitations := ownerToken.GetJSON("/api/v1/invitations").AssertOK().JSON[invitationList]().Invitations
+	if len(invitations) != 1 || invitations[0].Role != models.RoleAdmin {
+		t.Fatalf("expected one admin invitation, got %+v", invitations)
+	}
+	client.WithToken(newToken(t, client.Context(), other, models.TokenScopeAdmin)).
+		DeleteJSON(fmt.Sprintf("/api/v1/invitations/%d", invitations[0].ID)).AssertNotFound()
+	ownerToken.DeleteJSON(fmt.Sprintf("/api/v1/invitations/%d", invitations[0].ID)).AssertNoContent()
+
+	ownerToken.DeleteJSON(fmt.Sprintf("/api/v1/members/%d", byUser[admin.ID].ID)).AssertNoContent()
+	client.AssertDatabaseMissing("team_members", db.Values{"team_id": team.ID, "user_id": admin.ID})
 }
