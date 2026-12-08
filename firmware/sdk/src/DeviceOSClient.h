@@ -200,6 +200,7 @@ class DeviceOSClient {
 
   bool hasPendingOta_ = false;
   OtaUpdate pendingOta_;
+  std::string pendingOtaStatus_;  // an ota.status that failed to send, resent on reconnect
   bool otaInProgress_ = false;
   uint32_t otaRebootAtMs_ = 0;
 

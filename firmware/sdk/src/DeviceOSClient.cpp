@@ -182,7 +182,7 @@ void DeviceOSClient::loop() {
     return;
   }
 
-  if (!wsStarted_) {
+  if (!wsStarted_ && otaRebootAtMs_ == 0) {
     startWebSocketIfReady();
   }
 
@@ -458,6 +458,10 @@ void DeviceOSClient::handleWebSocketEvent(WStype_t type, uint8_t* payload, size_
       }
       cloudSpan_.ok().end();
       sendHelloAndResubscribe();
+      if (!pendingOtaStatus_.empty()) {
+        sendRawFrame(pendingOtaStatus_);
+        pendingOtaStatus_.clear();
+      }
       flushing_ = true;
       if (onConnectedCb_) {
         onConnectedCb_();
@@ -575,8 +579,19 @@ void DeviceOSClient::runPendingOta(const OtaUpdate& ota) {
   TelemetrySpan span = startOtaSpan(ota);
   const DeviceOSConfigData& cfg = wifi_->config();
 
+#ifdef ESP8266
+  // The download's TLS session needs ~20 KB, which doesn't fit beside the WebSocket's on the
+  // ESP8266, so the socket closes for the download. Atom completes the deployment when the device
+  // says hello on the new version; a failure is reported after the socket reconnects.
+  sendRawFrame(buildOtaStatusFrame(ota.deploymentId, "downloading", 0, ""));
+  stopWebSocket();
+#endif
+
   auto progressCb = [this](const OtaProgress& p) {
-    sendRawFrame(buildOtaStatusFrame(p.deploymentId, p.status, p.progress, p.error));
+    const std::string frame = buildOtaStatusFrame(p.deploymentId, p.status, p.progress, p.error);
+    if (!sendRawFrame(frame) && p.status == "failed") {
+      pendingOtaStatus_ = frame;
+    }
     if (onOtaProgressCb_) {
       onOtaProgressCb_(p);
     }

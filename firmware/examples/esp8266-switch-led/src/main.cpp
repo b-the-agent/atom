@@ -73,7 +73,7 @@ void setup() {
   opts.defaultDeviceName = "esp8266-switch-led";
   opts.autoStartPortalIfUnconfigured = false;
   opts.enableSerialCli = true;
-  opts.enableOta = false;
+  opts.enableOta = true;
   opts.variableSyncIntervalMs = 1000;
   device.begin(statusLed, opts);
 }

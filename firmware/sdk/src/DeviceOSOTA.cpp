@@ -22,6 +22,17 @@
 #else
 #error "No SHA-256 implementation available on this ESP32 core"
 #endif
+#elif defined(ESP8266)
+#include <ESP8266HTTPClient.h>
+#include <ESP8266WiFi.h>
+#include <Updater.h>
+#include <WiFiClientSecure.h>
+#include <bearssl/bearssl_hash.h>
+#define DEVICEOS_OTA_USE_BEARSSL 1
+#endif
+
+#if defined(ESP32) || defined(ESP8266)
+#define DEVICEOS_HAS_OTA 1
 #endif
 
 namespace deviceos {
@@ -46,9 +57,14 @@ void emitProgress(
   cb(p);
 }
 
-#ifdef ESP32
+#ifdef DEVICEOS_HAS_OTA
 
+// The ESP8266 shares ~40 KB of heap with the WebSocket's TLS session, so it reads smaller chunks.
+#ifdef ESP8266
+constexpr size_t kOtaChunkSize = 1024;
+#else
 constexpr size_t kOtaChunkSize = 4096;
+#endif
 constexpr uint32_t kOtaConnectTimeoutMs = 15000;
 constexpr uint32_t kOtaReadTimeoutMs = 15000;
 constexpr uint32_t kOtaProgressIntervalMs = 1000;
@@ -66,6 +82,8 @@ class Sha256Hasher {
 #endif
 #elif defined(DEVICEOS_OTA_USE_SHA2BUILDER)
     builder_.begin();
+#elif defined(DEVICEOS_OTA_USE_BEARSSL)
+    br_sha256_init(&ctx_);
 #endif
   }
 
@@ -84,6 +102,8 @@ class Sha256Hasher {
 #endif
 #elif defined(DEVICEOS_OTA_USE_SHA2BUILDER)
     builder_.add(data, len);
+#elif defined(DEVICEOS_OTA_USE_BEARSSL)
+    br_sha256_update(&ctx_, data, len);
 #endif
   }
 
@@ -98,6 +118,8 @@ class Sha256Hasher {
 #elif defined(DEVICEOS_OTA_USE_SHA2BUILDER)
     builder_.calculate();
     builder_.getBytes(digest);
+#elif defined(DEVICEOS_OTA_USE_BEARSSL)
+    br_sha256_out(&ctx_, digest);
 #endif
     static constexpr char kHex[] = "0123456789abcdef";
     std::string out;
@@ -114,8 +136,28 @@ class Sha256Hasher {
   mbedtls_sha256_context ctx_;
 #elif defined(DEVICEOS_OTA_USE_SHA2BUILDER)
   SHA256Builder builder_;
+#elif defined(DEVICEOS_OTA_USE_BEARSSL)
+  br_sha256_context ctx_;
 #endif
 };
+
+std::string updateError() {
+#ifdef ESP32
+  return Update.errorString();
+#else
+  return Update.getErrorString().c_str();
+#endif
+}
+
+void abortUpdate() {
+#ifdef ESP32
+  Update.abort();
+#else
+  // The ESP8266 Updater has no abort(); an MD5 that cannot match makes end() discard the image.
+  Update.setMD5("00000000000000000000000000000000");
+  Update.end(true);
+#endif
+}
 
 std::string toLowerAscii(std::string s) {
   std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
@@ -139,7 +181,7 @@ bool startsWithIgnoreCase(const std::string& s, const char* prefix) {
   return true;
 }
 
-#endif  // ESP32
+#endif  // DEVICEOS_HAS_OTA
 
 }  // namespace
 
@@ -151,7 +193,7 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
     Stream* logStream) {
   Result result;
 
-#ifndef ESP32
+#ifndef DEVICEOS_HAS_OTA
   (void)serverUrl;
   (void)deviceToken;
   result.error = "OTA unsupported on this platform";
@@ -181,13 +223,18 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
     logStream->print(F("[DeviceOS][OTA] Starting update to v"));
     logStream->print(update.version.c_str());
     logStream->print(F(" from "));
-    logStream->println(downloadUrl.c_str());
+    logStream->print(downloadUrl.c_str());
+    logStream->print(F(" (free heap "));
+    logStream->print(ESP.getFreeHeap());
+    logStream->println(F(")"));
   }
 
   emitProgress(onProgress, update, "downloading", 0);
 
   HTTPClient http;
+#ifdef ESP32
   http.setConnectTimeout(kOtaConnectTimeoutMs);
+#endif
   http.setTimeout(kOtaReadTimeoutMs);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
 
@@ -199,6 +246,10 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
   bool began = false;
   if (startsWithIgnoreCase(downloadUrl, "https://")) {
     secureClient.setInsecure();
+#ifdef ESP8266
+    // A 512-byte send buffer instead of 16 KB; the download only sends one GET.
+    secureClient.setBufferSizes(16384, 512);
+#endif
     began = http.begin(secureClient, downloadUrl.c_str());
   } else {
     began = http.begin(plainClient, downloadUrl.c_str());
@@ -237,10 +288,14 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
     expectedSha = std::string(http.header("X-Firmware-SHA256").c_str());
   }
 
+#ifdef ESP32
   const size_t updateBeginSize = expectedTotal > 0 ? expectedTotal : UPDATE_SIZE_UNKNOWN;
+#else
+  const size_t updateBeginSize = expectedTotal > 0 ? expectedTotal : ESP.getFreeSketchSpace();
+#endif
   if (!Update.begin(updateBeginSize, U_FLASH)) {
     const std::string err =
-        "Update.begin failed: " + std::string(Update.errorString());
+        "Update.begin failed: " + updateError();
     http.end();
     return fail(err, 0);
   }
@@ -274,8 +329,8 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
         const size_t bytesWritten = Update.write(buffer.data(), bytesRead);
         if (bytesWritten != bytesRead) {
           const std::string err =
-              "Update.write failed: " + std::string(Update.errorString());
-          Update.abort();
+              "Update.write failed: " + updateError();
+          abortUpdate();
           http.end();
           return fail(err, lastReportedPct);
         }
@@ -307,7 +362,7 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
       }
     } else {
       if ((millis() - lastDataMs) >= kOtaReadTimeoutMs) {
-        Update.abort();
+        abortUpdate();
         http.end();
         return fail("download timed out", lastReportedPct);
       }
@@ -318,11 +373,11 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
   http.end();
 
   if (written == 0) {
-    Update.abort();
+    abortUpdate();
     return fail("empty firmware binary", 0);
   }
   if (expectedTotal > 0 && written != expectedTotal) {
-    Update.abort();
+    abortUpdate();
     char buf[96];
     std::snprintf(
         buf,
@@ -339,7 +394,7 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
   if (!expectedSha.empty()) {
     const std::string expectedLower = toLowerAscii(expectedSha);
     if (result.computedSha256 != expectedLower) {
-      Update.abort();
+      abortUpdate();
       if (logStream) {
         logStream->print(F("[DeviceOS][OTA] SHA-256 mismatch! expected="));
         logStream->print(expectedLower.c_str());
@@ -352,8 +407,8 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
 
   if (!Update.end(true)) {
     const std::string err =
-        "Update.end failed: " + std::string(Update.errorString());
-    Update.abort();
+        "Update.end failed: " + updateError();
+    abortUpdate();
     return fail(err, 100);
   }
 
@@ -367,7 +422,7 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
   result.ok = true;
   emitProgress(onProgress, update, "rebooting", 100);
   return result;
-#endif  // ESP32
+#endif  // DEVICEOS_HAS_OTA
 }
 
 }  // namespace deviceos
