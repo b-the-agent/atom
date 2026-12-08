@@ -1,0 +1,48 @@
+# The OpenTelemetry Collector for Atom. It takes OTLP over HTTP on the deployment's port, with the bearer token in
+# OTEL_TOKEN, and passes every trace, metric and log record on to observe, the deployment on the same Box that
+# stores them and shows them.
+extensions:
+  bearertokenauth:
+    token: ${env:OTEL_TOKEN}
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:${env:PORT}
+        auth:
+          authenticator: bearertokenauth
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
+  batch: {}
+  # Counters and histograms arrive as running totals since the sender started; observe stores each interval's own.
+  cumulativetodelta: {}
+
+exporters:
+  otlp_http/observe:
+    endpoint: http://127.0.0.1:${env:OBSERVE_INGEST_PORT}
+    encoding: json
+    compression: none
+
+service:
+  extensions: [bearertokenauth]
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp_http/observe]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, cumulativetodelta, batch]
+      exporters: [otlp_http/observe]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp_http/observe]

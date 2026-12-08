@@ -16,3 +16,6 @@
 .pio/
 /database/*.sqlite
 /.amp/portals/*
+/observe/node_modules
+/observe/dist
+/observe/*.sqlite*

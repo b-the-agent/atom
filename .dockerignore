@@ -1,6 +1,7 @@
 .git
 node_modules
 packages/
+observe/
 firmware/
 docs/
 particle-console-screenshots/
