@@ -20,6 +20,7 @@
     import CodeBlock from '@/components/CodeBlock.svelte';
     import ConfirmDialog, { type ConfirmRequest } from '@/components/ConfirmDialog.svelte';
     import CopyButton from '@/components/CopyButton.svelte';
+    import DeviceControls from '@/components/DeviceControls.svelte';
     import DeviceInfo from '@/components/DeviceInfo.svelte';
     import DeviceTelemetry from '@/components/DeviceTelemetry.svelte';
     import EventStream from '@/components/EventStream.svelte';
@@ -208,6 +209,21 @@
             onInfo: (frame) => {
                 if (frame.device_id === liveDevice.id) {
                     liveDevice = { ...liveDevice, info: frame.info, info_updated_at: frame.updated_at };
+                }
+            },
+            onDeviceUpdate: (frame) => {
+                if (frame.device_id !== liveDevice.id) {
+                    return;
+                }
+                if (frame.variables) {
+                    liveVariables = { ...liveVariables, ...frame.variables };
+                }
+                if (frame.functions || frame.components) {
+                    liveDevice = {
+                        ...liveDevice,
+                        functions: frame.functions ?? liveDevice.functions,
+                        components: frame.components ?? liveDevice.components,
+                    };
                 }
             },
             onOtaStatus: (frame) => {
@@ -689,7 +705,8 @@ atom.subscribe('', (event) => {
         varValue = typeof value === 'string' ? value : JSON.stringify(value);
     }
 
-    async function callFunction(name: string, arg: string) {
+    // Returns the error, if any, so a control can show it.
+    async function callFunction(name: string, arg: string): Promise<string | undefined> {
         const target = name.trim();
         if (!target) {
             return;
@@ -714,15 +731,14 @@ atom.subscribe('', (event) => {
                 },
                 ...invocations,
             ].slice(0, 10);
+            return result.error;
         } catch (err) {
-            invocations = [
-                {
-                    ...record,
-                    latencyMs: Math.round(performance.now() - startedAt),
-                    error: err instanceof Error ? err.message : 'The call failed.',
-                },
-                ...invocations,
-            ].slice(0, 10);
+            const error = err instanceof Error ? err.message : 'The call failed.';
+            invocations = [{ ...record, latencyMs: Math.round(performance.now() - startedAt), error }, ...invocations].slice(
+                0,
+                10,
+            );
+            return error;
         }
     }
 </script>
@@ -1172,6 +1188,14 @@ atom.subscribe('', (event) => {
         </Tabs>
 
         <div class="flex min-w-0 flex-col gap-6">
+            {#if liveDevice.components?.length}
+                <DeviceControls
+                    components={liveDevice.components}
+                    variables={liveVariables}
+                    online={liveDevice.online}
+                    onCall={callFunction}
+                />
+            {/if}
             <DeviceInfo
                 deviceId={liveDevice.id}
                 deviceName={liveDevice.name}

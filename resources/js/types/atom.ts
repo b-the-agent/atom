@@ -10,6 +10,7 @@ export type Device = {
     functions: string[];
     variables: Record<string, unknown>;
     variable_types: Record<string, VariableType>;
+    components?: DeviceComponent[];
     metadata: Record<string, unknown>;
     info: Record<string, unknown>;
     info_updated_at: string | null;
@@ -23,6 +24,14 @@ export type Device = {
 };
 
 export type VariableType = 'bool' | 'int' | 'double' | 'string';
+export type DeviceComponent = {
+    name: string;
+    type: string;
+    function?: string;
+    states?: Record<string, string>;
+    options?: string[];
+    attrs?: Record<string, unknown>;
+};
 
 export type DeviceEvent = {
     id: number;
@@ -115,12 +124,21 @@ export type DeviceInfoFrame = {
     updated_at: string;
 };
 
+export type DeviceUpdateFrame = {
+    type: 'device.update';
+    device_id: number;
+    variables?: Record<string, unknown>;
+    functions?: string[];
+    components?: DeviceComponent[];
+};
+
 export type ServerFrame =
     | { type: 'connected'; [key: string]: unknown }
     | EventFrame
     | PresenceFrame
     | OtaStatusFrame
     | DeviceInfoFrame
+    | DeviceUpdateFrame
     | { type: 'pong' }
     | { type: 'error'; message?: string; error?: string };
 
