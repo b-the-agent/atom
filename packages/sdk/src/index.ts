@@ -14,6 +14,8 @@ export type {
   CreateTokenInput,
   CreateTokenResponse,
   DeployToDeviceOptions,
+  DeviceComponent,
+  DeviceUpdateWSFrame,
   DeployToDeviceResult,
   DeployToFleetOptions,
   DeployToFleetResult,

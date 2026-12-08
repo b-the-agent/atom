@@ -16,6 +16,8 @@ export interface Device {
   safe_mode?: boolean;
   last_disconnect_reason?: string;
   sleeping_until?: string | null;
+  /** What the firmware announced it is made of, for building controls. */
+  components: DeviceComponent[];
   metadata: Record<string, unknown>;
   /** What the device last reported about itself: chip, network, memory, signal, uptime. */
   info: Record<string, unknown>;
@@ -65,6 +67,18 @@ export type DeviceCommandOutcome =
   | Exclude<DeviceCommandStatus, 'sent'>
   | { status: Exclude<DeviceCommandStatus, 'sent'>; error?: string }
   | void;
+/**
+ * One part of a device, such as a light, a valve or a sensor. `states` maps each role, such as
+ * `power` or `brightness`, to the variable that holds it; `function` takes the part's commands.
+ */
+export interface DeviceComponent {
+  name: string;
+  type: string;
+  function?: string;
+  states?: Record<string, string>;
+  options?: string[];
+  attrs?: Record<string, unknown>;
+}
 
 export interface CreateDeviceInput {
   name: string;
@@ -594,6 +608,8 @@ export interface VirtualDeviceOptions {
   /** Sent on the first hello only, like a device just after boot. */
   resetReason?: string;
   safeMode?: boolean;
+  /** Parts to announce so the console shows controls for them; `states` name variables above. */
+  components?: DeviceComponent[];
   reconnect?: boolean;
   reconnectBaseDelayMs?: number;
   reconnectMaxDelayMs?: number;
@@ -681,6 +697,7 @@ export interface DeviceHelloWSFrame {
   reset_reason?: string;
   reset_reason_data?: unknown;
   safe_mode?: boolean;
+  components?: DeviceComponent[];
 }
 
 export interface VariableSetWSFrame {
@@ -853,6 +870,15 @@ export interface OtaStatusWSFrame {
   error?: string;
 }
 
+/** A device's variables, functions or components changed. Sent to the team's observers. */
+export interface DeviceUpdateWSFrame {
+  type: 'device.update';
+  device_id: number;
+  variables?: Record<string, unknown>;
+  functions?: string[];
+  components?: DeviceComponent[];
+}
+
 export interface PongWSFrame {
   type: 'pong';
 }
@@ -868,6 +894,7 @@ export type ServerWSFrame =
   | FunctionCallWSFrame
   | PresenceWSFrame
   | OtaStatusWSFrame
+  | DeviceUpdateWSFrame
   | PongWSFrame
   | ErrorWSFrame
   | VariableGetWSFrame

@@ -1290,6 +1290,7 @@ export class Atom {
           ? { reset_reason: opts.resetReason }
           : {}),
         ...(opts.safeMode !== undefined ? { safe_mode: opts.safeMode } : {}),
+        ...(opts.components ? { components: opts.components } : {}),
       });
       helloCount += 1;
 
