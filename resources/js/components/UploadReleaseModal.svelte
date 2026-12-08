@@ -5,7 +5,6 @@
 
     type Props = {
         open: boolean;
-        apiToken: string;
         fleets: string[];
         defaultFleet?: string;
         onClose: () => void;
@@ -14,7 +13,6 @@
 
     let {
         open,
-        apiToken,
         fleets,
         defaultFleet = 'default',
         onClose,
@@ -98,7 +96,7 @@
         error = null;
 
         try {
-            const response = await uploadFirmwareRelease(apiToken, {
+            const response = await uploadFirmwareRelease({
                 file: selectedFile,
                 version: trimmedVersion,
                 platform: platform.trim() || 'esp32',

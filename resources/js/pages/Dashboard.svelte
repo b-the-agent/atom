@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { Link, router } from '@inertiajs/svelte';
+    import { Link, page, router } from '@inertiajs/svelte';
+    import AccountMenu from '@/components/AccountMenu.svelte';
     import EventFirehose from '@/components/EventFirehose.svelte';
     import RegisterDeviceModal from '@/components/RegisterDeviceModal.svelte';
     import StatusBadge from '@/components/StatusBadge.svelte';
@@ -22,11 +23,15 @@
         devices = [],
         recentEvents = [],
         stats,
-        apiToken,
         fleets = [],
         releases = [],
         deployments = [],
     }: DashboardProps = $props();
+
+    const status = $derived.by(() => {
+        const flashed = (page.flash as Record<string, unknown>).status;
+        return typeof flashed === 'string' ? flashed : null;
+    });
 
     let liveDevices = $state<Device[]>([]);
     let liveEvents = $state<DeviceEvent[]>([]);
@@ -67,14 +72,8 @@
     });
 
     $effect(() => {
-        const token = apiToken;
-        if (!token) {
-            connectionState = 'disconnected';
-            return;
-        }
 
         const ws = new TelemetrySocket({
-            token,
             prefix: prefixFilter,
             fleet: selectedFleet,
             onStateChange: (state) => {
@@ -235,7 +234,7 @@
         otaError = null;
         otaNotice = null;
         try {
-            const res = await rolloutFleetOta(apiToken, targetFleet, {
+            const res = await rolloutFleetOta(targetFleet, {
                 release_id: release.id,
                 online_only: rolloutOnlineOnly,
             });
@@ -262,7 +261,7 @@
         deletingReleaseId = releaseId;
         otaError = null;
         try {
-            await deleteFirmwareRelease(apiToken, releaseId);
+            await deleteFirmwareRelease(releaseId);
             liveReleases = liveReleases.filter((r) => r.id !== releaseId);
             confirmDeleteReleaseId = null;
         } catch (err) {
@@ -373,11 +372,19 @@
                 >
                     <span>+ Register Device</span>
                 </button>
+
+                <AccountMenu />
             </div>
         </div>
     </header>
 
     <main class="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 space-y-6">
+        {#if status}
+            <p role="status" class="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-200">
+                {status}
+            </p>
+        {/if}
+
         <section class="grid grid-cols-2 gap-3 lg:grid-cols-4 sm:gap-4" aria-label="Fleet metrics">
             <div class="rounded-xl border border-zinc-800 bg-zinc-900/70 p-4">
                 <p class="font-mono text-[11px] uppercase tracking-wider text-zinc-500">Total Devices</p>
@@ -554,7 +561,6 @@
             <div class="xl:col-span-5">
                 <EventFirehose
                     events={liveEvents}
-                    {apiToken}
                     {connectionState}
                     prefix={prefixFilter}
                     paused={firehosePaused}
@@ -830,7 +836,6 @@
 
 <RegisterDeviceModal
     open={registerOpen}
-    {apiToken}
     fleets={availableFleets}
     onClose={() => (registerOpen = false)}
     onCreated={handleDeviceCreated}
@@ -838,7 +843,6 @@
 
 <UploadReleaseModal
     open={uploadReleaseOpen}
-    {apiToken}
     fleets={availableFleets}
     defaultFleet={selectedFleet || 'default'}
     onClose={() => (uploadReleaseOpen = false)}

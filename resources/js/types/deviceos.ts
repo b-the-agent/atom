@@ -158,7 +158,6 @@ export type DashboardProps = {
     devices: Device[];
     recentEvents: DeviceEvent[];
     stats: Stats;
-    apiToken: string;
     fleets: string[];
     releases?: FirmwareRelease[];
     deployments?: OtaDeployment[];
@@ -168,7 +167,73 @@ export type DeviceShowProps = {
     device: Device;
     variables: Record<string, unknown>;
     recentEvents: DeviceEvent[];
-    apiToken: string;
     releases?: FirmwareRelease[];
     deployments?: OtaDeployment[];
+};
+
+export type User = {
+    id: number;
+    name: string;
+    email: string;
+};
+
+export type Team = {
+    id: number;
+    name: string;
+    slug: string;
+};
+
+export type TeamRole = 'owner' | 'admin' | 'member';
+
+export type Membership = {
+    id: number;
+    team_id: number;
+    user_id: number;
+    role: TeamRole;
+    created_at: string;
+    team?: Team;
+    user?: User;
+};
+
+export type Auth = {
+    user: User | null;
+    team?: Team;
+    role?: TeamRole;
+    memberships?: Membership[];
+};
+
+export type TeamInvitation = {
+    id: number;
+    role: TeamRole;
+    expires_at: string;
+    created_at: string;
+};
+
+export type TokenScope = 'admin' | 'fleet' | 'device';
+
+export type ApiToken = {
+    id: number;
+    name: string;
+    scope: TokenScope;
+    device_id: number | null;
+    last_used_at: string | null;
+    created_at: string;
+    device?: { id: number; name: string };
+};
+
+export type CreateTokenInput = {
+    name: string;
+    scope: TokenScope;
+};
+
+export type CreateTokenResponse = {
+    token: ApiToken;
+    plaintext: string;
+};
+
+export type SettingsProps = {
+    members: Membership[];
+    canManage: boolean;
+    invitations?: TeamInvitation[];
+    tokens?: ApiToken[];
 };

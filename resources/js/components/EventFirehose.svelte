@@ -5,7 +5,6 @@
 
     type Props = {
         events: DeviceEvent[];
-        apiToken: string;
         connectionState: ConnectionState;
         prefix: string;
         paused: boolean;
@@ -22,7 +21,6 @@
 
     let {
         events,
-        apiToken,
         connectionState,
         prefix,
         paused,
@@ -73,7 +71,7 @@
         publishSuccess = null;
 
         try {
-            const result = await publishEvent(apiToken, {
+            const result = await publishEvent({
                 name: trimmedName,
                 data: eventData,
                 fleet: eventFleet.trim() || undefined,

@@ -6,13 +6,12 @@
 
     type Props = {
         open: boolean;
-        apiToken: string;
         fleets: string[];
         onClose: () => void;
         onCreated: (device: Device) => void;
     };
 
-    let { open, apiToken, fleets, onClose, onCreated }: Props = $props();
+    let { open, fleets, onClose, onCreated }: Props = $props();
 
     let name = $state('');
     let fleet = $state('default');
@@ -78,7 +77,7 @@
         error = null;
 
         try {
-            const response = await createDevice(apiToken, {
+            const response = await createDevice({
                 name: trimmedName,
                 fleet: fleet.trim() || 'default',
                 platform: platform.trim() || 'esp32',

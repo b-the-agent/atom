@@ -1,5 +1,6 @@
 <script lang="ts">
     import { Link, router } from '@inertiajs/svelte';
+    import AccountMenu from '@/components/AccountMenu.svelte';
     import EventFirehose from '@/components/EventFirehose.svelte';
     import StatusBadge from '@/components/StatusBadge.svelte';
     import {
@@ -46,7 +47,6 @@
         device,
         variables = {},
         recentEvents = [],
-        apiToken,
         releases = [],
         deployments = [],
     }: DeviceShowProps = $props();
@@ -134,14 +134,8 @@
     });
 
     $effect(() => {
-        const token = apiToken;
-        if (!token) {
-            connectionState = 'disconnected';
-            return;
-        }
 
         const ws = new TelemetrySocket({
-            token,
             prefix: prefixFilter,
             onStateChange: (state) => {
                 connectionState = state;
@@ -309,7 +303,7 @@
         otaNotice = null;
 
         try {
-            const res = await triggerDeviceOta(apiToken, liveDevice.id, releaseId);
+            const res = await triggerDeviceOta(liveDevice.id, releaseId);
             if (res.deployment) {
                 liveDeployments = [
                     res.deployment,
@@ -384,7 +378,7 @@ atom.subscribe('', (event) => {
 
         savingDevice = true;
         try {
-            const res = await updateDevice(apiToken, liveDevice.id, {
+            const res = await updateDevice(liveDevice.id, {
                 name: editName.trim(),
                 fleet: editFleet.trim(),
                 platform: editPlatform.trim(),
@@ -408,7 +402,7 @@ atom.subscribe('', (event) => {
         deleting = true;
         deleteError = null;
         try {
-            await deleteDevice(apiToken, liveDevice.id);
+            await deleteDevice(liveDevice.id);
             router.visit('/');
         } catch (err) {
             deleteError = err instanceof Error ? err.message : 'Failed to delete device';
@@ -430,7 +424,7 @@ atom.subscribe('', (event) => {
 
         try {
             const parsedValue = parseVariableInput(varValue);
-            const res = await setDeviceVariable(apiToken, liveDevice.id, key, parsedValue);
+            const res = await setDeviceVariable(liveDevice.id, key, parsedValue);
             liveVariables = { ...liveVariables, [res.key ?? key]: res.value ?? parsedValue };
             varSuccess = `Saved "${key}"`;
             varKey = '';
@@ -462,9 +456,7 @@ atom.subscribe('', (event) => {
         const recordId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
         try {
-            const result = await invokeDeviceFunction(
-                apiToken,
-                liveDevice.id,
+            const result = await invokeDeviceFunction(liveDevice.id,
                 targetFn,
                 fnArg,
                 fnTimeoutMs,
@@ -602,6 +594,8 @@ atom.subscribe('', (event) => {
                         </button>
                     </div>
                 {/if}
+
+                <AccountMenu />
             </div>
         </div>
     </header>
@@ -1128,7 +1122,6 @@ atom.subscribe('', (event) => {
             <div class="lg:col-span-6">
                 <EventFirehose
                     events={liveEvents}
-                    {apiToken}
                     {connectionState}
                     prefix={prefixFilter}
                     paused={firehosePaused}

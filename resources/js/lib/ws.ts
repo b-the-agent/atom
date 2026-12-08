@@ -1,13 +1,7 @@
-import type {
-    ConnectionState,
-    DeviceEvent,
-    OtaStatusFrame,
-    PresenceFrame,
-    ServerFrame,
-} from '@/types/deviceos';
+import type { ConnectionState, DeviceEvent, OtaStatusFrame, PresenceFrame, ServerFrame } from '@/types/deviceos';
+import { currentTeamId } from '@/lib/session';
 
 export type TelemetrySocketOptions = {
-    token: string;
     prefix?: string;
     fleet?: string;
     onStateChange?: (state: ConnectionState) => void;
@@ -18,7 +12,6 @@ export type TelemetrySocketOptions = {
 };
 
 export class TelemetrySocket {
-    private token: string;
     private prefix: string;
     private fleet: string;
     private ws: WebSocket | null = null;
@@ -33,7 +26,6 @@ export class TelemetrySocket {
     private onError?: (message: string) => void;
 
     constructor(options: TelemetrySocketOptions) {
-        this.token = options.token;
         this.prefix = options.prefix ?? '';
         this.fleet = options.fleet ?? '';
         this.onStateChange = options.onStateChange;
@@ -44,7 +36,7 @@ export class TelemetrySocket {
     }
 
     connect(): void {
-        if (typeof window === 'undefined' || !this.token) {
+        if (typeof window === 'undefined') {
             this.onStateChange?.('disconnected');
             return;
         }
@@ -92,7 +84,8 @@ export class TelemetrySocket {
         this.onStateChange?.(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
 
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const url = `${protocol}//${window.location.host}/api/v1/ws?token=${encodeURIComponent(this.token)}`;
+        // The socket authenticates with the session cookie; team_id lets the server refuse a stale page.
+        const url = `${protocol}//${window.location.host}/api/v1/ws?team_id=${currentTeamId() ?? ''}`;
 
         try {
             this.ws = new WebSocket(url);

@@ -1,6 +1,8 @@
 import type {
     CreateDeviceInput,
     CreateDeviceResponse,
+    CreateTokenInput,
+    CreateTokenResponse,
     Device,
     DeviceEvent,
     FirmwareRelease,
@@ -12,6 +14,7 @@ import type {
     UpdateDeviceInput,
     UploadFirmwareReleaseInput,
 } from '@/types/deviceos';
+import { currentTeamId, xsrfToken } from '@/lib/session';
 
 class ApiError extends Error {
     status: number;
@@ -23,11 +26,15 @@ class ApiError extends Error {
     }
 }
 
-async function requestJson<T>(url: string, token: string, init: RequestInit = {}): Promise<T> {
+// The dashboard authenticates with its session cookie, so no request carries a token.
+async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
     const headers = new Headers(init.headers);
     headers.set('Accept', 'application/json');
-    if (token) {
-        headers.set('Authorization', `Bearer ${token}`);
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+    headers.set('X-XSRF-TOKEN', xsrfToken());
+    const teamId = currentTeamId();
+    if (teamId !== null) {
+        headers.set('X-Team-ID', String(teamId));
     }
     if (init.body !== undefined && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
         headers.set('Content-Type', 'application/json');
@@ -91,46 +98,40 @@ function extractErrorMessage(
     return `Request failed (${status} ${statusText})`;
 }
 
-export async function createDevice(token: string, input: CreateDeviceInput): Promise<CreateDeviceResponse> {
-    return requestJson<CreateDeviceResponse>('/api/v1/devices', token, {
+export async function createDevice(input: CreateDeviceInput): Promise<CreateDeviceResponse> {
+    return requestJson<CreateDeviceResponse>('/api/v1/devices', {
         method: 'POST',
         body: JSON.stringify(input),
     });
 }
 
-export async function updateDevice(
-    token: string,
-    deviceId: number,
-    input: UpdateDeviceInput,
-): Promise<{ device: Device }> {
-    return requestJson<{ device: Device }>(`/api/v1/devices/${deviceId}`, token, {
+export async function updateDevice(deviceId: number, input: UpdateDeviceInput): Promise<{ device: Device }> {
+    return requestJson<{ device: Device }>(`/api/v1/devices/${deviceId}`, {
         method: 'PATCH',
         body: JSON.stringify(input),
     });
 }
 
-export async function deleteDevice(token: string, deviceId: number): Promise<void> {
-    await requestJson<void>(`/api/v1/devices/${deviceId}`, token, {
+export async function deleteDevice(deviceId: number): Promise<void> {
+    await requestJson<void>(`/api/v1/devices/${deviceId}`, {
         method: 'DELETE',
     });
 }
 
-export async function publishEvent(token: string, input: PublishEventInput): Promise<{ event: DeviceEvent }> {
-    return requestJson<{ event: DeviceEvent }>('/api/v1/events', token, {
+export async function publishEvent(input: PublishEventInput): Promise<{ event: DeviceEvent }> {
+    return requestJson<{ event: DeviceEvent }>('/api/v1/events', {
         method: 'POST',
         body: JSON.stringify(input),
     });
 }
 
 export async function setDeviceVariable(
-    token: string,
     deviceId: number,
     key: string,
     value: unknown,
 ): Promise<{ key: string; value: unknown }> {
     return requestJson<{ key: string; value: unknown }>(
         `/api/v1/devices/${deviceId}/variables/${encodeURIComponent(key)}`,
-        token,
         {
             method: 'PUT',
             body: JSON.stringify({ value }),
@@ -139,7 +140,6 @@ export async function setDeviceVariable(
 }
 
 export async function invokeDeviceFunction(
-    token: string,
     deviceId: number,
     name: string,
     arg: string,
@@ -150,20 +150,13 @@ export async function invokeDeviceFunction(
         payload.timeout_ms = timeoutMs;
     }
 
-    return requestJson<FunctionCallResponse>(
-        `/api/v1/devices/${deviceId}/functions/${encodeURIComponent(name)}`,
-        token,
-        {
-            method: 'POST',
-            body: JSON.stringify(payload),
-        },
-    );
+    return requestJson<FunctionCallResponse>(`/api/v1/devices/${deviceId}/functions/${encodeURIComponent(name)}`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+    });
 }
 
-export async function uploadFirmwareRelease(
-    token: string,
-    input: UploadFirmwareReleaseInput,
-): Promise<{ release: FirmwareRelease }> {
+export async function uploadFirmwareRelease(input: UploadFirmwareReleaseInput): Promise<{ release: FirmwareRelease }> {
     const formData = new FormData();
     formData.append('file', input.file);
     formData.append('version', input.version);
@@ -171,40 +164,41 @@ export async function uploadFirmwareRelease(
     formData.append('fleet', input.fleet);
     formData.append('notes', input.notes ?? '');
 
-    return requestJson<{ release: FirmwareRelease }>('/api/v1/releases', token, {
+    return requestJson<{ release: FirmwareRelease }>('/api/v1/releases', {
         method: 'POST',
         body: formData,
     });
 }
 
-export async function deleteFirmwareRelease(token: string, releaseId: number): Promise<void> {
-    await requestJson<void>(`/api/v1/releases/${releaseId}`, token, {
+export async function deleteFirmwareRelease(releaseId: number): Promise<void> {
+    await requestJson<void>(`/api/v1/releases/${releaseId}`, {
         method: 'DELETE',
     });
 }
 
-export async function triggerDeviceOta(
-    token: string,
-    deviceId: number,
-    releaseId: number,
-): Promise<TriggerDeviceOtaResponse> {
-    return requestJson<TriggerDeviceOtaResponse>(`/api/v1/devices/${deviceId}/ota`, token, {
+export async function triggerDeviceOta(deviceId: number, releaseId: number): Promise<TriggerDeviceOtaResponse> {
+    return requestJson<TriggerDeviceOtaResponse>(`/api/v1/devices/${deviceId}/ota`, {
         method: 'POST',
         body: JSON.stringify({ release_id: releaseId }),
     });
 }
 
-export async function rolloutFleetOta(
-    token: string,
-    fleet: string,
-    input: RolloutFleetOtaInput,
-): Promise<RolloutFleetOtaResponse> {
-    return requestJson<RolloutFleetOtaResponse>(
-        `/api/v1/fleets/${encodeURIComponent(fleet)}/ota`,
-        token,
-        {
-            method: 'POST',
-            body: JSON.stringify(input),
-        },
-    );
+export async function rolloutFleetOta(fleet: string, input: RolloutFleetOtaInput): Promise<RolloutFleetOtaResponse> {
+    return requestJson<RolloutFleetOtaResponse>(`/api/v1/fleets/${encodeURIComponent(fleet)}/ota`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+    });
+}
+
+export async function createToken(input: CreateTokenInput): Promise<CreateTokenResponse> {
+    return requestJson<CreateTokenResponse>('/api/v1/tokens', {
+        method: 'POST',
+        body: JSON.stringify(input),
+    });
+}
+
+export async function deleteToken(tokenId: number): Promise<void> {
+    await requestJson<void>(`/api/v1/tokens/${tokenId}`, {
+        method: 'DELETE',
+    });
 }
