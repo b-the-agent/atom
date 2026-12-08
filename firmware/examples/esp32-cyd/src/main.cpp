@@ -3,7 +3,11 @@
 #include <TFT_eSPI.h>
 
 #ifndef FIRMWARE_VERSION
-#define FIRMWARE_VERSION "0.2.0"
+#define FIRMWARE_VERSION "0.2.1"
+#endif
+
+#ifndef DEVICEOS_SERVER_URL
+#define DEVICEOS_SERVER_URL "https://atom.raygen.dev"
 #endif
 
 namespace {
@@ -345,6 +349,7 @@ void setup() {
 
   DeviceOSOptions opts;
   opts.firmwareVersion = FIRMWARE_VERSION;
+  opts.defaultServerUrl = DEVICEOS_SERVER_URL;
   opts.defaultDeviceName = "esp32-cyd";
   opts.autoStartPortalIfUnconfigured = true;
   opts.enableSerialCli = true;

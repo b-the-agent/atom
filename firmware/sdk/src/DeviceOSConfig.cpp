@@ -1,12 +1,15 @@
 #include "DeviceOSConfig.h"
 
-#ifdef ESP32
+#if defined(ESP32)
 #include <Preferences.h>
+#elif defined(ESP8266)
+#include <ArduinoJson.h>
+#include <LittleFS.h>
 #endif
 
 namespace deviceos {
 
-#ifdef ESP32
+#if defined(ESP32) || defined(ESP8266)
 namespace {
 constexpr const char* kKeyWifiSsid = "wifi_ssid";
 constexpr const char* kKeyWifiPass = "wifi_pass";
@@ -16,8 +19,14 @@ constexpr const char* kKeyFleet = "fleet";
 constexpr const char* kKeyDeviceName = "device_name";
 }  // namespace
 
+#endif
+
+#if defined(ESP32)
 DeviceOSConfig::DeviceOSConfig(const char* nvsNamespace)
     : nvsNamespace_(nvsNamespace ? nvsNamespace : "deviceos") {}
+#elif defined(ESP8266)
+DeviceOSConfig::DeviceOSConfig(const char* nvsNamespace)
+    : path_(String("/") + (nvsNamespace ? nvsNamespace : "deviceos") + ".json") {}
 #else
 DeviceOSConfig::DeviceOSConfig(const char* nvsNamespace) {
   (void)nvsNamespace;
@@ -38,6 +47,27 @@ bool DeviceOSConfig::load(DeviceOSConfigData& out) const {
   out.fleet = prefs.getString(kKeyFleet, "");
   out.deviceName = prefs.getString(kKeyDeviceName, "");
   prefs.end();
+  return true;
+#elif defined(ESP8266)
+  if (!LittleFS.begin()) {
+    return false;
+  }
+  File file = LittleFS.open(path_, "r");
+  if (!file) {
+    return false;
+  }
+  JsonDocument doc;
+  const DeserializationError err = deserializeJson(doc, file);
+  file.close();
+  if (err) {
+    return false;
+  }
+  out.wifiSsid = doc[kKeyWifiSsid] | "";
+  out.wifiPass = doc[kKeyWifiPass] | "";
+  out.serverUrl = doc[kKeyServerUrl] | "";
+  out.deviceToken = doc[kKeyDeviceToken] | "";
+  out.fleet = doc[kKeyFleet] | "";
+  out.deviceName = doc[kKeyDeviceName] | "";
   return true;
 #else
   if (!hasMemoryStore_) {
@@ -63,6 +93,24 @@ bool DeviceOSConfig::save(const DeviceOSConfigData& data) {
   prefs.putString(kKeyDeviceName, data.deviceName);
   prefs.end();
   return true;
+#elif defined(ESP8266)
+  if (!LittleFS.begin()) {
+    return false;
+  }
+  File file = LittleFS.open(path_, "w");
+  if (!file) {
+    return false;
+  }
+  JsonDocument doc;
+  doc[kKeyWifiSsid] = data.wifiSsid;
+  doc[kKeyWifiPass] = data.wifiPass;
+  doc[kKeyServerUrl] = data.serverUrl;
+  doc[kKeyDeviceToken] = data.deviceToken;
+  doc[kKeyFleet] = data.fleet;
+  doc[kKeyDeviceName] = data.deviceName;
+  const size_t written = serializeJson(doc, file);
+  file.close();
+  return written > 0;
 #else
   memoryStore_ = data;
   hasMemoryStore_ = true;
@@ -79,6 +127,14 @@ bool DeviceOSConfig::clear() {
   const bool ok = prefs.clear();
   prefs.end();
   return ok;
+#elif defined(ESP8266)
+  if (!LittleFS.begin()) {
+    return false;
+  }
+  if (LittleFS.exists(path_)) {
+    return LittleFS.remove(path_);
+  }
+  return true;
 #else
   memoryStore_ = DeviceOSConfigData{};
   hasMemoryStore_ = false;

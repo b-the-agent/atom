@@ -31,8 +31,10 @@ class DeviceOSConfig {
   static bool hasCloudCredentials(const DeviceOSConfigData& data);
 
  private:
-#ifdef ESP32
+#if defined(ESP32)
   const char* nvsNamespace_;
+#elif defined(ESP8266)
+  String path_;
 #else
   DeviceOSConfigData memoryStore_;
   bool hasMemoryStore_ = false;

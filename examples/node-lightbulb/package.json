@@ -1,0 +1,16 @@
+{
+  "name": "node-lightbulb",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A tiny virtual lightbulb that follows switch/state on the DIY DeviceOS Event Bus.",
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "@diy-deviceos/sdk": "file:../../packages/sdk"
+  }
+}

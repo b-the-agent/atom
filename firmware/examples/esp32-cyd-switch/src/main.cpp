@@ -7,7 +7,11 @@
 #include <cmath>
 
 #ifndef FIRMWARE_VERSION
-#define FIRMWARE_VERSION "0.3.1"
+#define FIRMWARE_VERSION "0.3.3"
+#endif
+
+#ifndef DEVICEOS_SERVER_URL
+#define DEVICEOS_SERVER_URL "https://atom.raygen.dev"
 #endif
 
 namespace {
@@ -424,15 +428,17 @@ void setSwitchState(bool nextOn, const char* source) {
   stateStr = isOn ? "on" : "off";
 
   applyLedForSwitch();
+
+  // Publish before the slow full-screen redraw so subscribers react immediately.
+  String payload = "{\"state\":\"" + stateStr + "\",\"source\":\"" + String(source) + "\"}";
+  device.publish("switch/state", payload);
+
   if (hasConnectedOnce && !otaScreenActive) {
     drawSwitchScreen();
   }
 
   device.setVariable("state", stateStr);
   device.setVariable("is_on", isOn);
-
-  String payload = "{\"state\":\"" + stateStr + "\",\"source\":\"" + String(source) + "\"}";
-  device.publish("switch/state", payload);
   Serial.printf("[CYD-SWITCH] state=%s source=%s\n", stateStr.c_str(), source);
 }
 
@@ -621,6 +627,7 @@ void setup() {
 
   DeviceOSOptions opts;
   opts.firmwareVersion = FIRMWARE_VERSION;
+  opts.defaultServerUrl = DEVICEOS_SERVER_URL;
   opts.defaultDeviceName = "esp32-cyd-switch";
   opts.autoStartPortalIfUnconfigured = true;
   opts.enableSerialCli = true;

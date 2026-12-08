@@ -7,9 +7,11 @@ namespace deviceos {
 namespace {
 
 constexpr uint32_t kInitialReconnectDelayMs = 2000;
-#ifdef ESP32
+#ifdef DEVICEOS_HAS_WIFI
 constexpr uint32_t kMaxReconnectDelayMs = 30000;
 constexpr uint32_t kConnectTimeoutMs = 15000;
+#endif
+#ifdef ESP32
 constexpr uint16_t kDnsPort = 53;
 #endif
 
@@ -125,6 +127,9 @@ void DeviceOSWiFi::loop() {
     }
     return;
   }
+#endif
+
+#ifdef DEVICEOS_HAS_WIFI
 
   const bool connected = (WiFi.status() == WL_CONNECTED);
   if (connected) {
@@ -175,14 +180,24 @@ void DeviceOSWiFi::loop() {
 }
 
 void DeviceOSWiFi::attemptWiFiConnect() {
-#ifdef ESP32
+#ifdef DEVICEOS_HAS_WIFI
   if (!DeviceOSConfig::hasWiFiCredentials(configData_)) {
     return;
   }
   WiFi.mode(WIFI_STA);
+  // Modem power-save delays inbound packets until the next AP beacon (100-300 ms).
+#ifdef ESP8266
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
+#else
+  WiFi.setSleep(false);
+#endif
   WiFi.setAutoReconnect(false);
   if (configData_.deviceName.length() > 0) {
+#ifdef ESP8266
+    WiFi.hostname(configData_.deviceName.c_str());
+#else
     WiFi.setHostname(configData_.deviceName.c_str());
+#endif
   }
   WiFi.begin(configData_.wifiSsid.c_str(), configData_.wifiPass.c_str());
   connectInFlight_ = true;
@@ -222,8 +237,10 @@ bool DeviceOSWiFi::setCloud(const String& url, const String& token) {
 bool DeviceOSWiFi::clearCredentials() {
   configData_ = DeviceOSConfigData{};
   const bool ok = configStore_.clear();
-#ifdef ESP32
+#if defined(ESP32)
   WiFi.disconnect(true, true);
+#elif defined(ESP8266)
+  WiFi.disconnect(true);
 #endif
   wasConnected_ = false;
   connectInFlight_ = false;
@@ -348,7 +365,7 @@ void DeviceOSWiFi::stopSetupPortal() {
 }
 
 bool DeviceOSWiFi::isWiFiConnected() const {
-#ifdef ESP32
+#ifdef DEVICEOS_HAS_WIFI
   return WiFi.status() == WL_CONNECTED;
 #else
   return false;
@@ -356,7 +373,7 @@ bool DeviceOSWiFi::isWiFiConnected() const {
 }
 
 String DeviceOSWiFi::localIP() const {
-#ifdef ESP32
+#ifdef DEVICEOS_HAS_WIFI
   if (portalActive_) {
     return WiFi.softAPIP().toString();
   }
@@ -367,7 +384,7 @@ String DeviceOSWiFi::localIP() const {
 }
 
 int32_t DeviceOSWiFi::rssi() const {
-#ifdef ESP32
+#ifdef DEVICEOS_HAS_WIFI
   if (WiFi.status() == WL_CONNECTED) {
     return WiFi.RSSI();
   }
@@ -376,7 +393,7 @@ int32_t DeviceOSWiFi::rssi() const {
 }
 
 void DeviceOSWiFi::reboot() {
-#ifdef ESP32
+#ifdef DEVICEOS_HAS_WIFI
   if (cliStream_) {
     cliStream_->println(F("[DeviceOS] Rebooting..."));
     cliStream_->flush();
@@ -568,7 +585,7 @@ void DeviceOSWiFi::printStatus() {
   cliStream_->print(F("Cloud WS:    "));
   const bool cloudOk = cliHooks_.isCloudConnected ? cliHooks_.isCloudConnected() : false;
   cliStream_->println(cloudOk ? F("CONNECTED") : F("DISCONNECTED"));
-#ifdef ESP32
+#ifdef DEVICEOS_HAS_WIFI
   cliStream_->print(F("Free Heap:   "));
   cliStream_->print(ESP.getFreeHeap());
   cliStream_->println(F(" bytes"));
@@ -577,7 +594,7 @@ void DeviceOSWiFi::printStatus() {
 }
 
 void DeviceOSWiFi::handleWifiScanCommand() {
-#ifdef ESP32
+#ifdef DEVICEOS_HAS_WIFI
   if (!cliStream_) {
     return;
   }
@@ -599,7 +616,7 @@ void DeviceOSWiFi::handleWifiScanCommand() {
   WiFi.scanDelete();
 #else
   if (cliStream_) {
-    cliStream_->println(F("[DeviceOS] Wi-Fi scan is only supported on ESP32."));
+    cliStream_->println(F("[DeviceOS] Wi-Fi scan is only supported on ESP32/ESP8266."));
   }
 #endif
 }

@@ -7,10 +7,16 @@
 
 #include "DeviceOSConfig.h"
 
-#ifdef ESP32
+#if defined(ESP32)
 #include <DNSServer.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#elif defined(ESP8266)
+#include <ESP8266WiFi.h>
+#endif
+
+#if defined(ESP32) || defined(ESP8266)
+#define DEVICEOS_HAS_WIFI 1
 #endif
 
 namespace deviceos {
@@ -79,8 +85,10 @@ class DeviceOSWiFi {
   uint32_t reconnectDelayMs_ = 2000;
   uint32_t pendingRebootAtMs_ = 0;
 
-#ifdef ESP32
+#ifdef DEVICEOS_HAS_WIFI
   uint32_t lastConnectAttemptMs_ = 0;
+#endif
+#ifdef ESP32
   DNSServer dnsServer_;
   WebServer* webServer_ = nullptr;
 #endif

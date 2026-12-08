@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lightbulb</title>
+  <style>
+    :root {
+      --off-bg: #111214;
+      --on-bg: #2a1d08;
+      --glass-off: #2b2d31;
+      --glass-on: #ffd36b;
+      --glow: rgba(255, 196, 77, 0.55);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      height: 100%;
+      margin: 0;
+    }
+
+    body {
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at 50% 40%, var(--off-bg), #050506 70%);
+      color: #8a8d93;
+      font: 500 15px/1.4 ui-sans-serif, system-ui, -apple-system, sans-serif;
+      transition: background 600ms ease;
+    }
+
+    body.on {
+      background: radial-gradient(circle at 50% 40%, var(--on-bg), #0c0803 75%);
+      color: #f4dfb0;
+    }
+
+    main {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 28px;
+    }
+
+    svg {
+      width: min(46vw, 240px);
+      height: auto;
+      overflow: visible;
+    }
+
+    .glass {
+      fill: var(--glass-off);
+      stroke: #3a3d42;
+      stroke-width: 3;
+      transition: fill 400ms ease, filter 400ms ease;
+    }
+
+    .filament {
+      fill: none;
+      stroke: #55585e;
+      stroke-width: 3;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      transition: stroke 400ms ease;
+    }
+
+    .on .glass {
+      fill: var(--glass-on);
+      stroke: #ffe6a6;
+      filter: drop-shadow(0 0 28px var(--glow)) drop-shadow(0 0 80px var(--glow));
+    }
+
+    .on .filament { stroke: #fff6dc; }
+
+    .base { fill: #6b6f76; }
+    .base-dark { fill: #4a4d53; }
+
+    h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 600;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+    }
+
+    p {
+      margin: -18px 0 0;
+      font-size: 13px;
+      opacity: 0.7;
+    }
+
+    .status {
+      position: fixed;
+      top: 18px;
+      right: 20px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      opacity: 0.7;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #d9534f;
+    }
+
+    .connected .dot { background: #4caf50; }
+  </style>
+</head>
+<body>
+  <div class="status"><span class="dot"></span><span id="status">connecting…</span></div>
+
+  <main>
+    <svg viewBox="0 0 120 180" aria-hidden="true">
+      <path class="glass" d="M60 6C30 6 10 28 10 56c0 20 10 32 20 44 6 8 9 14 9 22v8h42v-8c0-8 3-14 9-22 10-12 20-24 20-44C110 28 90 6 60 6Z"/>
+      <path class="filament" d="M48 128V96l-6-18 9 8 9-12 9 12 9-8-6 18v32"/>
+      <rect class="base" x="38" y="130" width="44" height="10" rx="3"/>
+      <rect class="base-dark" x="40" y="142" width="40" height="8" rx="3"/>
+      <rect class="base" x="42" y="152" width="36" height="8" rx="3"/>
+      <path class="base-dark" d="M50 162h20l-4 10h-12z"/>
+    </svg>
+    <h1 id="label">Off</h1>
+    <p id="source">waiting for switch</p>
+  </main>
+
+  <script>
+    const label = document.getElementById('label');
+    const source = document.getElementById('source');
+    const status = document.getElementById('status');
+
+    const events = new EventSource('/events');
+
+    events.onmessage = (message) => {
+      const light = JSON.parse(message.data);
+      document.body.classList.toggle('on', light.on);
+      document.body.classList.toggle('connected', light.connected);
+      label.textContent = light.on ? 'On' : 'Off';
+      source.textContent = `via ${light.source}`;
+      status.textContent = light.connected ? 'online' : 'offline';
+      document.title = light.on ? '💡 Lightbulb' : 'Lightbulb';
+    };
+
+    events.onerror = () => {
+      document.body.classList.remove('connected');
+      status.textContent = 'server unreachable';
+    };
+  </script>
+</body>
+</html>

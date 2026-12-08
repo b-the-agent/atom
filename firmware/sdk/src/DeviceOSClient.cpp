@@ -133,6 +133,13 @@ bool DeviceOSClient::setVariable(const String& key, const DeviceValue& value) {
   const std::string k(key.c_str());
   directVariables_[k] = value;
 
+  // Keep the periodic sync from re-sending a value we're pushing right now.
+  auto binding = variables_.find(k);
+  if (binding != variables_.end()) {
+    binding->second.lastSent = value;
+    binding->second.hasLastSent = true;
+  }
+
   if (wsConnected_) {
     return sendRawFrame(buildVariableSetFrame(k, value));
   }

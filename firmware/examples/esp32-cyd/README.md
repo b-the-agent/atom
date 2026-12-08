@@ -36,6 +36,6 @@ To configure credentials over Serial (115200 baud) or via the `DeviceOS-Setup-XX
 
 ```text
 wifi set <ssid> <password>
-cloud set http://<your-host>:8000 <device-token>
+cloud set https://atom.raygen.dev <device-token>
 status
 ```

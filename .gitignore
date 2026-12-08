@@ -11,3 +11,7 @@
 /storage/*.sqlite-*
 /packages/sdk/dist
 /packages/sdk/node_modules
+/examples/*/node_modules
+/examples/*/.env
+.pio/
+/database/*.sqlite
