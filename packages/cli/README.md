@@ -141,6 +141,18 @@ atom ota flash cyd-desk 7 --watch
 # Roll out to an entire fleet
 atom ota rollout lab 7 --online-only --watch
 
+# Fleets work like Particle products: release firmware once and every device stays on it
+atom fleet create lab --platform esp32
+atom fleet release lab 1.2.0
+atom fleet lock cyd-desk 1.1.0          # keep one device on another release
+atom fleet unlock cyd-desk
+
+# Let devices provision themselves into a fleet, then approve them out of quarantine
+atom tokens create lab-units --scope provision --fleet lab
+atom fleet get lab
+atom fleet approve esp32-3c71bf
+atom tokens create lab-ci --scope fleet --fleet lab   # a token that reaches only this fleet
+
 # Install even on devices that have updates disabled (otherwise they report "deferred")
 atom ota flash cyd-desk 7 --force
 

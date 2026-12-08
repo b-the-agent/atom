@@ -115,6 +115,24 @@ const sampleRollout = {
     },
   ],
 };
+const sampleFleet = {
+  id: 3,
+  name: 'lab',
+  description: 'Bench boards',
+  platform: 'esp32-cyd',
+  firmware_release_id: 7,
+  firmware_release: sampleRelease,
+  auto_approve: false,
+  device_count: 1,
+  online_count: 1,
+  up_to_date_count: 0,
+  development_count: 0,
+  locked_count: 0,
+  quarantined_count: 2,
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:00:00Z',
+};
+
 // Statuses GET /api/v1/rollouts/5 returns in turn; the last one repeats.
 let rolloutStatuses: string[] = ['running'];
 
@@ -246,6 +264,30 @@ beforeAll(async () => {
       }
       if (req.method === 'DELETE' && url.pathname === '/api/v1/tokens/9') {
         return new Response(null, { status: 204 });
+      }
+      if (
+        url.pathname === '/api/v1/fleets' ||
+        (url.pathname.startsWith('/api/v1/fleets/') && !url.pathname.endsWith('/ota'))
+      ) {
+        const b = (body ?? {}) as Record<string, unknown>;
+        if (req.method === 'GET' && url.pathname === '/api/v1/fleets') {
+          return Response.json({ fleets: [sampleFleet] });
+        }
+        if (url.pathname.endsWith('/firmware') && req.method === 'PUT') {
+          return Response.json({ fleet: { ...sampleFleet, firmware_release_id: b.release_id }, deployments: [sampleDeployment] });
+        }
+        if (url.pathname.endsWith('/devices')) {
+          return Response.json({ devices: [sampleDevice], deployments: [] });
+        }
+        return Response.json({ fleet: { ...sampleFleet, ...b } }, { status: req.method === 'POST' ? 201 : 200 });
+      }
+      if (url.pathname === '/api/v1/devices/1/firmware-lock') {
+        const b = (body ?? {}) as Record<string, unknown>;
+        return Response.json({ device: { ...sampleDevice, locked_release_id: b.release_id ?? null }, deployment: null });
+      }
+      if (req.method === 'PUT' && url.pathname === '/api/v1/devices/1/approval') {
+        const b = (body ?? {}) as Record<string, unknown>;
+        return Response.json({ device: { ...sampleDevice, approval: b.approval } });
       }
       if (req.method === 'GET' && url.pathname === '/api/v1/devices') {
         return Response.json({ devices: [sampleDevice] });
@@ -1077,6 +1119,41 @@ describe('CLI staged rollouts, ota apply, and device tags', () => {
     expect(list.code).toBe(0);
     expect(recorded.at(-1)?.search).toBe('?tag=desk');
     expect(list.stdout).toContain('TAGS');
+  });
+});
+
+describe('CLI fleets', () => {
+  it('lists fleets, releases firmware, locks, approves, and binds tokens to a fleet', async () => {
+    const list = await execCli(['fleet', 'list']);
+    expect(list.code).toBe(0);
+    expect(list.stdout).toContain('lab');
+    expect(list.stdout).toContain('v1.2.0');
+
+    const show = await execCli(['fleet', 'get', 'lab']);
+    expect(show.code).toBe(0);
+    expect(show.stdout).toContain('wait in quarantine');
+    expect(show.stdout).toContain('cyd-desk');
+
+    const released = await execCli(['fleet', 'release', 'lab', '1.2.0']);
+    expect(released.code).toBe(0);
+    expect(recorded.at(-1)).toMatchObject({ method: 'PUT', pathname: '/api/v1/fleets/lab/firmware', body: { release_id: 7 } });
+
+    await execCli(['fleet', 'update', 'lab', '--auto-approve', 'on']);
+    expect(recorded.at(-1)).toMatchObject({ method: 'PATCH', body: { auto_approve: true } });
+    expect((await execCli(['fleet', 'update', 'lab', '--auto-approve', 'maybe'])).code).toBe(1);
+
+    await execCli(['fleet', 'lock', 'cyd-desk', '1.2.0']);
+    expect(recorded.at(-1)).toMatchObject({ method: 'PUT', pathname: '/api/v1/devices/1/firmware-lock', body: { release_id: 7 } });
+    await execCli(['fleet', 'unlock', 'cyd-desk']);
+    expect(recorded.at(-1)).toMatchObject({ method: 'DELETE', pathname: '/api/v1/devices/1/firmware-lock' });
+
+    const denied = await execCli(['fleet', 'deny', 'cyd-desk', '--json']);
+    expect(JSON.parse(denied.stdout).device.approval).toBe('denied');
+    await execCli(['fleet', 'approve', '1']);
+    expect(recorded.at(-1)).toMatchObject({ body: { approval: 'approved' } });
+
+    await execCli(['tokens', 'create', 'units', '--scope', 'provision', '--fleet', 'lab']);
+    expect(recorded.at(-1)).toMatchObject({ method: 'POST', pathname: '/api/v1/tokens', body: { scope: 'provision', fleet_id: 3 } });
   });
 });
 

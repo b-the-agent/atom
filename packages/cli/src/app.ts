@@ -21,6 +21,7 @@ import {
   runTokensCommand,
   runVarsCommand,
 } from './commands/core.js';
+import { runFleetCommand } from './commands/fleet.js';
 import { runLedgerCommand } from './commands/ledger.js';
 import { runOtaCommand } from './commands/ota.js';
 import { runRolloutCommand } from './commands/rollout.js';
@@ -142,6 +143,9 @@ export async function runCli(
         return await runDeviceCommand(ctx);
       case 'vitals':
         return await runVitalsCommand(ctx);
+      case 'fleet':
+      case 'fleets':
+        return await runFleetCommand(ctx);
       case 'ledger':
       case 'ledgers':
         return await runLedgerCommand(ctx);

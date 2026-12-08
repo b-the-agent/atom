@@ -502,6 +502,67 @@ export async function startMockServer(): Promise<MockServer> {
         return;
       }
 
+      // Fleets, firmware locks, quarantine and provisioning
+      const sampleFleet = {
+        id: 3,
+        name: 'lab',
+        description: '',
+        platform: 'esp32',
+        firmware_release_id: null,
+        auto_approve: false,
+        device_count: 1,
+        online_count: 1,
+        up_to_date_count: 0,
+        development_count: 0,
+        locked_count: 0,
+        quarantined_count: 0,
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      };
+      if (req.method === 'GET' && fullUrl.pathname === '/api/v1/fleets') {
+        return json(200, { fleets: [sampleFleet] });
+      }
+      if (
+        (fullUrl.pathname.startsWith('/api/v1/fleets/') && !fullUrl.pathname.endsWith('/ota')) ||
+        fullUrl.pathname === '/api/v1/fleets'
+      ) {
+        const body = (parsedBody ?? {}) as Record<string, unknown>;
+        if (req.method === 'DELETE' && fullUrl.pathname === '/api/v1/fleets/lab') {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        if (fullUrl.pathname.endsWith('/firmware') && req.method === 'PUT') {
+          return json(200, {
+            fleet: { ...sampleFleet, firmware_release_id: body.release_id },
+            deployments: [],
+          });
+        }
+        if (fullUrl.pathname.endsWith('/devices')) {
+          return json(200, { devices: [], deployments: [] });
+        }
+        return json(req.method === 'POST' ? 201 : 200, { fleet: { ...sampleFleet, ...body } });
+      }
+      if (fullUrl.pathname === '/api/v1/devices/1/firmware-lock') {
+        const body = (parsedBody ?? {}) as Record<string, unknown>;
+        return json(200, {
+          device: { id: 1, locked_release_id: body.release_id ?? null },
+          deployment: null,
+        });
+      }
+      if (req.method === 'PUT' && fullUrl.pathname === '/api/v1/devices/1/approval') {
+        const body = (parsedBody ?? {}) as Record<string, unknown>;
+        return json(200, { device: { id: 1, approval: body.approval } });
+      }
+      if (req.method === 'POST' && fullUrl.pathname === '/api/v1/provisions') {
+        const body = (parsedBody ?? {}) as Record<string, unknown>;
+        return json(201, {
+          device: { id: 7, hardware_id: body.hardware_id, approval: 'quarantined' },
+          token: 'dos_provisioned',
+          approval: 'quarantined',
+        });
+      }
+
       // Releases & OTA routes
       if (req.method === 'GET' && fullUrl.pathname === '/api/v1/releases') {
         return json(200, { releases: [sampleRelease] });

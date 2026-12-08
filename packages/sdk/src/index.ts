@@ -1,7 +1,16 @@
 export { Atom } from './client.js';
 export { AtomError } from './errors.js';
 export type {
+  AddFleetDevicesResult,
   ApiToken,
+  CreateFleetInput,
+  DeviceApproval,
+  FirmwareLockResult,
+  Fleet,
+  FleetFirmwareResult,
+  ProvisionInput,
+  ProvisionResult,
+  UpdateFleetInput,
   ApplyOtaResult,
   CallFunctionOptions,
   ClientWSFrame,

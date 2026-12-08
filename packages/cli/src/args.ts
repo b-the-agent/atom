@@ -41,6 +41,7 @@ const VALUE_FLAGS = new Set([
   'note',
   'tag',
   'status',
+  'auto-approve',
 ]);
 
 const SHORT_MAP: Record<string, string> = {

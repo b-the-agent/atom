@@ -139,6 +139,40 @@ describe('Atom REST client', () => {
   });
 });
 
+describe('Atom fleets', () => {
+  it('manages fleets, firmware locks, quarantine, and provisioning', async () => {
+    server = await startMockServer();
+    const os = new Atom({ baseUrl: server.baseUrl, token: 'admin_token' });
+
+    assert.equal((await os.fleets.list())[0]?.name, 'lab');
+    await os.fleets.create({ name: 'lab', auto_approve: true });
+    assert.deepEqual(server.requests.at(-1)?.body, { name: 'lab', auto_approve: true });
+
+    const released = await os.fleets.release('lab', 9);
+    assert.equal(released.fleet.firmware_release_id, 9);
+    assert.equal(server.requests.at(-1)?.pathname, '/api/v1/fleets/lab/firmware');
+
+    await os.fleets.addDevices('lab', [1, 2]);
+    assert.deepEqual(server.requests.at(-1)?.body, { device_ids: [1, 2] });
+    await os.fleets.delete('lab');
+    assert.equal(server.requests.at(-1)?.method, 'DELETE');
+
+    const locked = await os.devices.lock(1, 9);
+    assert.equal(locked.device.locked_release_id, 9);
+    await os.devices.unlock(1);
+    assert.equal(server.requests.at(-1)?.method, 'DELETE');
+
+    assert.equal((await os.devices.deny(1)).approval, 'denied');
+    assert.equal((await os.devices.approve(1)).approval, 'approved');
+
+    const key = new Atom({ baseUrl: server.baseUrl, token: 'dos_provisioning_key' });
+    const provisioned = await key.devices.provision({ hardware_id: 'aa:bb' });
+    assert.equal(provisioned.token, 'dos_provisioned');
+    assert.equal(provisioned.approval, 'quarantined');
+    assert.equal(server.requests.at(-1)?.headers.authorization, 'Bearer dos_provisioning_key');
+  });
+});
+
 describe('Atom Particle-parity REST endpoints', () => {
   it('reads variables live, signals, commands, vitals, ledgers, and forced OTA', async () => {
     server = await startMockServer();

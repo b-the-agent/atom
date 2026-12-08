@@ -1,4 +1,7 @@
-export type TokenScope = 'admin' | 'fleet' | 'device';
+export type TokenScope = 'admin' | 'fleet' | 'device' | 'provision';
+
+/** A device that provisioned itself waits in quarantine until approved, like Particle's product quarantine. */
+export type DeviceApproval = 'approved' | 'quarantined' | 'denied';
 
 export interface Device {
   id: number;
@@ -23,6 +26,12 @@ export interface Device {
   info: Record<string, unknown>;
   info_updated_at: string | null;
   tags: string[];
+  /** Keeps the firmware flashed to it instead of its fleet's released firmware. */
+  development?: boolean;
+  /** Pins the device to one release, whatever its fleet runs. */
+  locked_release_id?: number | null;
+  approval?: DeviceApproval;
+  hardware_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -92,6 +101,7 @@ export interface CreateDeviceInput {
 export interface ListDevicesFilter {
   fleet?: string;
   tag?: string;
+  approval?: DeviceApproval;
 }
 
 export interface CreateDeviceResponse {
@@ -107,6 +117,8 @@ export interface UpdateDeviceInput {
   /** Replaces the device's tags. */
   tags?: string[];
   metadata?: Record<string, unknown>;
+  /** A development device keeps whatever firmware is flashed to it. */
+  development?: boolean;
 }
 
 export interface DeviceEvent {
@@ -258,6 +270,8 @@ export interface ApiToken {
   name: string;
   scope: TokenScope;
   device_id: number | null;
+  /** The fleet a fleet token or provisioning key is bound to. */
+  fleet_id?: number | null;
   last_used_at?: string | null;
   created_at?: string;
   updated_at?: string;
@@ -267,6 +281,8 @@ export interface CreateTokenInput {
   name: string;
   scope: TokenScope;
   device_id?: number;
+  /** Binds a fleet token to one fleet. Required for provisioning keys. */
+  fleet_id?: number;
 }
 
 export interface CreateTokenResponse {
@@ -906,3 +922,65 @@ export type ServerWSFrame =
   | LedgerSyncWSFrame
   | LedgerAckWSFrame
   | PublishAckWSFrame;
+
+/** A group of devices that share a platform and released firmware, like a Particle product. */
+export interface Fleet {
+  id: number;
+  name: string;
+  description: string;
+  platform: string;
+  /** The release every device in the fleet is kept on, except development and locked devices. */
+  firmware_release_id: number | null;
+  firmware_release?: FirmwareRelease;
+  /** Devices that provision themselves skip quarantine. */
+  auto_approve: boolean;
+  device_count: number;
+  online_count: number;
+  up_to_date_count: number;
+  development_count: number;
+  locked_count: number;
+  quarantined_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateFleetInput {
+  name: string;
+  description?: string;
+  platform?: string;
+  auto_approve?: boolean;
+}
+
+export type UpdateFleetInput = Partial<CreateFleetInput>;
+
+export interface FleetFirmwareResult {
+  fleet: Fleet;
+  /** Updates started now; devices that are offline get theirs when they reconnect. */
+  deployments: OtaDeployment[];
+}
+
+export interface AddFleetDevicesResult {
+  devices: Device[];
+  deployments: OtaDeployment[];
+}
+
+export interface FirmwareLockResult {
+  device: Device;
+  /** The update to the locked release, when the device doesn't run it yet. */
+  deployment: OtaDeployment | null;
+}
+
+export interface ProvisionInput {
+  /** A stable hardware identifier, such as the Wi-Fi MAC address. */
+  hardware_id: string;
+  name?: string;
+  platform?: string;
+  firmware_version?: string;
+}
+
+export interface ProvisionResult {
+  device: Device;
+  /** The device token to connect with. */
+  token: string;
+  approval: DeviceApproval;
+}

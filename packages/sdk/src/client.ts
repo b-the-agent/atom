@@ -1,7 +1,15 @@
 import { AtomError } from './errors.js';
 import { startSSEStream } from './sse.js';
 import type {
+  AddFleetDevicesResult,
   ApiToken,
+  CreateFleetInput,
+  FirmwareLockResult,
+  Fleet,
+  FleetFirmwareResult,
+  ProvisionInput,
+  ProvisionResult,
+  UpdateFleetInput,
   ApplyOtaResult,
   CallFunctionOptions,
   ClientWSFrame,
@@ -222,6 +230,32 @@ export class Atom {
     ) => Promise<DeviceCommandResult>;
     /** Recent commands, newest first, with what the device answered. */
     commands: (id: number | string) => Promise<DeviceCommandRecord[]>;
+    /** Pin a device to a release, like Particle's per-device firmware lock. */
+    lock: (id: number | string, releaseId: number) => Promise<FirmwareLockResult>;
+    /** Let a locked device follow its fleet's released firmware again. */
+    unlock: (id: number | string) => Promise<FirmwareLockResult>;
+    /** Let a quarantined or denied device connect. */
+    approve: (id: number | string) => Promise<Device>;
+    /** Keep a device from connecting or provisioning itself again. */
+    deny: (id: number | string) => Promise<Device>;
+    /** Register this device with a fleet's provisioning key; construct the client with that key as its token. */
+    provision: (input: ProvisionInput) => Promise<ProvisionResult>;
+  };
+
+  /** Groups of devices that share released firmware, like Particle products. */
+  readonly fleets: {
+    list: () => Promise<Fleet[]>;
+    get: (name: string) => Promise<Fleet>;
+    create: (input: CreateFleetInput) => Promise<Fleet>;
+    update: (name: string, patch: UpdateFleetInput) => Promise<Fleet>;
+    /** Fails with 409 while the fleet has devices. */
+    delete: (name: string) => Promise<void>;
+    /** Make a release the firmware every device in the fleet runs. */
+    release: (name: string, releaseId: number) => Promise<FleetFirmwareResult>;
+    /** Stop keeping the fleet's devices on its released firmware. */
+    unrelease: (name: string) => Promise<Fleet>;
+    /** Move devices into the fleet; they start updating to its released firmware. */
+    addDevices: (name: string, deviceIds: number[]) => Promise<AddFleetDevicesResult>;
   };
 
   readonly vitals: {
@@ -363,6 +397,9 @@ export class Atom {
         if (filters?.tag !== undefined && filters.tag !== '') {
           params.set('tag', filters.tag);
         }
+        if (filters?.approval !== undefined) {
+          params.set('approval', filters.approval);
+        }
         const qs = params.toString();
         const res = await this.request<{ devices: Device[] }>(
           'GET',
@@ -429,6 +466,29 @@ export class Atom {
           `${devicePath(id)}/commands`,
         );
         return res.commands;
+      },
+      lock: async (id: number | string, releaseId: number): Promise<FirmwareLockResult> => {
+        return await this.request<FirmwareLockResult>('PUT', `${devicePath(id)}/firmware-lock`, {
+          release_id: releaseId,
+        });
+      },
+      unlock: async (id: number | string): Promise<FirmwareLockResult> => {
+        return await this.request<FirmwareLockResult>('DELETE', `${devicePath(id)}/firmware-lock`);
+      },
+      approve: async (id: number | string): Promise<Device> => {
+        const res = await this.request<{ device: Device }>('PUT', `${devicePath(id)}/approval`, {
+          approval: 'approved',
+        });
+        return res.device;
+      },
+      deny: async (id: number | string): Promise<Device> => {
+        const res = await this.request<{ device: Device }>('PUT', `${devicePath(id)}/approval`, {
+          approval: 'denied',
+        });
+        return res.device;
+      },
+      provision: async (input: ProvisionInput): Promise<ProvisionResult> => {
+        return await this.request<ProvisionResult>('POST', '/api/v1/provisions', input);
       },
     };
 
@@ -830,6 +890,44 @@ export class Atom {
           note ? { note } : {},
         );
         return res.rollout;
+      },
+    };
+
+    const fleetPath = (name: string): string =>
+      `/api/v1/fleets/${encodeURIComponent(name)}`;
+    this.fleets = {
+      list: async (): Promise<Fleet[]> => {
+        const res = await this.request<{ fleets: Fleet[] }>('GET', '/api/v1/fleets');
+        return res.fleets;
+      },
+      get: async (name: string): Promise<Fleet> => {
+        const res = await this.request<{ fleet: Fleet }>('GET', fleetPath(name));
+        return res.fleet;
+      },
+      create: async (input: CreateFleetInput): Promise<Fleet> => {
+        const res = await this.request<{ fleet: Fleet }>('POST', '/api/v1/fleets', input);
+        return res.fleet;
+      },
+      update: async (name: string, patch: UpdateFleetInput): Promise<Fleet> => {
+        const res = await this.request<{ fleet: Fleet }>('PATCH', fleetPath(name), patch);
+        return res.fleet;
+      },
+      delete: async (name: string): Promise<void> => {
+        await this.request<void>('DELETE', fleetPath(name));
+      },
+      release: async (name: string, releaseId: number): Promise<FleetFirmwareResult> => {
+        return await this.request<FleetFirmwareResult>('PUT', `${fleetPath(name)}/firmware`, {
+          release_id: releaseId,
+        });
+      },
+      unrelease: async (name: string): Promise<Fleet> => {
+        const res = await this.request<{ fleet: Fleet }>('DELETE', `${fleetPath(name)}/firmware`);
+        return res.fleet;
+      },
+      addDevices: async (name: string, deviceIds: number[]): Promise<AddFleetDevicesResult> => {
+        return await this.request<AddFleetDevicesResult>('POST', `${fleetPath(name)}/devices`, {
+          device_ids: deviceIds,
+        });
       },
     };
   }

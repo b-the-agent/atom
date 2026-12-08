@@ -152,8 +152,8 @@ export async function runTokensCommand(ctx: CommandContext): Promise<number> {
           s.bold(t.name),
           t.scope === 'admin'
             ? s.magenta(t.scope)
-            : t.scope === 'fleet'
-              ? s.cyan(t.scope)
+            : t.scope === 'fleet' || t.scope === 'provision'
+              ? s.cyan(t.fleet_id != null ? `${t.scope} (fleet ${t.fleet_id})` : t.scope)
               : s.green(t.scope),
           t.device_id != null ? String(t.device_id) : s.dim('—'),
           formatRelativeTime(t.last_used_at),
@@ -168,7 +168,7 @@ export async function runTokensCommand(ctx: CommandContext): Promise<number> {
     const name = ctx.args.positionals[2] ?? getFlag(ctx.args, 'name');
     if (!name) {
       throw new Error(
-        'Usage: atom tokens create <name> [--scope admin|fleet|device] [--device <id>]',
+        'Usage: atom tokens create <name> [--scope admin|fleet|device|provision] [--device <id>] [--fleet <name>]',
       );
     }
     const scope = (getFlag(ctx.args, 'scope') ?? 'admin') as TokenScope;
@@ -179,10 +179,14 @@ export async function runTokensCommand(ctx: CommandContext): Promise<number> {
       deviceId = dev.id;
     }
 
+    const fleetName = getFlag(ctx.args, 'fleet');
+    const fleetId = fleetName !== undefined ? (await client.fleets.get(fleetName)).id : undefined;
+
     const res = await client.tokens.create({
       name,
       scope,
       ...(deviceId !== undefined ? { device_id: deviceId } : {}),
+      ...(fleetId !== undefined ? { fleet_id: fleetId } : {}),
     });
     if (ctx.json) {
       ctx.printJson(res);
