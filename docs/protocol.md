@@ -30,7 +30,8 @@ Event names starting with `atom/` are reserved for events the cloud synthesizes;
 | `presence` | `device_id`, `uid`, `online` | Presence of a device in the team (observers only). |
 | `function.call` | `call_id`, `name`, `arg`, `traceparent` | Run a registered function; answer with `function.result`. |
 | `variable.get` | `request_id`, `key` | Read a variable now; answer with `variable.value`. |
-| `ota.update` | `deployment_id`, `version`, `url`, `sha256`, `size_bytes`, `force`, `traceparent` | Install firmware. When updates are disabled on the device and `force` is false, the device answers `ota.status` with `deferred` and installs once updates are enabled again. |
+| `ota.update` | `deployment_id`, `version`, `url`, `sha256`, `size_bytes`, `force`, `traceparent` | Install firmware. When updates are disabled on the device and `force` is false, the device answers `ota.status` with `deferred` and installs once updates are enabled again. An ESP32 downloads and verifies the image, then holds it as `staged` until its update policy allows the install; `force` installs as soon as it is verified. An offer of the deployment the device has staged is not downloaded again; the device repeats its status (and installs it when `force` is set). An offer of a deployment the device already rolled back is answered `failed` with `rolled back: this deployment already rolled back on this device`. |
+| `ota.apply` | `deployment_id` | Install the staged update with this deployment id now, overriding the device's update policy (`POST /ota/{deployment}/apply`). Ignored when the device has nothing matching staged. |
 | `device.info.request` | | Send `device.info` now (`POST /devices/{device}/info`). |
 | `device.signal` | `signal` (bool) | Start or stop the identify blink (Particle's "shout rainbows"). |
 | `device.command` | `command`, `command_id` | `reset`, `safe_mode`, `factory_reset`, `setup` (open the Wi-Fi setup portal), or `vitals` (send `device.vitals` now). The device answers with `device.command.result`. A device with resets disabled defers `reset`, `safe_mode` and `factory_reset` until resets are enabled. |
@@ -55,7 +56,7 @@ Event names starting with `atom/` are reserved for events the cloud synthesizes;
 | `variable.set` | `key`, `value` | Push a variable value. |
 | `variable.value` | `request_id`, `key`, `value`, `error` | Answer to `variable.get`. |
 | `function.result` | `call_id`, `return_value` (int), `error` | Answer to `function.call`. |
-| `ota.status` | `deployment_id`, `status`, `progress`, `error` | `deferred`, `downloading`, `flashing`, `rebooting`, `succeeded` or `failed`. |
+| `ota.status` | `deployment_id`, `status`, `progress`, `error` | `deferred`, `downloading`, `flashing`, `staged`, `rebooting`, `succeeded` or `failed`. `staged` means downloaded and verified, waiting for the device's update policy, with the reason in `error`: `waiting for idle`, `waiting for acknowledgement`, `outside update window` or `outside update window (device time unknown)`; it is sent again when the reason changes and after each reconnect. A staged update on a device that then disables updates is reported `deferred`, and `staged` again once updates are enabled. When a new image never reaches the server, the device falls back to the previous one and, once connected on it, sends `failed` for that deployment with an error starting `rolled back: `, such as `rolled back: not confirmed after 3 boots`. |
 | `time.sync` | `request_id` | Ask for cloud time. |
 | `ledger.get` | `name` | Ask for a ledger's current contents. |
 | `ledger.set` | `name`, `data{}`, `set_mode`, `request_id` | Write this device's instance of a device-to-cloud, device-scoped ledger. `set_mode` is `replace` (default) or `merge`. |
@@ -115,6 +116,7 @@ All under `/api/v1`, team-scoped. `{device}` is the numeric device ID.
 | `GET /devices/{device}/vitals` | Operate | Stored vitals, newest first (`?limit=`, default 50, max 500). |
 | `POST /devices/{device}/vitals` | Operate | Ask an online device for fresh vitals (`device.command` `vitals`). |
 | `POST /devices/{device}/ota`, `POST /fleets/{fleet}/ota` | Operate | Accept `"force": true` to install even while the device has updates disabled. |
+| `POST /ota/{deployment}/apply` | Operate | Sends `ota.apply` for a deployment whose status is `staged`; 409 otherwise. Returns `sent: false` when the device is offline. |
 | `GET /ledgers`, `GET /ledgers/{name}` | Operate | Ledger definitions. |
 | `POST /ledgers`, `PATCH /ledgers/{name}`, `DELETE /ledgers/{name}` | Manage | Create (`name`, `description`, `scope`: `device`, `fleet` or `team`, `direction`: `cloud_to_device` or `device_to_cloud`), edit the description, delete. |
 | `GET /ledgers/{name}/instances` | Operate | Every instance of a ledger. |

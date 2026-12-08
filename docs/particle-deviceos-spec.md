@@ -595,7 +595,7 @@ Frame-level details are in [protocol.md](protocol.md). Device-side names are in 
 | **Cloud functions** | `function.call`/`function.result`, 64-byte names, 1 KB arguments, integer return | Implemented |
 | **Publish** | `publish` with `ttl`, `content_type` (base64 for binary), `ack_id`→`publish.ack` (`WITH_ACK`), 16 KB data, 4-burst/1 per second limit | Implemented |
 | **Subscribe** | `subscribe`/`unsubscribe`, content-type-aware handlers in the SDK | Implemented (no subscription cap) |
-| **OTA + `spark/flash/status`** | `ota.update`/`ota.status`, `atom/flash/status`; `disableUpdates()` defers with `deferred`, `force` overrides | Implemented (no asset OTA) |
+| **OTA + `spark/flash/status`** | `ota.update`/`ota.status`, `atom/flash/status`; `disableUpdates()` defers with `deferred`, `force` overrides; ESP32 stages updates (`staged`) until an `UpdatePolicy` (`immediate`, `whenIdle`, `onAcknowledge`, `window`) or `ota.apply` installs them, and falls back to the previous image (`failed`, `rolled back: …`) when the new one never reaches the server | Implemented (no asset OTA) |
 | **Device vitals** | `device.vitals`, `publishVitals()`, stored history (`GET /devices/{id}/vitals`), `atom/device/diagnostics/update`, Vitals panel; live memory, signal and uptime also come from the `sys` telemetry channel | Implemented |
 | **Time sync** | `time.sync`/`time`, plus `server_time_ms` on connect | Implemented |
 | **Goodbye** | `device.goodbye` (`reason`, `sleep_seconds`); the console shows "Asleep until" | Implemented |

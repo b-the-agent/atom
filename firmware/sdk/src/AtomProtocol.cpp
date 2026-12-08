@@ -988,6 +988,12 @@ bool parseIncomingFrame(const std::string& json, IncomingFrame& out) {
     return true;
   }
 
+  if (type == "ota.apply") {
+    out.type = IncomingFrameType::OtaApply;
+    out.otaApply.deploymentId = doc["deployment_id"] | static_cast<int64_t>(0);
+    return true;
+  }
+
   if (type == "device.info.request") {
     out.type = IncomingFrameType::InfoRequest;
     return true;

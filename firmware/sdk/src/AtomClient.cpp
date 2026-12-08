@@ -118,6 +118,8 @@ void AtomClient::begin(StatusDisplay& statusDisplay, const AtomOptions& options)
     onConnectedCb_ = nullptr;
     onDisconnectedCb_ = nullptr;
     onOtaProgressCb_ = nullptr;
+    onUpdateReadyCb_ = nullptr;
+    isIdleFn_ = nullptr;
     onSignalCb_ = nullptr;
     powerVitalsCb_ = nullptr;
     scopeEnabled_ = false;
@@ -147,6 +149,7 @@ void AtomClient::begin(StatusDisplay& statusDisplay, const AtomOptions& options)
   wifi_->setCliHooks(hooks);
 
   beginTelemetry();
+  checkUpdatesAtBoot();
 
   wifi_->begin(
       defaults,
@@ -199,6 +202,11 @@ void AtomClient::loop() {
   trackWiFiTelemetry();
   trackSystemState();
 
+  if (imageUnconfirmed_ && millis() >= options_.otaConfirmTimeoutMs) {
+    fallBackToPreviousImage(
+        "did not reach Atom within " + std::to_string(options_.otaConfirmTimeoutMs / 1000) + " s");
+  }
+
   if (otaRebootAtMs_ != 0 && static_cast<int32_t>(millis() - otaRebootAtMs_) >= 0) {
     otaRebootAtMs_ = 0;
     restartWith(particle::RESET_REASON_UPDATE, 0, false, "ota");
@@ -236,11 +244,20 @@ void AtomClient::loop() {
     return;
   }
 
-  if (hasPendingOta_ && !otaInProgress_) {
+  if (otaInProgress_) {
+    stepOtaDownload();
+  } else if (hasPendingOta_) {
     const OtaUpdate ota = pendingOta_;
     hasPendingOta_ = false;
     runPendingOta(ota);
     return;
+  }
+
+  if (hasStaged_ && !otaInProgress_ && pendingReset_ == PendingReset::None) {
+    runUpdatePolicy(millis());
+    if (otaRebootAtMs_ != 0) {
+      return;
+    }
   }
 
   const uint32_t now = millis();
@@ -977,6 +994,14 @@ void AtomClient::handleIncomingText(const std::string& text) {
       handleOtaUpdate(frame.otaUpdate);
       break;
 
+    case IncomingFrameType::OtaApply:
+      if (hasStaged_ && staged_.deploymentId == frame.otaApply.deploymentId) {
+        applyUpdate();
+      } else if (options_.cliStream) {
+        options_.cliStream->println(F("[Atom][OTA] ota.apply ignored: not staged."));
+      }
+      break;
+
     case IncomingFrameType::InfoRequest:
       sendRawFrame(buildDeviceInfoFrame(collectInfo(true)));
       break;
@@ -999,6 +1024,15 @@ void AtomClient::handleConnectedFrame(const IncomingFrame& frame) {
   if (frame.keepaliveS > 0) {
     serverKeepaliveS_ = frame.keepaliveS;
   }
+  // Atom answered, so a new image works: confirm it.
+  confirmImage();
+  int64_t rolledBackId = 0;
+  std::string rollbackError;
+  if (AtomOTA::loadRollbackReport(rolledBackId, rollbackError) &&
+      sendRawFrame(buildOtaStatusFrame(rolledBackId, "failed", 100, rollbackError))) {
+    AtomOTA::clearRollbackReport();
+  }
+  stagedReportSent_.clear();  // tell this connection about a staged update too
   // Particle syncs time on every connect; the connected frame carries the server clock.
   if (frame.serverTimeMs > 0 && setSystemClockMs(frame.serverTimeMs)) {
     timeSyncedLastMs_ = millis();
@@ -1035,12 +1069,30 @@ void AtomClient::handleOtaUpdate(const OtaUpdate& ota) {
     sendRawFrame(buildOtaStatusFrame(ota.deploymentId, "failed", 0, "OTA disabled on device"));
     return;
   }
+#ifdef ESP32
+  if (ota.deploymentId != 0 && ota.deploymentId == AtomOTA::lastRolledBack()) {
+    const char* error = "rolled back: this deployment already rolled back on this device";
+    startOtaSpan(ota).fail(error);
+    sendRawFrame(buildOtaStatusFrame(ota.deploymentId, "failed", 0, error));
+    return;
+  }
+#endif
   if (otaInProgress_ || hasPendingOta_ || otaRebootAtMs_ != 0) {
     startOtaSpan(ota).fail("OTA already in progress");
     sendRawFrame(buildOtaStatusFrame(ota.deploymentId, "failed", 0, "OTA already in progress"));
     return;
   }
   updatesForced_ = ota.force;
+  if (hasStaged_ && staged_.deploymentId == ota.deploymentId) {
+    // Already downloaded. A forced offer installs it now; otherwise its status is sent again.
+    if (ota.force && !staged_.force) {
+      staged_.force = true;
+      AtomOTA::saveStaged(staged_);
+    }
+    hasDeferredOta_ = false;
+    stagedReportSent_.clear();
+    return;
+  }
   if (!updatesEnabled_ && !ota.force && !safeMode_) {
     deferredOta_ = ota;
     hasDeferredOta_ = true;
@@ -1066,7 +1118,7 @@ particle::UpdateStatus AtomClient::updateStatus() const {
   if (otaInProgress_ || hasPendingOta_ || otaRebootAtMs_ != 0) {
     return particle::UpdateStatus::IN_PROGRESS;
   }
-  if (hasDeferredOta_) {
+  if (hasDeferredOta_ || hasStaged_) {
     return particle::UpdateStatus::PENDING;
   }
   return wsConnected_ ? particle::UpdateStatus::NOT_AVAILABLE : particle::UpdateStatus::UNKNOWN;
@@ -1203,11 +1255,26 @@ void AtomClient::runPendingOta(const OtaUpdate& ota) {
   }
 
   otaInProgress_ = true;
-  // Stays on through the reboot after a successful update.
   LEDService::instance().startSignal(LED_SIGNAL_FIRMWARE_UPDATE);
-  TelemetrySpan span = startOtaSpan(ota);
+  otaSpan_ = startOtaSpan(ota);
   const AtomConfigData& cfg = wifi_->config();
+  otaBeginFired_ = false;
+  auto progressCb = [this](const OtaProgress& p) { reportOtaProgress(p); };
 
+#ifdef ESP32
+  // The download overwrites the spare partition, so a staged update gives way to the new offer.
+  if (hasStaged_) {
+    hasStaged_ = false;
+    AtomOTA::clearStaged();
+  }
+  // Runs a few chunks per loop() pass in stepOtaDownload(); the app keeps running meanwhile.
+  otaDownload_.start(
+      ota,
+      std::string(cfg.serverUrl.c_str()),
+      std::string(cfg.deviceToken.c_str()),
+      progressCb,
+      options_.cliStream);
+#else
 #ifdef ESP8266
   // The download's TLS session needs ~20 KB, which doesn't fit beside the WebSocket's on the
   // ESP8266, so the socket closes for the download. Atom completes the deployment when the device
@@ -1216,27 +1283,8 @@ void AtomClient::runPendingOta(const OtaUpdate& ota) {
   stopWebSocket();
 #endif
 
-  otaBeginFired_ = false;
-  auto progressCb = [this](const OtaProgress& p) {
-    const std::string frame = buildOtaStatusFrame(p.deploymentId, p.status, p.progress, p.error);
-    if (!sendRawFrame(frame) && p.status == "failed") {
-      pendingOtaStatus_ = frame;
-    }
-    if (p.status == "downloading") {
-      fireSystemEvent(
-          particle::firmware_update,
-          otaBeginFired_ ? particle::firmware_update_progress : particle::firmware_update_begin);
-      otaBeginFired_ = true;
-    } else if (p.status == "rebooting") {
-      fireSystemEvent(particle::firmware_update, particle::firmware_update_complete);
-    } else if (p.status == "failed") {
-      fireSystemEvent(particle::firmware_update, particle::firmware_update_failed);
-    }
-    if (onOtaProgressCb_) {
-      onOtaProgressCb_(p);
-    }
-  };
-
+  // The ESP8266 copies the new image over the running sketch at reboot, so it installs at once:
+  // there is no staging, update policy or fallback.
   const AtomOTA::Result res = AtomOTA::performUpdate(
       ota,
       std::string(cfg.serverUrl.c_str()),
@@ -1246,12 +1294,13 @@ void AtomClient::runPendingOta(const OtaUpdate& ota) {
 
   otaInProgress_ = false;
   if (res.ok) {
-    span.ok();
+    // The LED signal stays on through the reboot.
+    otaSpan_.ok();
   } else {
-    span.fail(res.error);
+    otaSpan_.fail(res.error);
     LEDService::instance().stopSignal(LED_SIGNAL_FIRMWARE_UPDATE);
   }
-  span.end();
+  otaSpan_.end();
 
   if (res.ok) {
     if (!resetEnabled_ && !ota.force && !safeMode_) {
@@ -1264,7 +1313,251 @@ void AtomClient::runPendingOta(const OtaUpdate& ota) {
     // Send the ota.update span before the reboot clears RAM.
     flushing_ = true;
   }
+#endif
 }
+
+void AtomClient::reportOtaProgress(const OtaProgress& p) {
+  const std::string frame = buildOtaStatusFrame(p.deploymentId, p.status, p.progress, p.error);
+  if (!sendRawFrame(frame) && p.status == "failed") {
+    pendingOtaStatus_ = frame;
+  }
+  if (p.status == "downloading") {
+    fireSystemEvent(
+        particle::firmware_update,
+        otaBeginFired_ ? particle::firmware_update_progress : particle::firmware_update_begin);
+    otaBeginFired_ = true;
+  } else if (p.status == "rebooting") {
+    fireSystemEvent(particle::firmware_update, particle::firmware_update_complete);
+  } else if (p.status == "failed") {
+    fireSystemEvent(particle::firmware_update, particle::firmware_update_failed);
+  }
+  if (onOtaProgressCb_) {
+    onOtaProgressCb_(p);
+  }
+}
+
+#ifdef ESP32
+
+void AtomClient::stepOtaDownload() {
+  const AtomOTA::Download::State state = otaDownload_.step();
+  if (state == AtomOTA::Download::State::Running) {
+    return;
+  }
+  otaInProgress_ = false;
+  // A staged update waits quietly; the LED shows "updating" again only while installing.
+  LEDService::instance().stopSignal(LED_SIGNAL_FIRMWARE_UPDATE);
+  if (state == AtomOTA::Download::State::Done) {
+    const StagedUpdate staged = otaDownload_.staged();
+    AtomOTA::saveStaged(staged);
+    otaSpan_.set("ota.partition", staged.partition).ok().end();
+    markStaged(staged);
+  } else {
+    otaSpan_.fail(otaDownload_.error()).end();
+  }
+  otaDownload_.reset();
+}
+
+// Falls back from an image that keeps failing to reach Atom, and picks up an update staged
+// before a power cut once its partition still hashes to what was downloaded.
+void AtomClient::checkUpdatesAtBoot() {
+  const BootCheck boot = AtomOTA::checkBoot(options_.otaMaxUnconfirmedBoots);
+  imageUnconfirmed_ = boot.unconfirmed;
+  if (boot.fallBack) {
+    fallBackToPreviousImage(boot.reason);
+  }
+
+  StagedUpdate staged;
+  if (!AtomOTA::loadStaged(staged)) {
+    return;
+  }
+  if (AtomOTA::verifyStaged(staged)) {
+    markStaged(staged);
+  } else {
+    telemetry_.log(LogLevel::Warn, "staged update no longer verifies; discarded");
+    AtomOTA::clearStaged();
+  }
+}
+
+void AtomClient::fallBackToPreviousImage(const std::string& reason) {
+  if (options_.cliStream) {
+    options_.cliStream->print(F("[Atom][OTA] Rolling back to the previous firmware: "));
+    options_.cliStream->println(reason.c_str());
+  }
+  // A fallback ignores disableReset(): this image is the problem.
+  if (AtomOTA::fallBack(reason)) {
+    restartWith(particle::RESET_REASON_UPDATE_ERROR, 0, false, nullptr);
+  }
+  // Nothing to go back to: keep this image rather than retrying every boot.
+  telemetry_.log(LogLevel::Error, "cannot roll back (" + reason + "); keeping this firmware");
+  confirmImage();
+}
+
+void AtomClient::confirmImage() {
+  if (!imageUnconfirmed_) {
+    return;
+  }
+  imageUnconfirmed_ = false;
+  AtomOTA::confirmImage();
+  telemetry_.log(LogLevel::Info, "firmware " + std::string(options_.firmwareVersion.c_str()) +
+                                     " confirmed");
+}
+
+void AtomClient::markStaged(const StagedUpdate& staged) {
+  staged_ = staged;
+  hasStaged_ = true;
+  stagedAnnounced_ = false;
+  stagedHeld_ = false;
+  stagedReportSent_.clear();
+  idleSinceMs_ = 0;
+}
+
+void AtomClient::runUpdatePolicy(uint32_t now) {
+  // Updates disabled after the offer was accepted: hold the staged image and say "deferred",
+  // as for an offer that arrives while disabled. enableUpdates() resumes the policy.
+  if (!updatesEnabled_ && !staged_.force && !safeMode_) {
+    if (!stagedHeld_) {
+      stagedHeld_ = true;
+      fireSystemEvent(particle::firmware_update_pending, 0);
+    }
+    if (wsConnected_ && stagedReportSent_ != "deferred" &&
+        sendRawFrame(buildOtaStatusFrame(staged_.deploymentId, "deferred", 0))) {
+      stagedReportSent_ = "deferred";
+    }
+    return;
+  }
+  stagedHeld_ = false;
+
+  std::string reason;
+  if (shouldInstallNow(now, reason)) {
+    applyUpdate();
+    return;
+  }
+  if (!stagedAnnounced_) {
+    stagedAnnounced_ = true;
+    if (options_.cliStream) {
+      options_.cliStream->printf(
+          "[Atom][OTA] Update v%s ready, %s.\n", staged_.version.c_str(), reason.c_str());
+    }
+    if (onUpdateReadyCb_) {
+      UpdateOffer offer;
+      offer.deploymentId = staged_.deploymentId;
+      offer.version = staged_.version;
+      onUpdateReadyCb_(offer);
+      if (!hasStaged_) {
+        return;  // the callback installed it
+      }
+    }
+  }
+  const std::string report = "staged " + reason;
+  if (wsConnected_ && report != stagedReportSent_ &&
+      sendRawFrame(buildOtaStatusFrame(staged_.deploymentId, "staged", 100, reason))) {
+    stagedReportSent_ = report;
+  }
+}
+
+bool AtomClient::shouldInstallNow(uint32_t now, std::string& reason) {
+  // A forced update overrides the policy, and safe mode has no application to wait for.
+  if (staged_.force || safeMode_) {
+    return true;
+  }
+  switch (updatePolicy_.kind()) {
+    case UpdatePolicy::Kind::Immediate:
+      return true;
+
+    case UpdatePolicy::Kind::WhenIdle: {
+      const bool idle = isIdleFn_ && isIdleFn_();
+      if (!idle) {
+        idleSinceMs_ = 0;
+      } else if (idleSinceMs_ == 0) {
+        idleSinceMs_ = now == 0 ? 1 : now;
+      }
+      if (idle && now - idleSinceMs_ >= updatePolicy_.idleMs()) {
+        return true;
+      }
+      reason = "waiting for idle";
+      return false;
+    }
+
+    case UpdatePolicy::Kind::OnAcknowledge:
+      reason = "waiting for acknowledgement";
+      return false;
+
+    case UpdatePolicy::Kind::Window: {
+      if (systemClockMs() == 0) {
+        reason = "outside update window (device time unknown)";
+        return false;
+      }
+      const time_t t = time(nullptr);
+      struct tm local;
+      localtime_r(&t, &local);
+      if (updatePolicy_.windowOpen(local.tm_hour)) {
+        return true;
+      }
+      reason = "outside update window";
+      return false;
+    }
+  }
+  return false;
+}
+
+bool AtomClient::applyUpdate() {
+  if (!hasStaged_ || otaRebootAtMs_ != 0) {
+    return false;
+  }
+  const StagedUpdate staged = staged_;
+  hasStaged_ = false;
+  hasDeferredOta_ = false;
+
+  OtaProgress p;
+  p.deploymentId = staged.deploymentId;
+  p.version = staged.version;
+  p.progress = 100;
+  std::string error;
+  if (!AtomOTA::installStaged(staged, error)) {
+    AtomOTA::clearStaged();
+    p.status = "failed";
+    p.error = error;
+    reportOtaProgress(p);
+    telemetry_.log(LogLevel::Error, "update install failed: " + error);
+    return false;
+  }
+
+  // The LED signal stays on through the reboot.
+  LEDService::instance().startSignal(LED_SIGNAL_FIRMWARE_UPDATE);
+  if (options_.cliStream) {
+    options_.cliStream->printf(
+        "[Atom][OTA] Installing v%s from %s. Rebooting...\n",
+        staged.version.c_str(),
+        staged.partition.c_str());
+  }
+  p.status = "rebooting";
+  reportOtaProgress(p);
+  if (!resetEnabled_ && !staged.force && !safeMode_) {
+    requestReset(PendingReset::OtaReboot);
+    return true;
+  }
+  // Let loop() flush the "rebooting" frame and pending telemetry before the restart.
+  otaRebootAtMs_ = millis() + 500;
+  flushing_ = true;
+  return true;
+}
+
+#else  // Staged updates, update policies and fallback need the ESP32's spare OTA partition.
+
+void AtomClient::stepOtaDownload() {}
+void AtomClient::checkUpdatesAtBoot() {}
+void AtomClient::fallBackToPreviousImage(const std::string&) {}
+void AtomClient::confirmImage() {}
+void AtomClient::markStaged(const StagedUpdate&) {}
+void AtomClient::runUpdatePolicy(uint32_t) {}
+bool AtomClient::shouldInstallNow(uint32_t, std::string&) {
+  return false;
+}
+bool AtomClient::applyUpdate() {
+  return false;
+}
+
+#endif  // ESP32
 
 void AtomClient::sendHelloAndResubscribe() {
   HelloFrame hello;
@@ -1770,7 +2063,8 @@ void AtomClient::startCloudConnectSpan() {
 }
 
 TelemetrySpan AtomClient::startOtaSpan(const OtaUpdate& ota) {
-  TelemetrySpan span = telemetry_.startSpan("ota.update", &ota.traceparent);
+  // Detached: on ESP32 it stays open across loop() passes while the download runs.
+  TelemetrySpan span = telemetry_.startSpan("ota.update", &ota.traceparent, true);
   span.set("ota.version", ota.version);
   span.set("ota.size_bytes", DeviceValue(static_cast<long long>(ota.sizeBytes)));
   span.set("ota.deployment_id", DeviceValue(static_cast<long long>(ota.deploymentId)));

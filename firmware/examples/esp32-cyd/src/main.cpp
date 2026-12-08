@@ -1,6 +1,8 @@
 #include <Arduino.h>
 #include <Atom.h>
+#include <SPI.h>
 #include <TFT_eSPI.h>
+#include <XPT2046_Touchscreen.h>
 
 #ifndef FIRMWARE_VERSION
 #define FIRMWARE_VERSION "0.2.1"
@@ -20,10 +22,21 @@ constexpr uint8_t kPinTftBacklight = 21;
 constexpr uint8_t kPinLdr = 34;
 constexpr uint8_t kPinBootButton = 0;
 
+// XPT2046 resistive touchscreen on VSPI.
+constexpr uint8_t kPinTouchClk = 25;
+constexpr uint8_t kPinTouchMiso = 39;
+constexpr uint8_t kPinTouchMosi = 32;
+constexpr uint8_t kPinTouchCs = 33;
+constexpr uint8_t kPinTouchIrq = 36;
+constexpr int16_t kTouchMinPressure = 200;
+
 constexpr uint32_t kLongPressMs = 3000;
 constexpr uint32_t kDebounceMs = 40;
 constexpr uint32_t kTelemetryIntervalMs = 15000;
 constexpr uint32_t kSensorSampleIntervalMs = 500;
+// A downloaded update installs on a tap, or after this long without one.
+constexpr uint32_t kUpdateIdleMs = 5UL * 60UL * 1000UL;
+constexpr uint32_t kTouchIdleMs = 1000;
 
 // The CYD's RGB LED is active-LOW on three PWM pins (255 = off), so it gets its own display.
 class CydRgbLed : public StatusDisplay {
@@ -47,6 +60,8 @@ LEDStatus ledColor(RGB_COLOR_BLACK);
 
 Atom device;
 TFT_eSPI tft;
+SPIClass touchSpi(VSPI);
+XPT2046_Touchscreen ts(kPinTouchCs, kPinTouchIrq);
 
 int lightLevel = 0;
 String ledState = "off";
@@ -69,6 +84,11 @@ uint32_t lastButtonChangeMs = 0;
 
 uint32_t lastTelemetryMs = 0;
 uint32_t lastSensorSampleMs = 0;
+
+// Touch activity, which keeps a staged update from installing.
+bool touchWasDown = false;
+uint32_t lastTouchMs = 0;
+String readyVersion;
 
 String formatHexColor(uint8_t r, uint8_t g, uint8_t b) {
   char buf[8];
@@ -108,9 +128,19 @@ bool parseUint8Decimal(const String& raw, int& out) {
   return true;
 }
 
+void drawUpdateBanner() {
+  tft.fillRect(0, 212, 320, 28, TFT_BLACK);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  tft.drawString("Update v" + readyVersion + " ready, tap to install", 160, 226, 2);
+}
+
 void applyRgbHardware(uint8_t r, uint8_t g, uint8_t b) {
   ledColor.setColor((static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | b);
   tft.fillScreen(tft.color565(r, g, b));
+  if (device.updateReady() && readyVersion.length() > 0) {
+    drawUpdateBanner();
+  }
 }
 
 bool parseRgbColor(const String& rawArg, uint8_t& r, uint8_t& g, uint8_t& b, String& normalized) {
@@ -247,6 +277,20 @@ void updateBlink() {
   }
 }
 
+// A tap installs a staged update; any touch counts as activity.
+void updateTouch() {
+  if (!ts.touched() || ts.getPoint().z < kTouchMinPressure) {
+    touchWasDown = false;
+    return;
+  }
+  lastTouchMs = millis();
+  if (!touchWasDown && device.updateReady()) {
+    Serial.println(F("[CYD] Tap -> installing update"));
+    device.applyUpdate();
+  }
+  touchWasDown = true;
+}
+
 void updateBootButton() {
   const uint32_t now = millis();
   const bool isDown = (digitalRead(kPinBootButton) == LOW);
@@ -290,6 +334,10 @@ void setup() {
   tft.init();
   tft.setRotation(1);
   tft.fillScreen(TFT_BLACK);
+
+  touchSpi.begin(kPinTouchClk, kPinTouchMiso, kPinTouchMosi, kPinTouchCs);
+  ts.begin(touchSpi);
+  ts.setRotation(1);
   applyRgbHardware(0, 0, 0);
   ledColor.setActive(true);
 
@@ -362,6 +410,15 @@ void setup() {
         p.error.c_str());
   });
 
+  // Updates download in the background and wait: tap the banner, or leave the screen alone
+  // for 5 minutes, to install.
+  device.setUpdatePolicy(UpdatePolicy::whenIdle(kUpdateIdleMs));
+  device.isIdle([]() { return millis() - lastTouchMs >= kTouchIdleMs; });
+  device.onUpdateReady([](const UpdateOffer& offer) {
+    readyVersion = offer.version.c_str();
+    drawUpdateBanner();
+  });
+
   AtomOptions opts;
   opts.firmwareVersion = FIRMWARE_VERSION;
   opts.defaultServerUrl = ATOM_SERVER_URL;
@@ -379,6 +436,7 @@ void setup() {
 
 void loop() {
   device.loop();
+  updateTouch();
   updateBootButton();
   updateBlink();
 

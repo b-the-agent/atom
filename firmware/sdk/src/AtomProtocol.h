@@ -64,7 +64,8 @@ enum class IncomingFrameType {
   Time,
   LedgerSync,
   LedgerAck,
-  PublishAck
+  PublishAck,
+  OtaApply
 };
 
 // Particle's particle::ContentType, with the CoAP content-format numbers as values.
@@ -105,6 +106,11 @@ struct OtaUpdate {
   int64_t sizeBytes = 0;
   bool force = false;
   TraceParent traceparent;
+};
+
+// Server -> device "ota.apply": install the staged update with this deployment id now.
+struct OtaApplyFrame {
+  int64_t deploymentId = 0;
 };
 
 struct DeviceEvent {
@@ -171,6 +177,7 @@ struct IncomingFrame {
   FunctionCallFrame functionCall;
   PresenceFrame presence;
   OtaUpdate otaUpdate;
+  OtaApplyFrame otaApply;
   RequestFrame request;
   LedgerSyncFrame ledger;
   AckFrame ack;
@@ -281,6 +288,9 @@ std::string buildFunctionResultFrame(
     const std::string& callId,
     int returnValue,
     const std::string& error = "");
+// status is deferred | downloading | flashing | staged | rebooting | failed. "staged" means
+// downloaded and verified, waiting to install, with the reason in error ("waiting for idle"); a
+// fallback to the previous firmware is "failed" with an error starting "rolled back: ".
 std::string buildOtaStatusFrame(
     int64_t deploymentId,
     const std::string& status,

@@ -24,6 +24,8 @@ using AtomLogLevel = atom::LogLevel;
 using AtomTraceParent = atom::TraceParent;
 using AtomLedger = atom::Ledger;
 using AtomPowerVitals = atom::PowerVitals;
+using atom::UpdateOffer;
+using atom::UpdatePolicy;
 
 // Particle Device OS names: PRIVATE, WITH_ACK, ContentType::JSON, NOW, cloud_status,
 // SystemSleepConfiguration, RESET_REASON_*, ... and `Particle` / `System` as the sketch's

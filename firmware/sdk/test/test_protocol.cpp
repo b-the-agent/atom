@@ -256,6 +256,14 @@ void testParseIncomingFrames() {
   assert(frame.otaUpdate.traceparent.parentId == "b7ad6b7169203331");
   assert(frame.otaUpdate.traceparent.flags == 0);
 
+  // ota.apply
+  assert(parseIncomingFrame(R"({"type":"ota.apply","deployment_id":123})", frame));
+  assert(frame.type == IncomingFrameType::OtaApply);
+  assert(frame.otaApply.deploymentId == 123);
+  assert(parseIncomingFrame(R"({"type":"ota.apply"})", frame));
+  assert(frame.type == IncomingFrameType::OtaApply);
+  assert(frame.otaApply.deploymentId == 0);
+
   assert(parseIncomingFrame(R"({"type":"device.info.request"})", frame));
   assert(frame.type == IncomingFrameType::InfoRequest);
 
@@ -302,6 +310,28 @@ void testBuildOtaStatusFrame() {
     assert(std::string(doc["status"].as<const char*>()) == "failed");
     assert(doc["progress"].as<int>() == 80);
     assert(std::string(doc["error"].as<const char*>()) == "sha256 mismatch");
+  }
+  {
+    // Downloaded and verified, waiting for the update policy.
+    std::string json = buildOtaStatusFrame(9, "staged", 100, "waiting for idle");
+    JsonDocument doc;
+    assert(!deserializeJson(doc, json));
+    assert(std::string(doc["type"].as<const char*>()) == "ota.status");
+    assert(doc["deployment_id"].as<int64_t>() == 9);
+    assert(std::string(doc["status"].as<const char*>()) == "staged");
+    assert(doc["progress"].as<int>() == 100);
+    assert(std::string(doc["error"].as<const char*>()) == "waiting for idle");
+  }
+  {
+    // The new image fell back to the previous firmware.
+    std::string json =
+        buildOtaStatusFrame(10, "failed", 100, "rolled back: not confirmed after 3 boots");
+    JsonDocument doc;
+    assert(!deserializeJson(doc, json));
+    assert(doc["deployment_id"].as<int64_t>() == 10);
+    assert(std::string(doc["status"].as<const char*>()) == "failed");
+    assert(
+        std::string(doc["error"].as<const char*>()) == "rolled back: not confirmed after 3 boots");
   }
   {
     // Progress clamping [0, 100].

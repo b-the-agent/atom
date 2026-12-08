@@ -67,6 +67,11 @@ struct AtomOptions {
   uint16_t telemetryRecordCapacity = ATOM_TELEMETRY_RECORDS;
   uint16_t telemetryMaxFrameBytes = ATOM_TELEMETRY_FRAME_BYTES;
   uint32_t scopeTickMs = 100;  // scope() sampling period
+
+  // ESP32: a new image from Atom must reach Atom within otaConfirmTimeoutMs of boot, and within
+  // otaMaxUnconfirmedBoots boots, or the device falls back to the previous image.
+  uint8_t otaMaxUnconfirmedBoots = 3;
+  uint32_t otaConfirmTimeoutMs = 5UL * 60UL * 1000UL;
 };
 
 using FunctionHandler = std::function<int(const String&)>;
@@ -258,13 +263,31 @@ class AtomClient {
   int resetReason() const { return bootInfo().reason; }
   uint32_t resetReasonData() const { return bootInfo().data; }
   // While updates are disabled, an ota.update without `force` is answered `deferred` and
-  // installed once enableUpdates() is called.
+  // installed once enableUpdates() is called; a staged update (ESP32) is reported `deferred` and
+  // waits the same way.
   void enableUpdates();
   void disableUpdates() { updatesEnabled_ = false; }
   bool updatesEnabled() const { return updatesEnabled_; }
-  bool updatesPending() const { return hasDeferredOta_; }
+  bool updatesPending() const { return hasDeferredOta_ || (hasStaged_ && !updatesEnabled_); }
   bool updatesForced() const { return updatesForced_; }
   particle::UpdateStatus updateStatus() const;
+  // When a downloaded update installs (ESP32; the ESP8266 always installs at once). A forced
+  // update, and every update in safe mode, installs at once whatever the policy.
+  //   device.setUpdatePolicy(UpdatePolicy::whenIdle(5 * 60 * 1000));
+  //   device.isIdle([]() { return millis() - lastTouchMs > 1000; });
+  void setUpdatePolicy(const UpdatePolicy& policy) { updatePolicy_ = policy; }
+  const UpdatePolicy& updatePolicy() const { return updatePolicy_; }
+  // Polled by UpdatePolicy::whenIdle(); without it the device is never idle.
+  void isIdle(std::function<bool()> fn) { isIdleFn_ = std::move(fn); }
+  // Called once when an update is downloaded, verified and waiting to install.
+  void onUpdateReady(std::function<void(const UpdateOffer&)> cb) {
+    onUpdateReadyCb_ = std::move(cb);
+  }
+  bool updateReady() const { return hasStaged_; }
+  // Installs the staged update now, whatever the policy and updatesEnabled(): switches the boot
+  // partition, reports "rebooting" and restarts (after enableReset() if resets are disabled).
+  // False when nothing is staged or the switch failed.
+  bool applyUpdate();
   // While resets are disabled, the cloud's reset / safe_mode / factory_reset commands and the
   // reboot after an OTA wait until enableReset().
   void enableReset() { resetEnabled_ = true; }
@@ -377,6 +400,14 @@ class AtomClient {
   void handlePublishAck(const AckFrame& ack);
   void handleLedgerAck(const AckFrame& ack);
   void runPendingOta(const OtaUpdate& ota);
+  void stepOtaDownload();
+  void reportOtaProgress(const OtaProgress& p);
+  void checkUpdatesAtBoot();
+  void fallBackToPreviousImage(const std::string& reason);
+  void confirmImage();
+  void markStaged(const StagedUpdate& staged);
+  void runUpdatePolicy(uint32_t now);
+  bool shouldInstallNow(uint32_t now, std::string& reason);
   void sendHelloAndResubscribe();
   // Chip and network facts; withVitals adds the current "sys" readings.
   std::map<std::string, DeviceValue> collectInfo(bool withVitals);
@@ -424,6 +455,18 @@ class AtomClient {
   std::string pendingOtaStatus_;  // an ota.status that failed to send, resent on reconnect
   bool otaInProgress_ = false;
   uint32_t otaRebootAtMs_ = 0;
+  AtomOTA::Download otaDownload_;
+  TelemetrySpan otaSpan_;
+  UpdatePolicy updatePolicy_ = UpdatePolicy::immediate();
+  std::function<bool()> isIdleFn_;
+  bool hasStaged_ = false;
+  StagedUpdate staged_;
+  bool stagedAnnounced_ = false;
+  bool stagedHeld_ = false;  // waiting because updates are disabled
+  // "<status> <reason>" last reported for the staged update; empty until sent on this connection.
+  std::string stagedReportSent_;
+  uint32_t idleSinceMs_ = 0;
+  bool imageUnconfirmed_ = false;
 
   std::map<std::string, VariableBinding> variables_;
   std::map<std::string, DeviceValue> directVariables_;
@@ -511,6 +554,7 @@ class AtomClient {
   std::function<void()> onConnectedCb_;
   std::function<void()> onDisconnectedCb_;
   OtaProgressCallback onOtaProgressCb_;
+  std::function<void(const UpdateOffer&)> onUpdateReadyCb_;
 
   static AtomClient* instance_;
 };

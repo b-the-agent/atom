@@ -10,6 +10,7 @@ A Particle-inspired C++ firmware SDK for **PlatformIO**, **ESP32**, and **Arduin
 - **Global Event Bus**: `device.publish(name, data)` and `device.subscribe(prefix, cb)` with automatic resubscription after reconnects.
 - **NVS Credential Persistence**: Stores `wifi_ssid`, `wifi_pass`, `server_url`, `device_token`, `fleet`, and `device_name` in ESP32 `Preferences` (with clean `#ifdef ESP32` fallback for other Arduino targets).
 - **Wi-Fi Captive Setup Portal**: Launches `Atom-Setup-XXXX` at `http://192.168.4.1` with Wi-Fi network scanning and credential form.
+- **OTA updates**: ESP32 downloads updates in the background and installs them when the update policy allows (at once, when idle, on acknowledgement, or in a time window), then falls back to the previous firmware if the new one does not reach Atom. See [OTA updates](#ota-updates).
 - **Status LED**: Particle's status LED on a NeoPixel or a single-color LED you choose at `device.begin()`, with Particle's `RGB`, `LEDStatus` and `LEDSystemTheme` APIs.
 - **Built-in Serial CLI (115200 baud)**: `help`, `status`, `wifi scan`, `wifi set <ssid> <pass>`, `cloud set <url> <token>`, `portal`, `publish <name> <data>`, `reset`, `reboot`.
 
@@ -134,7 +135,7 @@ Version 1.1 implements the device side of [docs/protocol.md](../../docs/protocol
 | `version()`, `versionNumber()`, `freeMemory()`, `uptime()`, `millis64()` | SDK version `1.1.0` (`0x01010000`), free heap, seconds and milliseconds since boot. |
 | `reset(data)`, `enterSafeMode()`, `factoryReset()` | Send `device.goodbye` (`reset`, `safe_mode`), then restart. `data` is `resetReasonData()` after boot. `factoryReset()` clears the saved Wi-Fi and cloud credentials first. |
 | `resetReason()`, `resetReasonData()` | `RESET_REASON_POWER_DOWN`, `PIN_RESET`, `WATCHDOG`, `PANIC`, `POWER_BROWNOUT`, `POWER_MANAGEMENT` (deep sleep), and `USER`, `UPDATE`, `SAFE_MODE` or `FACTORY_RESET` for restarts made through this API. The first `device.hello` after boot carries it as `power_on`, `external`, `watchdog`, `task_watchdog`, `panic`, `brownout`, `deep_sleep`, `software`, `user`, `update`, `safe_mode` or `factory_reset`. |
-| `disableUpdates()`, `enableUpdates()`, `updatesEnabled()`, `updatesPending()`, `updatesForced()`, `updateStatus()` | While disabled, an `ota.update` without `force` is answered `deferred`, fires `firmware_update_pending`, and installs when updates are enabled again. |
+| `disableUpdates()`, `enableUpdates()`, `updatesEnabled()`, `updatesPending()`, `updatesForced()`, `updateStatus()` | While disabled, an `ota.update` without `force` is answered `deferred`, fires `firmware_update_pending`, and installs when updates are enabled again. An ESP32 update already staged waits the same way. See [OTA updates](#ota-updates) for update policies. |
 | `disableReset()`, `enableReset()`, `resetEnabled()`, `resetPending()` | While disabled, the cloud's `reset`, `safe_mode` and `factory_reset` commands and the reboot after an OTA wait (firing `reset_pending`) until resets are enabled. A forced OTA reboots anyway. |
 | `on(events, handler)`, `off(events)` | Handlers take `(system_event_t event, int param)` or nothing. Events: `setup_begin`, `setup_end`, `network_status` (`network_status_connecting`, `_connected`, `_disconnected`), `cloud_status` (`cloud_status_connecting`, `_connected`, `_disconnecting`, `_disconnected`), `firmware_update` (`firmware_update_begin`, `_progress`, `_complete`, `_failed`), `firmware_update_pending`, `reset_pending`, `reset`, `time_changed` and `signal_status` (1 on, 0 off; not in Particle). Combine with `|`. |
 | `sleep(SystemSleepConfiguration().mode(SystemSleepMode::STOP).duration(30000).gpio(0, FALLING))` | Sends `device.goodbye` (`sleep`, `sleep_seconds`), closes the cloud and Wi-Fi, and sleeps. `STOP` and `ULTRA_LOW_POWER` use ESP32 light sleep and return a `SystemSleepResult` (`wakeupReason()` `BY_RTC` or `BY_GPIO`, `wakeupPin()`, `error()`); Wi-Fi and the cloud reconnect from `loop()`. `HIBERNATE` is deep sleep and wakes through a reset; its GPIOs must all wake on the same level and be RTC-capable. On ESP8266 only `HIBERNATE` with a duration works (wire GPIO16 to RST); everything else returns `SYSTEM_ERROR_NOT_SUPPORTED`. |
@@ -147,6 +148,51 @@ The cloud's `device.command` frame runs `reset`, `safe_mode`, `factory_reset`, `
 ### Porting from Particle
 
 The cloud's own events use the `atom/` prefix instead of Particle's `spark/`: subscribe to `atom/status`, not `spark/status`. Atom never publishes `spark/*` events, so handlers subscribed to them never run. See [Events in docs/protocol.md](../../docs/protocol.md#events) for the full list of names.
+
+## OTA updates
+
+Atom offers a release with an `ota.update` frame. What happens next depends on the chip.
+
+**ESP32** downloads the image into the spare OTA partition a few chunks per `loop()` pass, so the sketch keeps running, and checks its SHA-256 and image header. The boot partition does not change yet: the update is *staged*. The staged update (deployment id, version, SHA-256, size, partition and `force`) is saved in NVS, so after a power cut the device still runs the old firmware, re-hashes the staged partition at `begin()`, and keeps waiting without downloading again. When the update installs, the SDK switches the boot partition, reports `rebooting` and restarts. The status LED blinks magenta only while downloading and installing, not while an update waits.
+
+The update policy decides when a staged update installs:
+
+```cpp
+device.setUpdatePolicy(UpdatePolicy::immediate());        // the default: install once verified
+device.setUpdatePolicy(UpdatePolicy::whenIdle(300000));    // once isIdle() holds for 5 min straight
+device.setUpdatePolicy(UpdatePolicy::onAcknowledge());     // only on applyUpdate() or ota.apply
+device.setUpdatePolicy(UpdatePolicy::window(2, 5));        // between 02:00 and 05:00 local time
+
+device.isIdle([]() { return millis() - lastTouchMs > 1000; });  // without it, never idle
+device.onUpdateReady([](const UpdateOffer& offer) {              // once, when an update waits
+  Serial.printf("v%s ready (deployment %lld)\n", offer.version.c_str(), (long long)offer.deploymentId);
+});
+device.updateReady();   // true while an update is staged
+device.applyUpdate();   // install the staged update now, whatever the policy
+```
+
+While it waits, the device reports `ota.status` `staged` with the reason in `error`: `waiting for idle`, `waiting for acknowledgement`, `outside update window`, or `outside update window (device time unknown)`. It sends the report once, again when the reason changes, and after every reconnect. `window(start, end)` uses `time()` and the sketch's time zone (`configTzTime()`; the clock is also set from the server on every connect); the end hour is exclusive, a window may wrap midnight, and `start == end` means all day. Until the clock is set, the window counts as closed. Policies are checked from `loop()` while on Wi-Fi. `updateStatus()` is `PENDING` while an update is staged.
+
+How the policy fits with `System.disableUpdates()` and `force`:
+
+- While updates are disabled, an `ota.update` without `force` is answered `deferred` and not downloaded, as described under [System](#system-system). After `enableUpdates()` it downloads, stages, and then follows the policy.
+- An update staged before `disableUpdates()` waits too: the device reports `deferred` instead of `staged`, fires `firmware_update_pending`, and `updatesPending()` is true. After `enableUpdates()` the policy applies again and the device reports `staged`. If Atom offers the same deployment again, the device does not download it again.
+- A forced update (`"force": true`) installs as soon as it is verified, whatever the policy, as does every update in safe mode. A forced offer of a deployment that is already staged installs it at once.
+- `applyUpdate()` and the cloud's `ota.apply` install regardless of the policy and of `disableUpdates()`. As with any OTA reboot, a non-forced install waits for `enableReset()` when resets are disabled.
+
+**ESP8266** installs every update at once: its updater copies the new image over the running sketch at reboot, so there is no spare partition to stage into and nothing to fall back to. The update policy, `onUpdateReady()`, `applyUpdate()` (it returns `false`) and the rollback below do nothing there; `disableUpdates()` and `force` work as above. The WebSocket closes for the download, since both TLS sessions do not fit in its heap.
+
+### Confirm or fall back (ESP32)
+
+A new image starts unconfirmed. It is confirmed when Atom answers its WebSocket connection with the `connected` frame. Until then the SDK counts its boots in NVS. If the image boots `otaMaxUnconfirmedBoots` times (3) without confirming, the next boot switches back to the previous image; if it has not reached Atom `otaConfirmTimeoutMs` (5 minutes) after boot, it switches back at once. Both limits are `AtomOptions` fields. A fallback ignores `disableReset()`, and `resetReason()` is then `RESET_REASON_UPDATE_ERROR`. The previous firmware reports the rollback once it connects: `ota.status` `failed` for the rolled-back deployment, with an error starting `rolled back: `, such as `rolled back: not confirmed after 3 boots`, `rolled back: did not reach Atom within 300 s` or `rolled back: new image restarted before it reached Atom`.
+
+When the bootloader has app rollback (the Arduino-ESP32 core the examples build with enables it), the new image also boots in `ESP_OTA_IMG_PENDING_VERIFY`. The SDK takes over the Arduino core's `verifyRollbackLater()` so the image is only marked valid on confirmation, falls back through `esp_ota_mark_app_invalid_rollback_and_reboot()`, and the bootloader itself returns to the previous image if the new one restarts unconfirmed, including a crash before `begin()`. A sketch that defines its own `verifyRollbackLater()` will not link with the SDK. Without bootloader rollback, the SDK's boot counter and timeout run in `begin()` and `loop()`, so an image that crashes before `begin()` runs cannot be caught and keeps rebooting. The previous firmware can only send the rollback report if it was built with this SDK version or later.
+
+An offer of a deployment this device already rolled back is refused, without downloading, with `failed` and `rolled back: this deployment already rolled back on this device`.
+
+NVS keys, in the `atom_ota` namespace: `st_dep`, `st_ver`, `st_sha`, `st_part`, `st_size`, `st_force` (the staged update); `uc_dep`, `uc_part`, `uc_prev`, `uc_boots` (the unconfirmed image, the one to go back to, and its boot count); `rb_dep`, `rb_err` (the rollback report to send) and `rb_last` (the last deployment rolled back).
+
+The frames are in [docs/protocol.md](../../docs/protocol.md): `ota.update`, `ota.apply` and `ota.status`. The `ota.update` span covers the download and verification; it ends `ok` when the update is staged (or installs, on ESP8266) and carries the error otherwise.
 
 ## Telemetry (spans, logs, sensor records)
 
