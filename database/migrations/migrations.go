@@ -12,4 +12,5 @@ var All = []db.Migration{
 	{Name: "2026_12_08_000004_create_device_variables_table", Run: createDeviceVariablesTable},
 	{Name: "2026_12_08_000005_create_firmware_releases_table", Run: createFirmwareReleasesTable},
 	{Name: "2026_12_08_000006_create_ota_deployments_table", Run: createOTADeploymentsTable},
+	{Name: "2026_12_08_000007_create_teams_tables", Run: createTeamsTables},
 }
