@@ -43,6 +43,7 @@ import type {
   ListVitalsOptions,
   OtaDeployment,
   OtaStatusHandler,
+  DeviceUpdateHandler,
   PresenceHandler,
   PublishAck,
   PublishEventOptions,
@@ -201,6 +202,7 @@ export class Atom {
   private readonly subscriptions = new Map<number, SubscriptionEntry>();
   private readonly presenceHandlers = new Set<PresenceHandler>();
   private readonly otaStatusHandlers = new Set<OtaStatusHandler>();
+  private readonly deviceUpdateHandlers = new Set<DeviceUpdateHandler>();
 
   readonly devices: {
     list: (filters?: ListDevicesFilter) => Promise<Device[]>;
@@ -947,6 +949,21 @@ export class Atom {
 
     return () => {
       this.otaStatusHandlers.delete(handler);
+    };
+  }
+
+  /**
+   * Called when a device's variables, functions or components change. After a hello the update
+   * carries all three, and a missing `components` or `functions` key means the list is now empty.
+   * After a variable write it carries only `variables`.
+   */
+  onDeviceUpdate(handler: DeviceUpdateHandler): () => void {
+    this.deviceUpdateHandlers.add(handler);
+    this.manuallyDisconnected = false;
+    this.ensureConnected();
+
+    return () => {
+      this.deviceUpdateHandlers.delete(handler);
     };
   }
 
@@ -1813,6 +1830,16 @@ export class Atom {
               });
             }
             break;
+          case 'device.update':
+            for (const handler of this.deviceUpdateHandlers) {
+              handler({
+                device_id: frame.device_id,
+                ...(frame.variables !== undefined ? { variables: frame.variables } : {}),
+                ...(frame.functions !== undefined ? { functions: frame.functions } : {}),
+                ...(frame.components !== undefined ? { components: frame.components } : {}),
+              });
+            }
+            break;
           case 'error':
             this.onError?.(new Error(frame.message));
             break;
@@ -1841,7 +1868,8 @@ export class Atom {
       const hasListeners =
         this.subscriptions.size > 0 ||
         this.presenceHandlers.size > 0 ||
-        this.otaStatusHandlers.size > 0;
+        this.otaStatusHandlers.size > 0 ||
+        this.deviceUpdateHandlers.size > 0;
       if (!this.manuallyDisconnected && this.reconnectEnabled && hasListeners) {
         this.setState('reconnecting');
         const delay = Math.min(

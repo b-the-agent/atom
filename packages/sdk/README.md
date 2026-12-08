@@ -61,6 +61,18 @@ unsubPresence();
 os.disconnect();
 ```
 
+## Device State
+
+`onDeviceUpdate` follows each device's variables, functions and components as they change, so an app can keep its controls in sync without polling. Read the full device first, then apply updates:
+
+```ts
+const device = await os.devices.get(id);          // device.components lists its lights, sensors, and so on
+os.onDeviceUpdate((u) => {
+  if (u.components) {/* a hello: the device re-announced its parts */}
+  if (u.variables) {/* new values, keyed by variable */}
+});
+```
+
 ## System Events
 
 The cloud's own system events use the `atom/` prefix instead of Particle's `spark/`: subscribe to `atom/status`, not `spark/status`. Atom never publishes `spark/*` events. See [docs/protocol.md](../../docs/protocol.md#events) for the full list of names.

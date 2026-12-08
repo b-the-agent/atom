@@ -65,6 +65,8 @@ export type {
   OtaDeploymentStatus,
   OtaStatusEvent,
   OtaStatusHandler,
+  DeviceUpdate,
+  DeviceUpdateHandler,
   OtaStatusWSFrame,
   PingWSFrame,
   PongWSFrame,

@@ -3,6 +3,7 @@ import { afterEach, describe, it } from 'node:test';
 import { Atom, AtomError } from '../src/index.js';
 import type {
   DeviceEvent,
+  DeviceUpdate,
   OtaStatusEvent,
   PresenceEvent,
 } from '../src/index.js';
@@ -765,6 +766,35 @@ describe('Atom Releases & OTA API', () => {
     });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(updates.length, 2);
+
+    os.disconnect();
+  });
+
+  it('delivers device.update frames via onDeviceUpdate without inventing missing lists', async () => {
+    server = await startMockServer();
+    const os = new Atom({ baseUrl: server.baseUrl, token: 'tok', pingIntervalMs: 0 });
+
+    const updates: DeviceUpdate[] = [];
+    os.onDeviceUpdate((u) => updates.push(u));
+
+    const ws = await server.waitForWSClient(0);
+    ws.send({
+      type: 'device.update',
+      device_id: 4,
+      variables: { porch_power: true },
+      components: [{ name: 'porch', type: 'light', states: { power: 'porch_power' } }],
+    });
+    ws.send({ type: 'device.update', device_id: 4, variables: { porch_power: false } });
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.deepEqual(updates, [
+      {
+        device_id: 4,
+        variables: { porch_power: true },
+        components: [{ name: 'porch', type: 'light', states: { power: 'porch_power' } }],
+      },
+      { device_id: 4, variables: { porch_power: false } },
+    ]);
 
     os.disconnect();
   });

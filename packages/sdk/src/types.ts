@@ -490,6 +490,8 @@ export type ConnectionState =
 export type EventHandler = (event: DeviceEvent) => void;
 export type PresenceHandler = (presence: PresenceEvent) => void;
 export type OtaStatusHandler = (status: OtaStatusEvent) => void;
+export type DeviceUpdate = Omit<DeviceUpdateWSFrame, 'type'>;
+export type DeviceUpdateHandler = (update: DeviceUpdate) => void;
 
 export interface SubscribeOptions {
   fleet?: string;
