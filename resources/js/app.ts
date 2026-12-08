@@ -14,6 +14,6 @@ http.onRequest((config) => {
 
 void createInertiaApp({
     progress: {
-        color: '#22d3ee',
+        color: '#f5f5f5',
     },
 });
