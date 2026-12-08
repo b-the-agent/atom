@@ -1,4 +1,4 @@
-#include "DeviceOSProtocol.h"
+#include "AtomProtocol.h"
 
 #include <ArduinoJson.h>
 
@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-using namespace deviceos;
+using namespace atom;
 
 namespace {
 
@@ -30,9 +30,9 @@ void testParseServerUrl() {
     assert(p.wsPath == "/api/v1/ws?token=dos_abc123");
   }
   {
-    auto p = parseServerUrl("https://cloud.deviceos.io", "tok+1/2");
+    auto p = parseServerUrl("https://cloud.atom.example", "tok+1/2");
     assert(p.valid);
-    assert(p.host == "cloud.deviceos.io");
+    assert(p.host == "cloud.atom.example");
     assert(p.port == 443);
     assert(p.ssl);
     assert(p.wsPath == "/api/v1/ws?token=tok%2B1%2F2");
@@ -323,8 +323,8 @@ void testBuildOtaDownloadUrl() {
          "http://192.168.1.10:8000/api/v1/releases/1/binary");
   assert(buildOtaDownloadUrl("ws://192.168.1.10:8000/api/v1/ws", "/api/v1/releases/1/binary") ==
          "http://192.168.1.10:8000/api/v1/releases/1/binary");
-  assert(buildOtaDownloadUrl("wss://cloud.deviceos.io", "/api/v1/releases/2/binary") ==
-         "https://cloud.deviceos.io/api/v1/releases/2/binary");
+  assert(buildOtaDownloadUrl("wss://cloud.atom.example", "/api/v1/releases/2/binary") ==
+         "https://cloud.atom.example/api/v1/releases/2/binary");
   assert(buildOtaDownloadUrl("https://example.com:8443/iot/", "/api/v1/releases/3/binary") ==
          "https://example.com:8443/iot/api/v1/releases/3/binary");
   assert(buildOtaDownloadUrl("http://192.168.1.10:8000", "https://cdn.example.com/fw.bin") ==
@@ -826,7 +826,7 @@ void testMatchEventPrefix() {
 }  // namespace
 
 int main() {
-  std::cout << "Running DeviceOS protocol unit tests...\n";
+  std::cout << "Running Atom protocol unit tests...\n";
   testParseServerUrl();
   testBuildHelloFrame();
   testBuildPublishAndSubscribeFrames();

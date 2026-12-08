@@ -15,7 +15,7 @@
     import { Textarea } from '@ui-sdk/svelte/textarea';
     import { ApiError, createLedger } from '@/lib/api';
     import { directionLabel, scopeLabel } from '@/lib/ledgers';
-    import type { Ledger, LedgerDirection, LedgerScope } from '@/types/deviceos';
+    import type { Ledger, LedgerDirection, LedgerScope } from '@/types/atom';
 
     interface Props {
         open: boolean;

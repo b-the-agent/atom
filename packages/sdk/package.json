@@ -1,7 +1,7 @@
 {
-  "name": "@diy-deviceos/sdk",
+  "name": "@atom/sdk",
   "version": "0.1.0",
-  "description": "Zero-dependency TypeScript SDK for DIY DeviceOS — works in Node 22+, Bun, and Browsers.",
+  "description": "Zero-dependency TypeScript SDK for DIY Atom — works in Node 22+, Bun, and Browsers.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -25,7 +25,7 @@
   },
   "keywords": [
     "iot",
-    "deviceos",
+    "atom",
     "fleet",
     "event-bus",
     "websocket",

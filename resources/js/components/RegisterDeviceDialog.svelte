@@ -18,7 +18,7 @@
     import SuggestField from '@/components/SuggestField.svelte';
     import { createDevice } from '@/lib/api';
     import { firmwareMain, platformioIni } from '@/lib/snippets';
-    import type { CreateDeviceResponse, Device } from '@/types/deviceos';
+    import type { CreateDeviceResponse, Device } from '@/types/atom';
 
     interface Props {
         open: boolean;

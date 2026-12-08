@@ -1,6 +1,6 @@
-# `@diy-deviceos/cli` (`atom`)
+# `@atom/cli` (`atom`)
 
-Ergonomic, zero-bloat terminal CLI for **Atom** (DIY DeviceOS) built with Bun and `@diy-deviceos/sdk`.
+Ergonomic, zero-bloat terminal CLI for **Atom**, built with Bun and `@atom/sdk`.
 
 Manage devices, variables, remote functions, live pub/sub event streams, firmware releases, OTA deployments (with live progress bars), USB serial provisioning, and simulated test devices — all from your terminal, with crisp ANSI tables and `--json` output on every command.
 
@@ -32,11 +32,11 @@ bun run build:release
 
 ## Configuration
 
-Config is stored at `~/.config/atom/config.json` (or `$XDG_CONFIG_HOME/atom/config.json`, overridable via `ATOM_CONFIG` or `DEVICEOS_CONFIG`).
+Config is stored at `~/.config/atom/config.json` (or `$XDG_CONFIG_HOME/atom/config.json`, overridable via `ATOM_CONFIG`).
 
 Precedence (highest to lowest):
 1. CLI flags: `--url`, `--token`
-2. Environment variables: `ATOM_URL` / `ATOM_TOKEN` (with fallback to `DEVICEOS_URL` / `DEVICEOS_TOKEN`)
+2. Environment variables: `ATOM_URL` / `ATOM_TOKEN`
 3. Config file: `~/.config/atom/config.json`
 
 ```bash
@@ -157,7 +157,7 @@ atom ota build-and-flash cyd-desk \
 # Discover connected USB serial ports
 atom serial list
 
-# Provision an ESP32 running DeviceOS over USB serial (115200 baud)
+# Provision an ESP32 running Atom over USB serial (115200 baud)
 atom serial provision \
   --port /dev/cu.usbserial-0001 \
   --ssid MyWiFi --pass MySecret \
@@ -178,8 +178,8 @@ atom virtual-device \
 
 | Flag | Description |
 | --- | --- |
-| `--url <url>`, `-u` | Override server URL (`ATOM_URL` / `DEVICEOS_URL`) |
-| `--token <tok>`, `-t` | Override API token (`ATOM_TOKEN` / `DEVICEOS_TOKEN`) |
+| `--url <url>`, `-u` | Override server URL (`ATOM_URL`) |
+| `--token <tok>`, `-t` | Override API token (`ATOM_TOKEN`) |
 | `--json`, `-j` | Output machine-readable JSON |
 | `--no-color` | Disable ANSI colors |
 | `--help`, `-h` | Show usage help |

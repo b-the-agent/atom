@@ -1,4 +1,4 @@
-import type { LedgerDirection, LedgerScope } from '@/types/deviceos';
+import type { LedgerDirection, LedgerScope } from '@/types/atom';
 
 export const scopeLabel: Record<LedgerScope, string> = {
     device: 'Device',

@@ -23,7 +23,7 @@ import type {
     TriggerDeviceOtaResponse,
     UpdateDeviceInput,
     UploadFirmwareReleaseInput,
-} from '@/types/deviceos';
+} from '@/types/atom';
 import { currentTeamId, xsrfToken } from '@/lib/session';
 
 export class ApiError extends Error {

@@ -1,5 +1,5 @@
-#ifndef DEVICE_OS_OTA_H
-#define DEVICE_OS_OTA_H
+#ifndef ATOM_OTA_H
+#define ATOM_OTA_H
 
 #include <Arduino.h>
 
@@ -7,9 +7,9 @@
 #include <functional>
 #include <string>
 
-#include "DeviceOSProtocol.h"
+#include "AtomProtocol.h"
 
-namespace deviceos {
+namespace atom {
 
 struct OtaProgress {
   int64_t deploymentId = 0;
@@ -21,7 +21,7 @@ struct OtaProgress {
 
 using OtaProgressCallback = std::function<void(const OtaProgress&)>;
 
-class DeviceOSOTA {
+class AtomOTA {
  public:
   struct Result {
     bool ok = false;
@@ -40,6 +40,6 @@ class DeviceOSOTA {
       Stream* logStream = nullptr);
 };
 
-}  // namespace deviceos
+}  // namespace atom
 
-#endif  // DEVICE_OS_OTA_H
+#endif  // ATOM_OTA_H

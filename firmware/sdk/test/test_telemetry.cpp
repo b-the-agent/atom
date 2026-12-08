@@ -1,4 +1,4 @@
-#include "DeviceOSTelemetry.h"
+#include "AtomTelemetry.h"
 
 #include <ArduinoJson.h>
 
@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-using namespace deviceos;
+using namespace atom;
 
 namespace {
 
@@ -398,7 +398,7 @@ void testLimitsAndDisabled() {
 }  // namespace
 
 int main() {
-  std::cout << "Running DeviceOS telemetry unit tests...\n";
+  std::cout << "Running Atom telemetry unit tests...\n";
   testRingDropsOldest();
   testFrameFormat();
   testSpanStatusAndAlloyShapes();

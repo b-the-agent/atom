@@ -1,6 +1,6 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#include <DeviceOS.h>
+#include <Atom.h>
 #include <SPI.h>
 #include <TFT_eSPI.h>
 #include <XPT2046_Touchscreen.h>
@@ -10,8 +10,8 @@
 #define FIRMWARE_VERSION "0.3.3"
 #endif
 
-#ifndef DEVICEOS_SERVER_URL
-#define DEVICEOS_SERVER_URL "https://atom.raygen.dev"
+#ifndef ATOM_SERVER_URL
+#define ATOM_SERVER_URL "https://atom.raygen.dev"
 #endif
 
 namespace {
@@ -38,7 +38,7 @@ constexpr int16_t kTouchMinPressure = 200;
 constexpr int16_t kScreenW = 320;
 constexpr int16_t kScreenH = 240;
 
-DeviceOS device;
+Atom device;
 TFT_eSPI tft;
 SPIClass touchSpi(VSPI);
 XPT2046_Touchscreen ts(kPinTouchCs, kPinTouchIrq);
@@ -379,7 +379,7 @@ void drawSwitchScreen() {
   drawStatusDot();
 }
 
-void drawOtaProgressScreen(const DeviceOSOtaProgress& p) {
+void drawOtaProgressScreen(const AtomOtaProgress& p) {
   const uint16_t bg = tft.color565(15, 23, 42);
   const uint16_t barTrack = tft.color565(51, 65, 85);
   const uint16_t barFill = (p.status == "failed")
@@ -549,14 +549,14 @@ void setup() {
   // Live cloud variables.
   device.variable("state", &stateStr);
   device.variable("is_on", &isOn);
-  device.variable("rssi", []() -> DeviceOSValue {
-    return DeviceOSValue(static_cast<int>(device.wifi().rssi()));
+  device.variable("rssi", []() -> AtomValue {
+    return AtomValue(static_cast<int>(device.wifi().rssi()));
   });
-  device.variable("uptime_s", []() -> DeviceOSValue {
-    return DeviceOSValue(static_cast<uint32_t>(millis() / 1000));
+  device.variable("uptime_s", []() -> AtomValue {
+    return AtomValue(static_cast<uint32_t>(millis() / 1000));
   });
 
-  // Remote functions callable from DeviceOS dashboard / CLI / API.
+  // Remote functions callable from Atom console / CLI / API.
   device.function("toggle", [](const String& arg) -> int {
     (void)arg;
     setSwitchState(!isOn, "remote");
@@ -581,7 +581,7 @@ void setup() {
   });
 
   // Event Bus subscription so other devices, CLI, or UI can control the switch.
-  device.subscribe("switch/set", [](const DeviceOSEvent& ev) {
+  device.subscribe("switch/set", [](const AtomEvent& ev) {
     Serial.printf("[CYD-SWITCH] Event %s: %s\n", ev.name.c_str(), ev.data.c_str());
     const int parsed = parseSwitchCommand(String(ev.data.c_str()));
     if (parsed >= 0) {
@@ -591,7 +591,7 @@ void setup() {
   });
 
   device.onConnected([]() {
-    Serial.println(F("[CYD-SWITCH] Connected to DeviceOS Cloud!"));
+    Serial.println(F("[CYD-SWITCH] Connected to Atom!"));
     if (!hasConnectedOnce) {
       hasConnectedOnce = true;
       if (!otaScreenActive) {
@@ -605,11 +605,11 @@ void setup() {
   });
 
   device.onDisconnected([]() {
-    Serial.println(F("[CYD-SWITCH] Disconnected from DeviceOS Cloud."));
+    Serial.println(F("[CYD-SWITCH] Disconnected from Atom."));
     drawStatusDot();
   });
 
-  device.onOtaProgress([](const DeviceOSOtaProgress& p) {
+  device.onOtaProgress([](const AtomOtaProgress& p) {
     Serial.printf(
         "[CYD-SWITCH] OTA #%lld (v%s): %s %d%% %s\n",
         static_cast<long long>(p.deploymentId),
@@ -620,9 +620,9 @@ void setup() {
     drawOtaProgressScreen(p);
   });
 
-  DeviceOSOptions opts;
+  AtomOptions opts;
   opts.firmwareVersion = FIRMWARE_VERSION;
-  opts.defaultServerUrl = DEVICEOS_SERVER_URL;
+  opts.defaultServerUrl = ATOM_SERVER_URL;
   opts.defaultDeviceName = "esp32-cyd-switch";
   opts.autoStartPortalIfUnconfigured = true;
   opts.enableSerialCli = true;

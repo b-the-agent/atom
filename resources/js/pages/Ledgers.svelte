@@ -21,7 +21,7 @@
     import { ApiError, deleteLedger, deleteLedgerInstance, listLedgerInstances, putLedgerInstance } from '@/lib/api';
     import { formatRelativeTime } from '@/lib/format';
     import { directionLabel, scopeLabel } from '@/lib/ledgers';
-    import type { Ledger, LedgerInstance, LedgerSetMode, LedgersProps } from '@/types/deviceos';
+    import type { Ledger, LedgerInstance, LedgerSetMode, LedgersProps } from '@/types/atom';
 
     let { ledgers = [], devices = [], fleets = [], canManage = false }: LedgersProps = $props();
 

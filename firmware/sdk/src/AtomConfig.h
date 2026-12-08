@@ -1,11 +1,11 @@
-#ifndef DEVICE_OS_CONFIG_H
-#define DEVICE_OS_CONFIG_H
+#ifndef ATOM_CONFIG_H
+#define ATOM_CONFIG_H
 
 #include <Arduino.h>
 
-namespace deviceos {
+namespace atom {
 
-struct DeviceOSConfigData {
+struct AtomConfigData {
   String wifiSsid;
   String wifiPass;
   String serverUrl;
@@ -14,12 +14,12 @@ struct DeviceOSConfigData {
   String deviceName;
 };
 
-class DeviceOSConfig {
+class AtomConfig {
  public:
-  explicit DeviceOSConfig(const char* nvsNamespace = "deviceos");
+  explicit AtomConfig(const char* nvsNamespace = "atom");
 
-  bool load(DeviceOSConfigData& out) const;
-  bool save(const DeviceOSConfigData& data);
+  bool load(AtomConfigData& out) const;
+  bool save(const AtomConfigData& data);
   bool clear();
 
   bool setWiFi(const String& ssid, const String& pass);
@@ -27,8 +27,8 @@ class DeviceOSConfig {
   bool setFleet(const String& fleet);
   bool setDeviceName(const String& name);
 
-  static bool hasWiFiCredentials(const DeviceOSConfigData& data);
-  static bool hasCloudCredentials(const DeviceOSConfigData& data);
+  static bool hasWiFiCredentials(const AtomConfigData& data);
+  static bool hasCloudCredentials(const AtomConfigData& data);
 
  private:
 #if defined(ESP32)
@@ -36,11 +36,11 @@ class DeviceOSConfig {
 #elif defined(ESP8266)
   String path_;
 #else
-  DeviceOSConfigData memoryStore_;
+  AtomConfigData memoryStore_;
   bool hasMemoryStore_ = false;
 #endif
 };
 
-}  // namespace deviceos
+}  // namespace atom
 
-#endif  // DEVICE_OS_CONFIG_H
+#endif  // ATOM_CONFIG_H

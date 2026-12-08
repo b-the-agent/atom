@@ -4,18 +4,18 @@
 #include <functional>
 #include <string>
 
-#include "DeviceOSProtocol.h"
+#include "AtomProtocol.h"
 
 /*
  * Atom device API for Zephyr boards. Same model as the Arduino SDK:
  * cloud variables, remote functions, and the event bus. The wire protocol
- * comes from the shared DeviceOSProtocol.cpp, so frames match the server
+ * comes from the shared AtomProtocol.cpp, so frames match the server
  * whether they leave by WebSocket or through an Atom Connect gateway.
  */
 namespace atom {
 
-using Value = deviceos::DeviceValue;
-using Event = deviceos::DeviceEvent;
+using Value = atom::DeviceValue;
+using Event = atom::DeviceEvent;
 using FunctionHandler = std::function<int(const std::string &arg)>;
 using EventHandler = std::function<void(const Event &event)>;
 using Getter = std::function<Value()>;

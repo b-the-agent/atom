@@ -1,4 +1,4 @@
-import { DeviceOSError } from './errors.js';
+import { AtomError } from './errors.js';
 import { startSSEStream } from './sse.js';
 import type {
   ApiToken,
@@ -20,7 +20,7 @@ import type {
   DeviceCommandRecord,
   DeviceCommandStatus,
   DeviceEvent,
-  DeviceOSOptions,
+  AtomOptions,
   DeviceVitals,
   DeviceVitalsRecord,
   EventHandler,
@@ -171,7 +171,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-export class DeviceOS {
+export class Atom {
   private readonly baseUrl: string;
   private readonly token: string;
   private readonly fetchImpl: typeof fetch;
@@ -304,12 +304,12 @@ export class DeviceOS {
     ) => Promise<DeployToFleetResult>;
   };
 
-  constructor(options: DeviceOSOptions) {
+  constructor(options: AtomOptions) {
     if (!options.baseUrl) {
-      throw new Error('DeviceOS requires a non-empty baseUrl');
+      throw new Error('Atom requires a non-empty baseUrl');
     }
     if (!options.token) {
-      throw new Error('DeviceOS requires a non-empty token');
+      throw new Error('Atom requires a non-empty token');
     }
 
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
@@ -319,7 +319,7 @@ export class DeviceOS {
       ((input, init) => {
         if (typeof globalThis.fetch !== 'function') {
           throw new Error(
-            'Global fetch is not available. Pass fetchImpl in DeviceOSOptions.',
+            'Global fetch is not available. Pass fetchImpl in AtomOptions.',
           );
         }
         return globalThis.fetch(input, init);
@@ -1586,7 +1586,7 @@ export class DeviceOS {
   private requireWebSocket(): WebSocketConstructor {
     if (!this.WebSocketImpl) {
       throw new Error(
-        'Global WebSocket is not available. Pass WebSocketImpl in DeviceOSOptions.',
+        'Global WebSocket is not available. Pass WebSocketImpl in AtomOptions.',
       );
     }
     return this.WebSocketImpl;
@@ -1739,7 +1739,7 @@ export class DeviceOS {
       if (this.ws !== ws) {
         return;
       }
-      this.onError?.(new Error('DeviceOS WebSocket error'));
+      this.onError?.(new Error('Atom WebSocket error'));
     });
 
     ws.addEventListener('close', () => {
@@ -1823,7 +1823,7 @@ export class DeviceOS {
           code = parsed.code;
         }
       }
-      throw new DeviceOSError(message, response.status, parsed, code);
+      throw new AtomError(message, response.status, parsed, code);
     }
 
     return parsed as T;

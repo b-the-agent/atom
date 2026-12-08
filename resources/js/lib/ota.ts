@@ -1,4 +1,4 @@
-import type { OtaDeployment, OtaStatus, OtaStatusFrame } from '@/types/deviceos';
+import type { OtaDeployment, OtaStatus, OtaStatusFrame } from '@/types/atom';
 
 export function isOtaActive(status: OtaStatus): boolean {
     return status === 'pending' || status === 'downloading' || status === 'flashing' || status === 'rebooting';

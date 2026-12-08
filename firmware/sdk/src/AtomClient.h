@@ -1,5 +1,5 @@
-#ifndef DEVICE_OS_CLIENT_H
-#define DEVICE_OS_CLIENT_H
+#ifndef ATOM_CLIENT_H
+#define ATOM_CLIENT_H
 
 #include <Arduino.h>
 #include <WebSocketsClient.h>
@@ -10,37 +10,37 @@
 #include <string>
 #include <vector>
 
-#include "DeviceOSConfig.h"
-#include "DeviceOSLed.h"
-#include "DeviceOSOTA.h"
-#include "DeviceOSProtocol.h"
-#include "DeviceOSScope.h"
-#include "DeviceOSSystem.h"
-#include "DeviceOSTelemetry.h"
-#include "DeviceOSWiFi.h"
+#include "AtomConfig.h"
+#include "AtomLed.h"
+#include "AtomOTA.h"
+#include "AtomProtocol.h"
+#include "AtomScope.h"
+#include "AtomSystem.h"
+#include "AtomTelemetry.h"
+#include "AtomWiFi.h"
 
 // Telemetry defaults: modest on ESP8266, whose heap is shared with the TLS stack.
 #ifdef ESP8266
-#define DEVICEOS_TELEMETRY_DEFAULT(esp8266, other) esp8266
+#define ATOM_TELEMETRY_DEFAULT(esp8266, other) esp8266
 #else
-#define DEVICEOS_TELEMETRY_DEFAULT(esp8266, other) other
+#define ATOM_TELEMETRY_DEFAULT(esp8266, other) other
 #endif
-#ifndef DEVICEOS_TELEMETRY_SPANS
-#define DEVICEOS_TELEMETRY_SPANS DEVICEOS_TELEMETRY_DEFAULT(12, 32)
+#ifndef ATOM_TELEMETRY_SPANS
+#define ATOM_TELEMETRY_SPANS ATOM_TELEMETRY_DEFAULT(12, 32)
 #endif
-#ifndef DEVICEOS_TELEMETRY_LOGS
-#define DEVICEOS_TELEMETRY_LOGS DEVICEOS_TELEMETRY_DEFAULT(12, 32)
+#ifndef ATOM_TELEMETRY_LOGS
+#define ATOM_TELEMETRY_LOGS ATOM_TELEMETRY_DEFAULT(12, 32)
 #endif
-#ifndef DEVICEOS_TELEMETRY_RECORDS
-#define DEVICEOS_TELEMETRY_RECORDS DEVICEOS_TELEMETRY_DEFAULT(16, 48)
+#ifndef ATOM_TELEMETRY_RECORDS
+#define ATOM_TELEMETRY_RECORDS ATOM_TELEMETRY_DEFAULT(16, 48)
 #endif
-#ifndef DEVICEOS_TELEMETRY_FRAME_BYTES
-#define DEVICEOS_TELEMETRY_FRAME_BYTES DEVICEOS_TELEMETRY_DEFAULT(3072, 6000)
+#ifndef ATOM_TELEMETRY_FRAME_BYTES
+#define ATOM_TELEMETRY_FRAME_BYTES ATOM_TELEMETRY_DEFAULT(3072, 6000)
 #endif
 
-namespace deviceos {
+namespace atom {
 
-struct DeviceOSOptions {
+struct AtomOptions {
   String firmwareVersion = "1.0.0";
   String defaultWifiSsid;
   String defaultWifiPass;
@@ -54,17 +54,17 @@ struct DeviceOSOptions {
   uint32_t variableSyncIntervalMs = 5000;
   // Ping interval until the server's keepalive_s arrives; Particle.keepAlive() overrides both.
   uint32_t heartbeatIntervalMs = 25000;
-  const char* nvsNamespace = "deviceos";
+  const char* nvsNamespace = "atom";
   Stream* cliStream = &Serial;
 
   // Spans, logs and sensor records, buffered in RAM and flushed over the WebSocket.
   bool enableTelemetry = true;
   uint32_t telemetryFlushMs = 5000;
   uint32_t telemetrySampleMs = 10000;  // "sys" channel and watch() sampling; 0 disables
-  uint16_t telemetrySpanCapacity = DEVICEOS_TELEMETRY_SPANS;
-  uint16_t telemetryLogCapacity = DEVICEOS_TELEMETRY_LOGS;
-  uint16_t telemetryRecordCapacity = DEVICEOS_TELEMETRY_RECORDS;
-  uint16_t telemetryMaxFrameBytes = DEVICEOS_TELEMETRY_FRAME_BYTES;
+  uint16_t telemetrySpanCapacity = ATOM_TELEMETRY_SPANS;
+  uint16_t telemetryLogCapacity = ATOM_TELEMETRY_LOGS;
+  uint16_t telemetryRecordCapacity = ATOM_TELEMETRY_RECORDS;
+  uint16_t telemetryMaxFrameBytes = ATOM_TELEMETRY_FRAME_BYTES;
   uint32_t scopeTickMs = 100;  // scope() sampling period
 };
 
@@ -82,7 +82,7 @@ using PublishAckCallback = std::function<void(bool ok, const String& error)>;
 using SystemEventHandler = std::function<void(system_event_t event, int param)>;
 using PowerVitalsCallback = std::function<void(PowerVitals& power)>;
 
-class DeviceOSClient;
+class AtomClient;
 
 // Handle to a cloud-synced JSON document (Particle.ledger). Cheap to copy.
 class Ledger {
@@ -106,28 +106,28 @@ class Ledger {
   String updatedAt() const;
 
  private:
-  friend class DeviceOSClient;
-  Ledger(DeviceOSClient* client, const std::string& name) : client_(client), name_(name) {}
+  friend class AtomClient;
+  Ledger(AtomClient* client, const std::string& name) : client_(client), name_(name) {}
 
-  DeviceOSClient* client_ = nullptr;
+  AtomClient* client_ = nullptr;
   std::string name_;
 };
 
-class DeviceOSClient {
+class AtomClient {
  public:
-  DeviceOSClient();
-  ~DeviceOSClient();
+  AtomClient();
+  ~AtomClient();
 
-  // The first client constructed; DeviceOS.h maps `Particle` and `System` to it.
-  static DeviceOSClient& instance();
+  // The first client constructed; Atom.h maps `Particle` and `System` to it.
+  static AtomClient& instance();
 
   // Every device has a status LED: pass the display it lives on, such as
   // StatusNeoPixel(pin, index) or StatusMonoLed(pin). It must outlive the client.
   // In safe mode (after enterSafeMode() or the `safe_mode` command) begin() never returns: it
   // runs only the cloud loop (OTA, commands) so the application's setup() and loop() stay off.
-  void begin(StatusDisplay& statusDisplay, const DeviceOSOptions& options = DeviceOSOptions());
+  void begin(StatusDisplay& statusDisplay, const AtomOptions& options = AtomOptions());
   template <typename Missing = void>
-  void begin(const DeviceOSOptions& = DeviceOSOptions()) {
+  void begin(const AtomOptions& = AtomOptions()) {
     static_assert(
         sizeof(Missing*) == 0,
         "Atom needs a status LED: device.begin(statusDisplay, options), where statusDisplay "
@@ -242,8 +242,8 @@ class DeviceOSClient {
   bool unsubscribe(const String& prefix);
 
   // ---- System (System.*) ----
-  String version() const { return DEVICEOS_SDK_VERSION; }
-  uint32_t versionNumber() const { return DEVICEOS_SDK_VERSION_NUMBER; }
+  String version() const { return ATOM_SDK_VERSION; }
+  uint32_t versionNumber() const { return ATOM_SDK_VERSION_NUMBER; }
   uint32_t freeMemory() const { return systemFreeMemory(); }
   uint32_t uptime() const { return systemUptimeSeconds(); }
   uint64_t millis64() const { return systemMillis64(); }
@@ -287,7 +287,7 @@ class DeviceOSClient {
   bool isWiFiConnected() const { return wifi_ ? wifi_->isWiFiConnected() : false; }
 
   // Wi-Fi & portal convenience wrappers.
-  DeviceOSWiFi& wifi() { return *wifi_; }
+  AtomWiFi& wifi() { return *wifi_; }
   bool setWiFi(const String& ssid, const String& pass);
   bool setCloud(const String& url, const String& token);
   bool clearCredentials();
@@ -310,7 +310,7 @@ class DeviceOSClient {
   bool watch(const char* channel, const char* field, WatchFn fn);
   // AlloyLogger's software oscilloscope: streams every GPIO the sketch configured on the "io"
   // channel (gpioN level, gpioN_hz toggle rate). ESP32, ESP32-S3 and ESP32-C3 only.
-  DeviceOSClient& scope();
+  AtomClient& scope();
   Telemetry& telemetry() { return telemetry_; }
 
  private:
@@ -407,8 +407,8 @@ class DeviceOSClient {
   void flushTelemetry(uint32_t now);
   void showStatus();
 
-  DeviceOSOptions options_;
-  DeviceOSWiFi* wifi_ = nullptr;
+  AtomOptions options_;
+  AtomWiFi* wifi_ = nullptr;
   WebSocketsClient ws_;
 
   bool wsStarted_ = false;
@@ -438,7 +438,7 @@ class DeviceOSClient {
   uint32_t lastSampleMs_ = 0;
   uint32_t lastFlushMs_ = 0;
   bool flushing_ = false;
-  DeviceOSScope scope_;
+  AtomScope scope_;
   bool scopeEnabled_ = false;
   uint32_t lastScopeMs_ = 0;
   uint32_t lastLoopMs_ = 0;
@@ -509,9 +509,9 @@ class DeviceOSClient {
   std::function<void()> onDisconnectedCb_;
   OtaProgressCallback onOtaProgressCb_;
 
-  static DeviceOSClient* instance_;
+  static AtomClient* instance_;
 };
 
-}  // namespace deviceos
+}  // namespace atom
 
-#endif  // DEVICE_OS_CLIENT_H
+#endif  // ATOM_CLIENT_H

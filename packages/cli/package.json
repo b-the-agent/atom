@@ -1,7 +1,7 @@
 {
-  "name": "@diy-deviceos/cli",
+  "name": "@atom/cli",
   "version": "0.1.0",
-  "description": "Ergonomic CLI for Atom (DIY DeviceOS) — manage devices, events, variables, functions, OTA updates, serial provisioning, and simulated test devices.",
+  "description": "Ergonomic CLI for Atom: manage devices, events, variables, functions, OTA updates, serial provisioning, and simulated test devices.",
   "type": "module",
   "bin": {
     "atom": "./src/cli.ts"
@@ -14,7 +14,7 @@
     "build:release": "bun run ./scripts/release.ts"
   },
   "dependencies": {
-    "@diy-deviceos/sdk": "file:../sdk"
+    "@atom/sdk": "file:../sdk"
   },
   "devDependencies": {
     "@types/bun": "latest",

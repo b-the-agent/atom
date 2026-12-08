@@ -3,7 +3,7 @@
     import { Button } from '@ui-sdk/svelte/button';
     import Sparkline from '@/components/Sparkline.svelte';
     import { formatBytes, formatDuration, formatRelativeTime } from '@/lib/format';
-    import type { DeviceVital } from '@/types/deviceos';
+    import type { DeviceVital } from '@/types/atom';
 
     interface Props {
         /** Newest first, as the API returns them. */

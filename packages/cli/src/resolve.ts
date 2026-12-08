@@ -1,10 +1,10 @@
-import type { Device, DeviceOS } from '@diy-deviceos/sdk';
+import type { Device, Atom } from '@atom/sdk';
 
 /**
  * Resolve a device reference by numeric ID, uid, or exact name.
  */
 export async function resolveDevice(
-  client: DeviceOS,
+  client: Atom,
   ref: string,
 ): Promise<Device> {
   const trimmed = ref.trim();

@@ -390,7 +390,7 @@ export interface WebSocketConstructor {
   readonly OPEN?: number;
 }
 
-export interface DeviceOSOptions {
+export interface AtomOptions {
   baseUrl: string;
   token: string;
   fetchImpl?: typeof fetch;

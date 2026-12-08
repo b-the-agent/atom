@@ -1,4 +1,4 @@
-import type { LedgerDirection, LedgerScope } from '@diy-deviceos/sdk';
+import type { LedgerDirection, LedgerScope } from '@atom/sdk';
 import { getFlag, hasFlag } from '../args.js';
 import type { CommandContext } from '../context.js';
 import { formatRelativeTime, formatTable } from '../format.js';

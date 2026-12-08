@@ -64,7 +64,7 @@
         OtaDeployment,
         OtaStatus,
         VitalsPayload,
-    } from '@/types/deviceos';
+    } from '@/types/atom';
 
     type Invocation = {
         id: string;
@@ -514,10 +514,10 @@
 
     const appSnippet = $derived.by(() => {
         const fn = declaredFunctions[0] ?? 'ping';
-        return `import { DeviceOS } from '@diy-deviceos/sdk';
+        return `import { Atom } from '@atom/sdk';
 
 // Use an app token (atom tokens create my-app --scope fleet), not the device token.
-const atom = new DeviceOS({
+const atom = new Atom({
   baseUrl: '${origin}',
   token: process.env.ATOM_TOKEN!,
 });

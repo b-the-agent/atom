@@ -11,8 +11,6 @@
 
 LOG_MODULE_REGISTER(atom_core, LOG_LEVEL_INF);
 
-using namespace deviceos;
-
 namespace atom {
 namespace {
 

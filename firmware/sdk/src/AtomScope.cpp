@@ -1,7 +1,7 @@
 // Ported from AlloyLogger's scope() (https://github.com/alloyrobotics/alloy-logger-arduino),
-// MIT License, Copyright (c) 2026 Hugh Phan. See DeviceOSScope.h.
+// MIT License, Copyright (c) 2026 Hugh Phan. See AtomScope.h.
 
-#include "DeviceOSScope.h"
+#include "AtomScope.h"
 
 #include <cstdio>
 
@@ -18,7 +18,7 @@
 // banks), register field names, and which pads belong to flash, PSRAM, the serial console and
 // native USB.
 #if defined(ARDUINO_ARCH_ESP32) && (defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S3))
-#define DEVICEOS_SCOPE_PINS 1
+#define ATOM_SCOPE_PINS 1
 static inline uint64_t gpioIn() { return (static_cast<uint64_t>(GPIO.in1.val) << 32) | GPIO.in; }
 static inline uint64_t gpioOutEnabled() {
   return (static_cast<uint64_t>(GPIO.enable1.val) << 32) | GPIO.enable;
@@ -27,17 +27,17 @@ static inline volatile uint32_t* gpioInReg(uint8_t pin) { return pin < 32 ? &GPI
 static inline uint32_t outSel(int pin) { return GPIO.func_out_sel_cfg[pin].func_sel; }
 static inline uint32_t inSel(int sig) { return GPIO.func_in_sel_cfg[sig].func_sel; }
 #elif defined(ARDUINO_ARCH_ESP32) && defined(CONFIG_IDF_TARGET_ESP32C3)
-#define DEVICEOS_SCOPE_PINS 1
+#define ATOM_SCOPE_PINS 1
 static inline uint64_t gpioIn() { return GPIO.in.val; }
 static inline uint64_t gpioOutEnabled() { return GPIO.enable.val; }
 static inline volatile uint32_t* gpioInReg(uint8_t) { return &GPIO.in.val; }
 static inline uint32_t outSel(int pin) { return GPIO.func_out_sel_cfg[pin].out_sel; }
 static inline uint32_t inSel(int sig) { return GPIO.func_in_sel_cfg[sig].in_sel; }
 #else
-#define DEVICEOS_SCOPE_PINS 0
+#define ATOM_SCOPE_PINS 0
 #endif
 
-namespace deviceos {
+namespace atom {
 
 namespace {
 
@@ -51,7 +51,7 @@ constexpr uint32_t kHeartbeatMs = 6400;
 // Field cap per record (Telemetry::kMaxAttrs) / two fields per pin.
 constexpr uint8_t kPinsPerRow = Telemetry::kMaxAttrs / 2;
 
-#if DEVICEOS_SCOPE_PINS
+#if ATOM_SCOPE_PINS
 // Pads scope() must never probe: touching a flash or PSRAM bus pad crashes the chip, and the
 // console and USB pads carry the serial monitor.
 uint64_t reservedPins() {
@@ -94,7 +94,7 @@ uint32_t pollBurst(uint8_t pin, uint32_t us) {
 // IRAM so it keeps counting during flash operations. It only increments, and clears its own
 // int_ena once a tick sees too many edges, so a storm is bounded even if loop() stalls.
 void IRAM_ATTR isrHandler(void* arg) {
-  auto* c = static_cast<DeviceOSScope::Isr*>(arg);
+  auto* c = static_cast<AtomScope::Isr*>(arg);
   c->edges = c->edges + 1;
   if (c->edges - c->tickBase > kBurstCap) GPIO.pin[c->pin].int_ena = 0;
 }
@@ -102,10 +102,10 @@ void IRAM_ATTR isrHandler(void* arg) {
 
 }  // namespace
 
-bool DeviceOSScope::supported() { return DEVICEOS_SCOPE_PINS != 0; }
+bool AtomScope::supported() { return ATOM_SCOPE_PINS != 0; }
 
-void DeviceOSScope::begin() {
-#if DEVICEOS_SCOPE_PINS
+void AtomScope::begin() {
+#if ATOM_SCOPE_PINS
   if (started_) return;
   started_ = true;
   // ESP_ERR_INVALID_STATE means the sketch already installed the service; share it.
@@ -118,8 +118,8 @@ void DeviceOSScope::begin() {
 // Which pins does this sketch use? Read the hardware's own configuration: software outputs, pins
 // routed to peripherals through the GPIO matrix in either direction, and inputs with a pull.
 // Cheap enough to re-run every couple of seconds to catch late pinMode() calls.
-void DeviceOSScope::scan() {
-#if DEVICEOS_SCOPE_PINS
+void AtomScope::scan() {
+#if ATOM_SCOPE_PINS
   const int nPins = SOC_GPIO_PIN_COUNT;
   const int nSigs = sizeof(GPIO.func_in_sel_cfg) / sizeof(GPIO.func_in_sel_cfg[0]);
   uint64_t inUse = gpioOutEnabled();
@@ -150,9 +150,9 @@ void DeviceOSScope::scan() {
 #endif
 }
 
-void DeviceOSScope::add(uint8_t pin) {
-#if DEVICEOS_SCOPE_PINS
-  if (count_ >= DEVICEOS_SCOPE_MAX_PINS || ((mask_ >> pin) & 1)) return;
+void AtomScope::add(uint8_t pin) {
+#if ATOM_SCOPE_PINS
+  if (count_ >= ATOM_SCOPE_MAX_PINS || ((mask_ >> pin) & 1)) return;
   Pin& p = pins_[count_++];
   p.pin = pin;
   p.mode = New;
@@ -175,8 +175,8 @@ void DeviceOSScope::add(uint8_t pin) {
 // Attaches our edge counter unless the sketch already has an interrupt on this pin. Alloy
 // attaches unconditionally, which replaces a sketch's attachInterrupt() handler (a button, say);
 // here such pins are measured by poll bursts only.
-bool DeviceOSScope::attach(Pin& p) {
-#if DEVICEOS_SCOPE_PINS
+bool AtomScope::attach(Pin& p) {
+#if ATOM_SCOPE_PINS
   if (p.polledOnly || GPIO.pin[p.pin].int_type != 0) {
     p.polledOnly = true;
     return false;
@@ -195,8 +195,8 @@ bool DeviceOSScope::attach(Pin& p) {
 }
 
 // Gives the pin's interrupt back in the state we found it, so a later attach() sees it free.
-void DeviceOSScope::detach(Pin& p) {
-#if DEVICEOS_SCOPE_PINS
+void AtomScope::detach(Pin& p) {
+#if ATOM_SCOPE_PINS
   gpio_intr_disable(static_cast<gpio_num_t>(p.pin));
   gpio_isr_handler_remove(static_cast<gpio_num_t>(p.pin));
   gpio_set_intr_type(static_cast<gpio_num_t>(p.pin), GPIO_INTR_DISABLE);
@@ -207,8 +207,8 @@ void DeviceOSScope::detach(Pin& p) {
 
 // Poll first and attach an interrupt only to a provably slow pin, so a 26 MHz SPI clock is
 // detected in 1 ms and never gets an interrupt at all.
-void DeviceOSScope::classify(Pin& p) {
-#if DEVICEOS_SCOPE_PINS
+void AtomScope::classify(Pin& p) {
+#if ATOM_SCOPE_PINS
   const uint32_t transitions = pollBurst(p.pin, 1000);
   if (transitions >= 2 || !attach(p)) {
     p.mode = Fast;
@@ -219,8 +219,8 @@ void DeviceOSScope::classify(Pin& p) {
 #endif
 }
 
-void DeviceOSScope::tick(Telemetry& telemetry, uint32_t now, uint32_t tickMs) {
-#if DEVICEOS_SCOPE_PINS
+void AtomScope::tick(Telemetry& telemetry, uint32_t now, uint32_t tickMs) {
+#if ATOM_SCOPE_PINS
   if (!started_) return;
   ++ticks_;
   const bool periodic = ticks_ % 20 == 0;  // about every 2 s at 100 ms ticks
@@ -276,7 +276,7 @@ void DeviceOSScope::tick(Telemetry& telemetry, uint32_t now, uint32_t tickMs) {
 }
 
 // One "io" record per kPinsPerRow pins, all stamped with the same time.
-void DeviceOSScope::emit(Telemetry& telemetry, uint64_t levels) {
+void AtomScope::emit(Telemetry& telemetry, uint64_t levels) {
   char field[16];
   for (uint8_t start = 0; start < count_; start += kPinsPerRow) {
     TelemetryRecord row = telemetry.record("io");
@@ -290,4 +290,4 @@ void DeviceOSScope::emit(Telemetry& telemetry, uint64_t levels) {
   }
 }
 
-}  // namespace deviceos
+}  // namespace atom

@@ -1,4 +1,4 @@
-// DeviceOSTelemetry.h — platform-independent telemetry core: spans, logs and sensor records
+// AtomTelemetry.h — platform-independent telemetry core: spans, logs and sensor records
 // buffered in bounded RAM ring buffers and packed into "telemetry" WebSocket frames.
 //
 // The record call-site API (log("ch").set("a", x).set("b", y); committing at the end of the
@@ -7,10 +7,10 @@
 // Copyright (c) 2026 Hugh Phan.
 //
 // Uses only std types so it can be host-tested; the Arduino wiring (millis, random ids, heap,
-// Wi-Fi stats) lives in DeviceOSClient.
+// Wi-Fi stats) lives in AtomClient.
 
-#ifndef DEVICE_OS_TELEMETRY_H
-#define DEVICE_OS_TELEMETRY_H
+#ifndef ATOM_TELEMETRY_H
+#define ATOM_TELEMETRY_H
 
 #include <cstddef>
 #include <cstdint>
@@ -20,9 +20,9 @@
 #include <utility>
 #include <vector>
 
-#include "DeviceOSProtocol.h"
+#include "AtomProtocol.h"
 
-namespace deviceos {
+namespace atom {
 
 enum class LogLevel { Debug, Info, Warn, Error };
 enum class SpanStatus { Unset, Ok, Error };
@@ -209,6 +209,6 @@ class Telemetry {
   TelemetryRing records_;
 };
 
-}  // namespace deviceos
+}  // namespace atom
 
-#endif  // DEVICE_OS_TELEMETRY_H
+#endif  // ATOM_TELEMETRY_H

@@ -24,7 +24,7 @@
         isBinaryContentType,
         isSystemEvent,
     } from '@/lib/format';
-    import type { DeviceEvent } from '@/types/deviceos';
+    import type { DeviceEvent } from '@/types/atom';
 
     interface Props {
         events: DeviceEvent[];

@@ -1,11 +1,11 @@
-#ifndef DEVICE_OS_WIFI_H
-#define DEVICE_OS_WIFI_H
+#ifndef ATOM_WIFI_H
+#define ATOM_WIFI_H
 
 #include <Arduino.h>
 
 #include <functional>
 
-#include "DeviceOSConfig.h"
+#include "AtomConfig.h"
 
 #if defined(ESP32)
 #include <DNSServer.h>
@@ -16,30 +16,30 @@
 #endif
 
 #if defined(ESP32) || defined(ESP8266)
-#define DEVICEOS_HAS_WIFI 1
+#define ATOM_HAS_WIFI 1
 #endif
 
-namespace deviceos {
+namespace atom {
 
-struct DeviceOSCliHooks {
+struct AtomCliHooks {
   std::function<bool(const String& name, const String& data)> onPublish;
   std::function<bool()> isCloudConnected;
   std::function<void()> onCloudConfigChanged;
 };
 
-class DeviceOSWiFi {
+class AtomWiFi {
  public:
-  explicit DeviceOSWiFi(const char* nvsNamespace = "deviceos");
+  explicit AtomWiFi(const char* nvsNamespace = "atom");
 
   void begin(
-      const DeviceOSConfigData& defaults,
+      const AtomConfigData& defaults,
       bool autoStartPortalIfUnconfigured = true,
       bool enableSerialCli = true,
       Stream* cliStream = &Serial);
 
   void loop();
 
-  void setCliHooks(const DeviceOSCliHooks& hooks);
+  void setCliHooks(const AtomCliHooks& hooks);
 
   bool setWiFi(const String& ssid, const String& pass);
   bool setCloud(const String& url, const String& token);
@@ -56,14 +56,14 @@ class DeviceOSWiFi {
   // WiFi.begin() calls since boot.
   uint32_t connectAttempts() const { return connectAttempts_; }
 
-  const DeviceOSConfigData& config() const { return configData_; }
+  const AtomConfigData& config() const { return configData_; }
 
   void processCliLine(const String& line);
   void printStatus();
   void reboot();
 
  private:
-  void loadOrApplyDefaults(const DeviceOSConfigData& defaults);
+  void loadOrApplyDefaults(const AtomConfigData& defaults);
   void attemptWiFiConnect();
   void handleSerialCli();
   void printHelp();
@@ -72,9 +72,9 @@ class DeviceOSWiFi {
   String renderPortalHtml() const;
   static String htmlEscape(const String& raw);
 
-  DeviceOSConfig configStore_;
-  DeviceOSConfigData configData_;
-  DeviceOSCliHooks cliHooks_;
+  AtomConfig configStore_;
+  AtomConfigData configData_;
+  AtomCliHooks cliHooks_;
 
   bool portalActive_ = false;
   bool cliEnabled_ = true;
@@ -88,7 +88,7 @@ class DeviceOSWiFi {
   uint32_t pendingRebootAtMs_ = 0;
   uint32_t connectAttempts_ = 0;
 
-#ifdef DEVICEOS_HAS_WIFI
+#ifdef ATOM_HAS_WIFI
   uint32_t lastConnectAttemptMs_ = 0;
 #endif
 #ifdef ESP32
@@ -97,6 +97,6 @@ class DeviceOSWiFi {
 #endif
 };
 
-}  // namespace deviceos
+}  // namespace atom
 
-#endif  // DEVICE_OS_WIFI_H
+#endif  // ATOM_WIFI_H

@@ -1,4 +1,4 @@
-#include "DeviceOSSystem.h"
+#include "AtomSystem.h"
 
 #include <sys/time.h>
 
@@ -12,7 +12,7 @@
 #include <user_interface.h>
 #endif
 
-namespace deviceos {
+namespace atom {
 
 namespace {
 
@@ -259,7 +259,7 @@ int64_t systemClockMs() {
 
 std::map<std::string, DeviceValue> systemDescription() {
   std::map<std::string, DeviceValue> sys;
-  sys["sdk_version"] = DeviceValue(DEVICEOS_SDK_VERSION);
+  sys["sdk_version"] = DeviceValue(ATOM_SDK_VERSION);
 #if defined(ESP32)
   sys["platform"] = DeviceValue("esp32");
   sys["chip"] = DeviceValue(ESP.getChipModel());
@@ -281,4 +281,4 @@ std::map<std::string, DeviceValue> systemDescription() {
   return sys;
 }
 
-}  // namespace deviceos
+}  // namespace atom

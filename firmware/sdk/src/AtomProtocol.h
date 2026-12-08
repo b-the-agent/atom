@@ -1,12 +1,12 @@
-#ifndef DEVICE_OS_PROTOCOL_H
-#define DEVICE_OS_PROTOCOL_H
+#ifndef ATOM_PROTOCOL_H
+#define ATOM_PROTOCOL_H
 
 #include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
 
-namespace deviceos {
+namespace atom {
 
 enum class ValueType {
   Null,
@@ -350,6 +350,6 @@ bool parseIncomingFrame(const std::string& json, IncomingFrame& out);
 // Prefix matcher mirroring Go eventbus.MatchPrefix.
 bool matchEventPrefix(const std::string& prefix, const std::string& name);
 
-}  // namespace deviceos
+}  // namespace atom
 
-#endif  // DEVICE_OS_PROTOCOL_H
+#endif  // ATOM_PROTOCOL_H

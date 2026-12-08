@@ -7,24 +7,24 @@
 // Slow pins are edge-counted by a tiny ISR; fast pins never get one and are measured by a 1 ms
 // poll burst instead. Supported on ESP32, ESP32-S3 and ESP32-C3; elsewhere it finds no pins.
 
-#ifndef DEVICE_OS_SCOPE_H
-#define DEVICE_OS_SCOPE_H
+#ifndef ATOM_SCOPE_H
+#define ATOM_SCOPE_H
 
 #include <Arduino.h>
 
-#include "DeviceOSTelemetry.h"
+#include "AtomTelemetry.h"
 
-#ifndef DEVICEOS_SCOPE_MAX_PINS
+#ifndef ATOM_SCOPE_MAX_PINS
 #ifdef ARDUINO_ARCH_ESP32
-#define DEVICEOS_SCOPE_MAX_PINS 16
+#define ATOM_SCOPE_MAX_PINS 16
 #else
-#define DEVICEOS_SCOPE_MAX_PINS 1  // unsupported here; keep the unused table small
+#define ATOM_SCOPE_MAX_PINS 1  // unsupported here; keep the unused table small
 #endif
 #endif
 
-namespace deviceos {
+namespace atom {
 
-class DeviceOSScope {
+class AtomScope {
  public:
   // True on chips whose GPIO registers scope() knows how to read.
   static bool supported();
@@ -61,7 +61,7 @@ class DeviceOSScope {
   void detach(Pin& p);
   void emit(Telemetry& telemetry, uint64_t levels);
 
-  Pin pins_[DEVICEOS_SCOPE_MAX_PINS];
+  Pin pins_[ATOM_SCOPE_MAX_PINS];
   uint8_t count_ = 0;
   uint64_t mask_ = 0;
   uint64_t levels_ = 0;
@@ -71,6 +71,6 @@ class DeviceOSScope {
   bool started_ = false;
 };
 
-}  // namespace deviceos
+}  // namespace atom
 
-#endif  // DEVICE_OS_SCOPE_H
+#endif  // ATOM_SCOPE_H

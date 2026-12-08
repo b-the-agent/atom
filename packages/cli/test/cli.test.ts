@@ -79,7 +79,7 @@ async function execCli(
   let stderr = '';
   const code = await runCli(argv, {
     env: {
-      DEVICEOS_CONFIG: configPath,
+      ATOM_CONFIG: configPath,
       NO_COLOR: '1',
       ...extraOpts.env,
     },
@@ -96,7 +96,7 @@ async function execCli(
 }
 
 beforeAll(async () => {
-  tmpDir = await mkdtemp(join(tmpdir(), 'deviceos-cli-test-'));
+  tmpDir = await mkdtemp(join(tmpdir(), 'atom-cli-test-'));
   configPath = join(tmpDir, 'config.json');
 
   server = Bun.serve({
@@ -484,7 +484,7 @@ describe('CLI config, login, status, tokens', () => {
     const pathRes = await execCli(['config', 'path']);
     expect(pathRes.stdout.trim()).toBe(configPath);
 
-    // Env var precedence: ATOM_URL / ATOM_TOKEN override config, DEVICEOS_* fallback works
+    // Env var precedence: ATOM_URL / ATOM_TOKEN override config
     const atomEnv = await execCli(['config', 'show', '--json'], {
       env: {
         ATOM_CONFIG: configPath,
@@ -495,17 +495,6 @@ describe('CLI config, login, status, tokens', () => {
     expect(atomEnv.code).toBe(0);
     expect(JSON.parse(atomEnv.stdout).url).toBe('http://atom.local:9000');
     expect(JSON.parse(atomEnv.stdout).source.url).toBe('env');
-
-    const fallbackEnv = await execCli(['config', 'show', '--json'], {
-      env: {
-        DEVICEOS_CONFIG: configPath,
-        DEVICEOS_URL: 'http://legacy.local:8080',
-        DEVICEOS_TOKEN: 'legacy_tok_1234',
-      },
-    });
-    expect(fallbackEnv.code).toBe(0);
-    expect(JSON.parse(fallbackEnv.stdout).url).toBe('http://legacy.local:8080');
-    expect(JSON.parse(fallbackEnv.stdout).source.token).toBe('env');
   });
 
   it('reports server status and manages tokens', async () => {
@@ -880,7 +869,7 @@ describe('CLI serial & virtual-device', () => {
       {
         spawnImpl: async (cmd) => {
           capturedCmd = cmd;
-          return { exitCode: 0, stdout: '[DeviceOS] Saved Wi-Fi SSID: MyNet\n', stderr: '' };
+          return { exitCode: 0, stdout: '[Atom] Saved Wi-Fi SSID: MyNet\n', stderr: '' };
         },
       },
     );

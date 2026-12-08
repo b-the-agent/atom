@@ -2,7 +2,7 @@
   "name": "web-lightbulb",
   "version": "0.1.0",
   "private": true,
-  "description": "A web page that shows and flips the CYD light switch through the DIY DeviceOS TypeScript SDK.",
+  "description": "A web page that shows and flips the CYD light switch through the DIY Atom TypeScript SDK.",
   "type": "module",
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js"
@@ -11,6 +11,6 @@
     "node": ">=22.0.0"
   },
   "dependencies": {
-    "@diy-deviceos/sdk": "file:../../packages/sdk"
+    "@atom/sdk": "file:../../packages/sdk"
   }
 }

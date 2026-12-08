@@ -1,13 +1,13 @@
 #include <Arduino.h>
-#include <DeviceOS.h>
+#include <Atom.h>
 #include <TFT_eSPI.h>
 
 #ifndef FIRMWARE_VERSION
 #define FIRMWARE_VERSION "0.2.1"
 #endif
 
-#ifndef DEVICEOS_SERVER_URL
-#define DEVICEOS_SERVER_URL "https://atom.raygen.dev"
+#ifndef ATOM_SERVER_URL
+#define ATOM_SERVER_URL "https://atom.raygen.dev"
 #endif
 
 namespace {
@@ -45,7 +45,7 @@ CydRgbLed statusLed;
 // Once online the LED mirrors the display color; the system still shows connection trouble.
 LEDStatus ledColor(RGB_COLOR_BLACK);
 
-DeviceOS device;
+Atom device;
 TFT_eSPI tft;
 
 int lightLevel = 0;
@@ -280,7 +280,7 @@ void updateBootButton() {
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println(F("\n[CYD] Booting ESP32-2432S028R DeviceOS Example..."));
+  Serial.println(F("\n[CYD] Booting ESP32-2432S028R Atom Example..."));
 
   pinMode(kPinTftBacklight, OUTPUT);
   pinMode(kPinLdr, INPUT);
@@ -297,17 +297,17 @@ void setup() {
   device.variable("light", &lightLevel);
   device.variable("led_state", &ledState);
   device.variable("display_color", &displayColor);
-  device.variable("rssi", []() -> DeviceOSValue {
-    return DeviceOSValue(static_cast<int>(device.wifi().rssi()));
+  device.variable("rssi", []() -> AtomValue {
+    return AtomValue(static_cast<int>(device.wifi().rssi()));
   });
-  device.variable("free_heap", []() -> DeviceOSValue {
-    return DeviceOSValue(static_cast<uint32_t>(ESP.getFreeHeap()));
+  device.variable("free_heap", []() -> AtomValue {
+    return AtomValue(static_cast<uint32_t>(ESP.getFreeHeap()));
   });
-  device.variable("uptime_s", []() -> DeviceOSValue {
-    return DeviceOSValue(static_cast<uint32_t>(millis() / 1000));
+  device.variable("uptime_s", []() -> AtomValue {
+    return AtomValue(static_cast<uint32_t>(millis() / 1000));
   });
 
-  // Remote functions callable from the DeviceOS dashboard / REST API / SDK.
+  // Remote functions callable from the Atom console / REST API / SDK.
   device.function("rgb", [](const String& arg) -> int {
     Serial.print(F("[CYD] fn rgb("));
     Serial.print(arg);
@@ -334,7 +334,7 @@ void setup() {
   });
 
   // Subscribe to global Event Bus prefix "cyd/".
-  device.subscribe("cyd/", [](const DeviceOSEvent& ev) {
+  device.subscribe("cyd/", [](const AtomEvent& ev) {
     Serial.printf("[CYD] Event %s: %s\n", ev.name.c_str(), ev.data.c_str());
     if (ev.name == "cyd/led" || ev.name == "cyd/rgb") {
       setRgbColor(String(ev.data.c_str()));
@@ -342,17 +342,17 @@ void setup() {
   });
 
   device.onConnected([]() {
-    Serial.println(F("[CYD] Connected to DeviceOS Cloud!"));
+    Serial.println(F("[CYD] Connected to Atom!"));
     setRgbColor("green");
     device.publish("cyd/online", "ready");
   });
 
   device.onDisconnected([]() {
-    Serial.println(F("[CYD] Disconnected from DeviceOS Cloud."));
+    Serial.println(F("[CYD] Disconnected from Atom."));
     setRgbColor("red");
   });
 
-  device.onOtaProgress([](const DeviceOSOtaProgress& p) {
+  device.onOtaProgress([](const AtomOtaProgress& p) {
     Serial.printf(
         "[CYD] OTA #%lld (v%s): %s %d%% %s\n",
         static_cast<long long>(p.deploymentId),
@@ -362,9 +362,9 @@ void setup() {
         p.error.c_str());
   });
 
-  DeviceOSOptions opts;
+  AtomOptions opts;
   opts.firmwareVersion = FIRMWARE_VERSION;
-  opts.defaultServerUrl = DEVICEOS_SERVER_URL;
+  opts.defaultServerUrl = ATOM_SERVER_URL;
   opts.defaultDeviceName = "esp32-cyd";
   opts.autoStartPortalIfUnconfigured = true;
   opts.enableSerialCli = true;

@@ -15,7 +15,7 @@
     import { Textarea } from '@ui-sdk/svelte/textarea';
     import SuggestField from '@/components/SuggestField.svelte';
     import { uploadFirmwareRelease } from '@/lib/api';
-    import type { FirmwareRelease } from '@/types/deviceos';
+    import type { FirmwareRelease } from '@/types/atom';
 
     interface Props {
         open: boolean;

@@ -2,7 +2,7 @@ import type {
   DeviceEvent,
   FirmwareRelease,
   TokenScope,
-} from '@diy-deviceos/sdk';
+} from '@atom/sdk';
 import { getFlag, hasFlag } from '../args.js';
 import type { CommandContext } from '../context.js';
 import {

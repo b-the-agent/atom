@@ -1,6 +1,6 @@
 # ESP32 CYD Light Switch (`esp32-cyd-switch`)
 
-A full-screen tap-on / tap-off Light Switch firmware for the **ESP32-2432S028R (Cheap Yellow Display)** connected to **DeviceOS Cloud** with touchscreen control, remote functions, Event Bus integration, and OTA updates.
+A full-screen tap-on / tap-off Light Switch firmware for the **ESP32-2432S028R (Cheap Yellow Display)** connected to **Atom** with touchscreen control, remote functions, Event Bus integration, and OTA updates.
 
 ## Features
 

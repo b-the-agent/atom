@@ -1,6 +1,6 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
-import type { OtaDeployment, OtaStatusEvent } from '@diy-deviceos/sdk';
+import type { OtaDeployment, OtaStatusEvent } from '@atom/sdk';
 import { getFlag, hasFlag } from '../args.js';
 import type { CommandContext } from '../context.js';
 import {

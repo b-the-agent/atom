@@ -1,15 +1,15 @@
-# DeviceOS C++ Firmware Super SDK
+# Atom C++ Firmware SDK
 
-A Particle-inspired C++ firmware SDK for **PlatformIO**, **ESP32**, and **Arduino** that connects microcontrollers to the **DIY DeviceOS** cloud over a single persistent WebSocket (`/api/v1/ws`).
+A Particle-inspired C++ firmware SDK for **PlatformIO**, **ESP32**, and **Arduino** that connects microcontrollers to the **Atom** cloud over a single persistent WebSocket (`/api/v1/ws`).
 
 ## Features
 
-- **Single umbrella header**: `#include <DeviceOS.h>`
+- **Single umbrella header**: `#include <Atom.h>`
 - **Cloud Variables**: Bind `int*`, `float*`, `double*`, `bool*`, `String*`, or C++ lambdas via `device.variable(...)`, or push ad-hoc updates with `device.setVariable(...)`. Automatically synced on `device.hello` and periodic intervals.
 - **Remote Functions**: Register `device.function("rgb", [](const String& arg) -> int { ... })` — declared in `device.hello` and invoked remotely in real time.
 - **Global Event Bus**: `device.publish(name, data)` and `device.subscribe(prefix, cb)` with automatic resubscription after reconnects.
 - **NVS Credential Persistence**: Stores `wifi_ssid`, `wifi_pass`, `server_url`, `device_token`, `fleet`, and `device_name` in ESP32 `Preferences` (with clean `#ifdef ESP32` fallback for other Arduino targets).
-- **Wi-Fi Captive Setup Portal**: Launches `DeviceOS-Setup-XXXX` at `http://192.168.4.1` with Wi-Fi network scanning and credential form.
+- **Wi-Fi Captive Setup Portal**: Launches `Atom-Setup-XXXX` at `http://192.168.4.1` with Wi-Fi network scanning and credential form.
 - **Status LED**: Particle's status LED on a NeoPixel or a single-color LED you choose at `device.begin()`, with Particle's `RGB`, `LEDStatus` and `LEDSystemTheme` APIs.
 - **Built-in Serial CLI (115200 baud)**: `help`, `status`, `wifi scan`, `wifi set <ssid> <pass>`, `cloud set <url> <token>`, `portal`, `publish <name> <data>`, `reset`, `reboot`.
 
@@ -24,15 +24,15 @@ lib_deps =
 
 ### Arduino IDE
 
-Copy or symlink `firmware/sdk/` into your Arduino `libraries/DeviceOS/` folder and install `ArduinoJson` (^7), `WebSockets` (by Markus Sattler, ^2.6.1) and `Adafruit NeoPixel` (^1.12) from the Library Manager.
+Copy or symlink `firmware/sdk/` into your Arduino `libraries/Atom/` folder and install `ArduinoJson` (^7), `WebSockets` (by Markus Sattler, ^2.6.1) and `Adafruit NeoPixel` (^1.12) from the Library Manager.
 
 ## Quick Start
 
 ```cpp
 #include <Arduino.h>
-#include <DeviceOS.h>
+#include <Atom.h>
 
-DeviceOS device;
+Atom device;
 StatusNeoPixel statusLed(48);  // the status LED: the NeoPixel on GPIO48
 int lightLevel = 0;
 
@@ -44,11 +44,11 @@ void setup() {
     Serial.println("Remote call: " + arg);
     return 1;
   });
-  device.subscribe("demo/", [](const DeviceOSEvent& ev) {
+  device.subscribe("demo/", [](const AtomEvent& ev) {
     Serial.printf("Event %s = %s\n", ev.name.c_str(), ev.data.c_str());
   });
 
-  DeviceOSOptions opts;
+  AtomOptions opts;
   opts.firmwareVersion = "1.0.0";
   device.begin(statusLed, opts);
 }
@@ -108,7 +108,7 @@ Like Particle's, the LED runs on a system thread, so it keeps animating through 
 
 ## Particle-style Cloud and System API
 
-Version 1.1 implements the device side of [docs/protocol.md](../../docs/protocol.md) with the names Particle Device OS uses. `DeviceOS.h` brings Particle's constants (`PRIVATE`, `WITH_ACK`, `ContentType::JSON`, `NOW`, `cloud_status`, `RESET_REASON_*`, `SystemSleepConfiguration`, …) into scope and defines `Particle` and `System` as the sketch's `DeviceOS` client, so `Particle.publish(...)`, `System.reset()` and `device.publish(...)` are the same call. Define `DEVICEOS_NO_PARTICLE_ALIASES` before the include to turn the aliases off. There is no automatic mode: call `device.begin(statusLed, opts)` in `setup()` and `device.loop()` (or `Particle.process()`) in `loop()`.
+Version 1.1 implements the device side of [docs/protocol.md](../../docs/protocol.md) with the names Particle Device OS uses. `Atom.h` brings Particle's constants (`PRIVATE`, `WITH_ACK`, `ContentType::JSON`, `NOW`, `cloud_status`, `RESET_REASON_*`, `SystemSleepConfiguration`, …) into scope and defines `Particle` and `System` as the sketch's `Atom` client, so `Particle.publish(...)`, `System.reset()` and `device.publish(...)` are the same call. Define `ATOM_NO_PARTICLE_ALIASES` before the include to turn the aliases off. There is no automatic mode: call `device.begin(statusLed, opts)` in `setup()` and `device.loop()` (or `Particle.process()`) in `loop()`.
 
 ### Cloud (`Particle.*`)
 
@@ -120,7 +120,7 @@ Version 1.1 implements the device side of [docs/protocol.md](../../docs/protocol
 | `keepAlive(seconds)`, `getKeepAlive()` | 5–3600 s, sent as a `keepalive` frame now and after every reconnect. Otherwise the client pings every `keepalive_s` from the server (falling back to `heartbeatIntervalMs`). The ping→pong time is the vitals round trip. |
 | `maxEventDataSize()`, `maxVariableValueSize()`, `maxFunctionArgumentSize()` | From the server's `limits`; negative while disconnected. |
 | `publish(name, data, ttl, flags)`, `publish(name, data, ContentType::JSON)`, `publish(name, bytes, size, ContentType::BINARY)` | Also `PRIVATE`, `WITH_ACK` and an ack callback `(bool ok, const String& error)` that runs once: on `publish.ack`, after 20 s with `"timeout"`, or on disconnect. Binary, JPEG and PNG data go out as base64. Returns `false` when offline, for names over 64 bytes or starting with `atom/`, for data over 16384 bytes (after base64), for more than 8 outstanding acks, and beyond the server's rate limit of 4 at once and 1 per second (counted as `rate_limited` in vitals). |
-| `subscribe(prefix, handler)` | Handlers may take `(const DeviceOSEvent&)` (with `ev.contentType`), `(const char* name, const char* data)`, or `(name, data, size, ContentType)`, which receives decoded bytes for binary types. |
+| `subscribe(prefix, handler)` | Handlers may take `(const AtomEvent&)` (with `ev.contentType`), `(const char* name, const char* data)`, or `(name, data, size, ContentType)`, which receives decoded bytes for binary types. |
 | `variable(...)`, `function(...)` | Names over 64 bytes are refused. `device.hello` now reports each variable's type (`bool`, `int`, `double`, `string`), and a cloud `variable.get` calls the getter right then, so computed variables are read live. The periodic change-only `variable.set` sync is unchanged. |
 | `syncTime()`, `syncTimePending()`, `syncTimeDone()`, `timeSyncedLast()`, `timeSyncedLast(time_t&)` | Sets the system clock (`settimeofday`) from the `time` reply, corrected by half the round trip. The clock is also set from `server_time_ms` on every connect. Both fire `time_changed`. |
 | `publishVitals(NOW)`, `publishVitals(0)`, `publishVitals(seconds)`, `onPowerVitals(cb)` | `NOW` sends once; `0` sends once and stops the periodic send; `n` sends now and every `n` s. Vitals also go out on connect and on the `vitals` command, with heap, uptime, reset reason, longest loop gap, RSSI with strength and quality, SSID, IP, gateway, Wi-Fi and cloud attempts and disconnects, ping round trip, and publishes sent and rate limited. Fill `power` (source, battery charge and state) from `onPowerVitals`. |
@@ -195,7 +195,7 @@ device.scope();
 device.begin(statusLed, opts);
 ```
 
-Slow pins are counted by a small edge interrupt. A pin toggling faster than about 1 kHz never gets one: a 1 ms poll burst measures it instead, every 2 s, so a 40 MHz SPI clock is safe. A pin the sketch already gave an `attachInterrupt()` handler keeps it; scope() measures that pin by polling only. Rows go out when a pin changes, at most every 250 ms, and every 6.4 s otherwise; a buffer that fills to half flushes early. Sampling runs every `scopeTickMs` (100 ms) from `loop()`. Supported on ESP32, ESP32-S3 and ESP32-C3, for up to 16 pins (`-DDEVICEOS_SCOPE_MAX_PINS=…`). On ESP8266 it logs a warning and does nothing.
+Slow pins are counted by a small edge interrupt. A pin toggling faster than about 1 kHz never gets one: a 1 ms poll burst measures it instead, every 2 s, so a 40 MHz SPI clock is safe. A pin the sketch already gave an `attachInterrupt()` handler keeps it; scope() measures that pin by polling only. Rows go out when a pin changes, at most every 250 ms, and every 6.4 s otherwise; a buffer that fills to half flushes early. Sampling runs every `scopeTickMs` (100 ms) from `loop()`. Supported on ESP32, ESP32-S3 and ESP32-C3, for up to 16 pins (`-DATOM_SCOPE_MAX_PINS=…`). On ESP8266 it logs a warning and does nothing.
 
 ### Options
 
@@ -210,15 +210,15 @@ Slow pins are counted by a small edge interrupt. A pin toggling faster than abou
 | `telemetryMaxFrameBytes` | 6000 / 3072 | Largest `telemetry` frame; bigger backlogs are split. |
 | `scopeTickMs` | `100` | `scope()` sampling period. |
 
-Buffered items are stored as compact JSON (about 120 bytes for a `sys` record, 60–220 bytes for a log, 170–250 bytes for a span), so completely full buffers cost about 20 KB of heap on ESP32 and about 8 KB on ESP8266; while connected the buffers are emptied every flush, and sent items free their memory. The flush sends at most one frame per `loop()` pass. On ESP8266 each TLS write waits for the server's ACK, so expect one round trip of `loop()` latency per frame (normally one frame every few seconds). Override the capacities in `DeviceOSOptions`, or change the compile-time defaults with `-DDEVICEOS_TELEMETRY_SPANS=…`, `DEVICEOS_TELEMETRY_LOGS`, `DEVICEOS_TELEMETRY_RECORDS` and `DEVICEOS_TELEMETRY_FRAME_BYTES`.
+Buffered items are stored as compact JSON (about 120 bytes for a `sys` record, 60–220 bytes for a log, 170–250 bytes for a span), so completely full buffers cost about 20 KB of heap on ESP32 and about 8 KB on ESP8266; while connected the buffers are emptied every flush, and sent items free their memory. The flush sends at most one frame per `loop()` pass. On ESP8266 each TLS write waits for the server's ACK, so expect one round trip of `loop()` latency per frame (normally one frame every few seconds). Override the capacities in `AtomOptions`, or change the compile-time defaults with `-DATOM_TELEMETRY_SPANS=…`, `ATOM_TELEMETRY_LOGS`, `ATOM_TELEMETRY_RECORDS` and `ATOM_TELEMETRY_FRAME_BYTES`.
 
 ### Host tests
 
 ```sh
 curl -sL -o /tmp/ArduinoJson.h https://github.com/bblanchon/ArduinoJson/releases/download/v7.4.2/ArduinoJson-v7.4.2.h
-g++ -std=c++17 -Wall -Wextra -I/tmp -Isrc test/test_protocol.cpp src/DeviceOSProtocol.cpp -o /tmp/test_protocol && /tmp/test_protocol
-g++ -std=c++17 -Wall -Wextra -I/tmp -Isrc test/test_telemetry.cpp src/DeviceOSTelemetry.cpp src/DeviceOSProtocol.cpp -o /tmp/test_telemetry && /tmp/test_telemetry
-g++ -std=c++17 -Wall -Wextra -Isrc test/test_led.cpp src/DeviceOSLed.cpp -o /tmp/test_led && /tmp/test_led
+g++ -std=c++17 -Wall -Wextra -I/tmp -Isrc test/test_protocol.cpp src/AtomProtocol.cpp -o /tmp/test_protocol && /tmp/test_protocol
+g++ -std=c++17 -Wall -Wextra -I/tmp -Isrc test/test_telemetry.cpp src/AtomTelemetry.cpp src/AtomProtocol.cpp -o /tmp/test_telemetry && /tmp/test_telemetry
+g++ -std=c++17 -Wall -Wextra -Isrc test/test_led.cpp src/AtomLed.cpp -o /tmp/test_led && /tmp/test_led
 ```
 
 ## Credits

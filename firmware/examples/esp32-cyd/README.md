@@ -1,6 +1,6 @@
-# ESP32 CYD (ESP32-2432S028R) — DeviceOS Example
+# ESP32 CYD (ESP32-2432S028R) — Atom Example
 
-Ready-to-flash PlatformIO project demonstrating the **DeviceOS C++ Firmware Super SDK** on the Cheap Yellow Display (`ESP32-2432S028R`).
+Ready-to-flash PlatformIO project demonstrating the **Atom C++ firmware SDK** on the Cheap Yellow Display (`ESP32-2432S028R`).
 
 ## Hardware Features
 
@@ -32,7 +32,7 @@ The `rgb` remote function (and `cyd/rgb` / `cyd/led` events) accepts:
 pio run
 ```
 
-To configure credentials over Serial (115200 baud) or via the `DeviceOS-Setup-XXXX` captive portal (`http://192.168.4.1`):
+To configure credentials over Serial (115200 baud) or via the `Atom-Setup-XXXX` captive portal (`http://192.168.4.1`):
 
 ```text
 wifi set <ssid> <password>

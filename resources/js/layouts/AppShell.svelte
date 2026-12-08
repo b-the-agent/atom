@@ -18,7 +18,7 @@
     import Logo from '@/components/Logo.svelte';
     import Status, { connectionLabel, connectionTone } from '@/components/Status.svelte';
     import Tip from '@/components/Tip.svelte';
-    import type { Auth, ConnectionState } from '@/types/deviceos';
+    import type { Auth, ConnectionState } from '@/types/atom';
 
     interface Props {
         active: NavId | 'settings';

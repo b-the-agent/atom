@@ -3,7 +3,7 @@
     import { Button } from '@ui-sdk/svelte/button';
     import { untrack } from 'svelte';
     import AuthLayout from '@/layouts/AuthLayout.svelte';
-    import type { Auth } from '@/types/deviceos';
+    import type { Auth } from '@/types/atom';
 
     interface AuthorizationRequest {
         response_type: string;

@@ -1,12 +1,12 @@
-#ifndef DEVICE_OS_STATUS_DISPLAYS_H
-#define DEVICE_OS_STATUS_DISPLAYS_H
+#ifndef ATOM_STATUS_DISPLAYS_H
+#define ATOM_STATUS_DISPLAYS_H
 
 #include <Adafruit_NeoPixel.h>
 #include <Arduino.h>
 
-#include "DeviceOSLed.h"
+#include "AtomLed.h"
 
-namespace deviceos {
+namespace atom {
 
 // The status LED on one NeoPixel (WS2812 or compatible).
 class StatusNeoPixel : public StatusDisplay {
@@ -45,6 +45,6 @@ class StatusMonoLed : public StatusDisplay {
   bool activeLow_;
 };
 
-}  // namespace deviceos
+}  // namespace atom
 
-#endif  // DEVICE_OS_STATUS_DISPLAYS_H
+#endif  // ATOM_STATUS_DISPLAYS_H

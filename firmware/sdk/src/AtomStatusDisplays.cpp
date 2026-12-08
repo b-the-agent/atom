@@ -1,8 +1,8 @@
-#include "DeviceOSStatusDisplays.h"
+#include "AtomStatusDisplays.h"
 
 #include <algorithm>
 
-namespace deviceos {
+namespace atom {
 
 StatusNeoPixel::StatusNeoPixel(int16_t pin, uint16_t index, uint16_t count, neoPixelType type)
     : own_(count, pin, type), strip_(own_), index_(index) {}
@@ -29,4 +29,4 @@ void StatusMonoLed::show(uint8_t r, uint8_t g, uint8_t b) {
   analogWrite(pin_, activeLow_ ? 255 - level : level);
 }
 
-}  // namespace deviceos
+}  // namespace atom

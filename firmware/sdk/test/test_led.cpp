@@ -1,9 +1,9 @@
-#include "DeviceOSLed.h"
+#include "AtomLed.h"
 
 #include <cassert>
 #include <iostream>
 
-using namespace deviceos;
+using namespace atom;
 
 namespace {
 
@@ -166,7 +166,7 @@ void testDisplayOnlyRedrawsOnChange() {
 }  // namespace
 
 int main() {
-  std::cout << "DeviceOSLed tests\n";
+  std::cout << "AtomLed tests\n";
   led.begin(display);
   testUserStatusSharesTheLedByPriority();
   testNewestStatusWinsAtEqualPriority();

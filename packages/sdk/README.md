@@ -1,13 +1,13 @@
-# `@diy-deviceos/sdk`
+# `@atom/sdk`
 
-Zero-dependency TypeScript client for **DIY DeviceOS**, for apps that work with your devices: dashboards, control panels, data pipelines, and other services. It runs in **Node 22+**, **Bun**, and **Browsers**.
+Zero-dependency TypeScript client for **Atom**, for apps that work with your devices: dashboards, control panels, data pipelines, and other services. It runs in **Node 22+**, **Bun**, and **Browsers**.
 
 Devices themselves run the C++ firmware SDK in [`firmware/sdk`](../../firmware/sdk), built with PlatformIO. That is where OTA updates, Wi-Fi provisioning, and the device side of variables and functions live. Start from the examples in [`firmware/examples`](../../firmware/examples).
 
 ## Installation
 
 ```bash
-bun add @diy-deviceos/sdk
+bun add @atom/sdk
 ```
 
 Zero runtime dependencies: relies on standard `fetch`, `WebSocket`, and `AbortController`, with optional `fetchImpl` and `WebSocketImpl` injection for custom runtimes or tests.
@@ -17,9 +17,9 @@ Authenticate with an app token (`atom tokens create my-app --scope fleet`), not 
 ## Quick Start (Node 22+, Bun, or Browser)
 
 ```ts
-import { DeviceOS } from '@diy-deviceos/sdk';
+import { Atom } from '@atom/sdk';
 
-const os = new DeviceOS({
+const os = new Atom({
   baseUrl: 'http://localhost:8080',
   token: process.env.ATOM_TOKEN!,
 });
@@ -133,15 +133,15 @@ unsubOta();
 
 ## Error Handling
 
-Non-2xx HTTP responses throw `DeviceOSError` with `status`, `body`, and optional `code`:
+Non-2xx HTTP responses throw `AtomError` with `status`, `body`, and optional `code`:
 
 ```ts
-import { DeviceOSError } from '@diy-deviceos/sdk';
+import { AtomError } from '@atom/sdk';
 
 try {
   await os.functions.call(deviceId, 'reboot');
 } catch (err) {
-  if (err instanceof DeviceOSError && err.status === 503) {
+  if (err instanceof AtomError && err.status === 503) {
     console.error('Device is offline');
   }
 }
@@ -152,9 +152,9 @@ try {
 `connectDevice` connects a process as a device with a device token, so you can test apps and event flows without hardware. It is not a device runtime: it has no OTA updates or provisioning. Real devices should use the firmware SDK.
 
 ```ts
-import { DeviceOS } from '@diy-deviceos/sdk';
+import { Atom } from '@atom/sdk';
 
-const deviceClient = new DeviceOS({
+const deviceClient = new Atom({
   baseUrl: 'http://localhost:8080',
   token: deviceToken,
 });

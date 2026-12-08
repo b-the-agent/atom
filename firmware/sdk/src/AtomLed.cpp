@@ -1,14 +1,14 @@
-#include "DeviceOSLed.h"
+#include "AtomLed.h"
 
 #include <algorithm>
 
-#ifdef DEVICEOS_LED_LOCKED
+#ifdef ATOM_LED_LOCKED
 #define LED_GUARD std::lock_guard<std::recursive_mutex> guard(mutex_)
 #else
 #define LED_GUARD
 #endif
 
-namespace deviceos {
+namespace atom {
 
 namespace {
 
@@ -256,4 +256,4 @@ void LEDService::getTheme(LEDSystemTheme::Signal* signals) const {
   }
 }
 
-}  // namespace deviceos
+}  // namespace atom

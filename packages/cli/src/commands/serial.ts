@@ -1,5 +1,5 @@
 import { readdir } from 'node:fs/promises';
-import { DeviceOS, type VirtualDeviceFunctionHandler } from '@diy-deviceos/sdk';
+import { Atom, type VirtualDeviceFunctionHandler } from '@atom/sdk';
 import { getFlag, getFlags } from '../args.js';
 import type { CommandContext } from '../context.js';
 import { parseTypedValue } from '../resolve.js';
@@ -259,7 +259,7 @@ export async function runVirtualDeviceCommand(
     };
   }
 
-  const client = new DeviceOS({
+  const client = new Atom({
     baseUrl: ctx.config.url,
     token,
     ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),

@@ -5,7 +5,7 @@ import type {
     OtaStatusFrame,
     PresenceFrame,
     ServerFrame,
-} from '@/types/deviceos';
+} from '@/types/atom';
 import { currentTeamId } from '@/lib/session';
 
 export type TelemetrySocketOptions = {

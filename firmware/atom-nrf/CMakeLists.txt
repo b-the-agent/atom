@@ -30,7 +30,7 @@ target_sources(app PRIVATE
   src/shell.c
   src/atom/atom.cpp
   src/atom/mesh.cpp
-  ${ATOM_SDK}/DeviceOSProtocol.cpp
+  ${ATOM_SDK}/AtomProtocol.cpp
   src/particle/module_info.c
   src/particle/bootloader.c
 )

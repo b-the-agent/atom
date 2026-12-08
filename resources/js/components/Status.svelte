@@ -1,5 +1,5 @@
 <script lang="ts" module>
-    import type { ConnectionState, OtaStatus } from '@/types/deviceos';
+    import type { ConnectionState, OtaStatus } from '@/types/atom';
 
     export type Tone = 'live' | 'idle' | 'busy' | 'warn' | 'danger';
 

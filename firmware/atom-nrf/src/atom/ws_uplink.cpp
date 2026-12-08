@@ -42,7 +42,7 @@ WsUplink uplink;
 uint8_t ws_buf[2048];
 uint8_t rx_buf[2048];
 
-int open_tcp(const deviceos::ParsedServerURL &url)
+int open_tcp(const atom::ParsedServerURL &url)
 {
 	struct zsock_addrinfo hints = {};
 	struct zsock_addrinfo *res = nullptr;
@@ -75,7 +75,7 @@ int open_tcp(const deviceos::ParsedServerURL &url)
 /* One connection, start to finish. Returns when it drops. */
 void run_once(const std::string &server, const std::string &token)
 {
-	auto url = deviceos::parseServerUrl(server, token);
+	auto url = atom::parseServerUrl(server, token);
 	if (!url.valid) {
 		LOG_ERR("bad server URL: %s", url.error.c_str());
 		k_sleep(K_SECONDS(30));

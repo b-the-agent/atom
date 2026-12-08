@@ -1,10 +1,10 @@
 {
-  "name": "DeviceOS",
+  "name": "Atom",
   "version": "1.1.0",
-  "description": "DIY DeviceOS C++ Firmware Super SDK for ESP32 and Arduino — Particle-style cloud variables, remote functions, global event bus, Wi-Fi captive portal, NVS config, and Serial CLI.",
+  "description": "DIY Atom C++ Firmware Super SDK for ESP32 and Arduino — Particle-style cloud variables, remote functions, global event bus, Wi-Fi captive portal, NVS config, and Serial CLI.",
   "keywords": [
     "iot",
-    "deviceos",
+    "atom",
     "esp32",
     "arduino",
     "websocket",
@@ -14,7 +14,7 @@
   ],
   "authors": [
     {
-      "name": "DeviceOS"
+      "name": "Atom"
     }
   ],
   "license": "MIT",
@@ -26,7 +26,7 @@
     "espressif8266",
     "*"
   ],
-  "headers": "DeviceOS.h",
+  "headers": "Atom.h",
   "dependencies": {
     "bblanchon/ArduinoJson": "^7.0.0",
     "links2004/WebSockets": "^2.6.1",

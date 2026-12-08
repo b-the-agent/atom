@@ -3,9 +3,9 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@diy-deviceos/cli",
+      "name": "@atom/cli",
       "dependencies": {
-        "@diy-deviceos/sdk": "file:../sdk",
+        "@atom/sdk": "file:../sdk",
       },
       "devDependencies": {
         "@types/bun": "latest",
@@ -14,7 +14,7 @@
     },
   },
   "packages": {
-    "@diy-deviceos/sdk": ["@diy-deviceos/sdk@file:../sdk", { "devDependencies": { "@types/node": "^22.13.5", "typescript": "^5.9.3" } }],
+    "@atom/sdk": ["@atom/sdk@file:../sdk", { "devDependencies": { "@types/node": "^22.13.5", "typescript": "^5.9.3" } }],
 
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 

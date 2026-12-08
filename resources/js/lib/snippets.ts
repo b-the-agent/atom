@@ -19,8 +19,8 @@ framework = arduino
 ${target.extra.join('\n')}
 monitor_speed = 115200
 lib_deps =
-\t; Path to firmware/sdk in your diy-deviceos checkout
-\tsymlink://../diy-deviceos/firmware/sdk
+\t; Path to firmware/sdk in your Atom checkout
+\tsymlink://../atom/firmware/sdk
 \tbblanchon/ArduinoJson@^7
 \tlinks2004/WebSockets@^2.6.1
 build_flags =
@@ -68,9 +68,9 @@ export function firmwareMain({ serverUrl, token, variables = {}, functions = [] 
         : `  // Provision the device token over USB: atom serial provision --token <device-token>`;
 
     return `#include <Arduino.h>
-#include <DeviceOS.h>
+#include <Atom.h>
 
-DeviceOS device;
+Atom device;
 // The status LED. Set the pin (and pixel index) of your NeoPixel, or use StatusMonoLed(pin) for a single-color LED.
 StatusNeoPixel statusLed(48);
 ${globals}
@@ -81,11 +81,11 @@ void setup() {
 ${bindings}
 ${handlers}
 
-  DeviceOSOptions opts;
+  AtomOptions opts;
   opts.firmwareVersion = FIRMWARE_VERSION;
   opts.defaultServerUrl = "${serverUrl}";
 ${tokenLine}
-  // Wi-Fi: join the DeviceOS-Setup-XXXX portal on first boot, or set opts.defaultWifiSsid / defaultWifiPass.
+  // Wi-Fi: join the Atom-Setup-XXXX portal on first boot, or set opts.defaultWifiSsid / defaultWifiPass.
   device.begin(statusLed, opts);
 }
 

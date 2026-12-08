@@ -1,13 +1,13 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#include <DeviceOS.h>
+#include <Atom.h>
 
 #ifndef FIRMWARE_VERSION
 #define FIRMWARE_VERSION "0.2.0"
 #endif
 
-#ifndef DEVICEOS_SERVER_URL
-#define DEVICEOS_SERVER_URL "https://atom.raygen.dev"
+#ifndef ATOM_SERVER_URL
+#define ATOM_SERVER_URL "https://atom.raygen.dev"
 #endif
 
 namespace {
@@ -17,7 +17,7 @@ namespace {
 StatusMonoLed statusLed(LED_BUILTIN, true);
 LEDStatus light(RGB_COLOR_WHITE, LED_PATTERN_SOLID, LED_PRIORITY_IMPORTANT);
 
-DeviceOS device;
+Atom device;
 String stateStr = "off";
 
 // Every TLS write on the ESP8266 blocks until the server ACKs it (~1 RTT), so the
@@ -32,7 +32,7 @@ void setLight(bool on) {
 }
 
 // switch/state payloads look like {"state":"on","source":"touch"}.
-void handleSwitchState(const DeviceOSEvent& ev) {
+void handleSwitchState(const AtomEvent& ev) {
   JsonDocument doc;
   if (deserializeJson(doc, ev.data.c_str()) != DeserializationError::Ok) {
     return;
@@ -67,9 +67,9 @@ void setup() {
     light.setActive(false);
   });
 
-  DeviceOSOptions opts;
+  AtomOptions opts;
   opts.firmwareVersion = FIRMWARE_VERSION;
-  opts.defaultServerUrl = DEVICEOS_SERVER_URL;
+  opts.defaultServerUrl = ATOM_SERVER_URL;
   opts.defaultDeviceName = "esp8266-switch-led";
   opts.autoStartPortalIfUnconfigured = false;
   opts.enableSerialCli = true;

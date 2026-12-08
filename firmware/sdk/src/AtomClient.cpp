@@ -1,4 +1,4 @@
-#include "DeviceOSClient.h"
+#include "AtomClient.h"
 
 #include <algorithm>
 #include <cstring>
@@ -14,7 +14,7 @@
 #include <Ticker.h>
 #endif
 
-namespace deviceos {
+namespace atom {
 
 namespace {
 
@@ -79,28 +79,28 @@ void startLedThread(const StatusDisplay& display) {
 
 }  // namespace
 
-DeviceOSClient* DeviceOSClient::instance_ = nullptr;
+AtomClient* AtomClient::instance_ = nullptr;
 
-DeviceOSClient::DeviceOSClient() {
+AtomClient::AtomClient() {
   if (!instance_) {
     instance_ = this;
   }
 }
 
-DeviceOSClient::~DeviceOSClient() {
+AtomClient::~AtomClient() {
   if (instance_ == this) {
     instance_ = nullptr;
   }
 }
 
-DeviceOSClient& DeviceOSClient::instance() {
+AtomClient& AtomClient::instance() {
   if (!instance_) {
-    static DeviceOSClient fallback;
+    static AtomClient fallback;
   }
   return *instance_;
 }
 
-void DeviceOSClient::begin(StatusDisplay& statusDisplay, const DeviceOSOptions& options) {
+void AtomClient::begin(StatusDisplay& statusDisplay, const AtomOptions& options) {
   options_ = options;
   LEDService::instance().begin(statusDisplay);
   startLedThread(statusDisplay);
@@ -128,9 +128,9 @@ void DeviceOSClient::begin(StatusDisplay& statusDisplay, const DeviceOSOptions& 
   if (wifi_) {
     delete wifi_;
   }
-  wifi_ = new DeviceOSWiFi(options_.nvsNamespace);
+  wifi_ = new AtomWiFi(options_.nvsNamespace);
 
-  DeviceOSConfigData defaults;
+  AtomConfigData defaults;
   defaults.wifiSsid = options_.defaultWifiSsid;
   defaults.wifiPass = options_.defaultWifiPass;
   defaults.serverUrl = options_.defaultServerUrl;
@@ -138,7 +138,7 @@ void DeviceOSClient::begin(StatusDisplay& statusDisplay, const DeviceOSOptions& 
   defaults.fleet = options_.defaultFleet;
   defaults.deviceName = options_.defaultDeviceName;
 
-  DeviceOSCliHooks hooks;
+  AtomCliHooks hooks;
   hooks.onPublish = [this](const String& name, const String& data) {
     return this->publish(name, data);
   };
@@ -159,7 +159,7 @@ void DeviceOSClient::begin(StatusDisplay& statusDisplay, const DeviceOSOptions& 
   if (safeMode_) {
     if (options_.cliStream) {
       options_.cliStream->println(
-          F("[DeviceOS] Safe mode: application paused; cloud, OTA and commands only. "
+          F("[Atom] Safe mode: application paused; cloud, OTA and commands only. "
             "Send the reset command to leave."));
     }
     telemetry_.log(LogLevel::Warn, "safe mode");
@@ -170,7 +170,7 @@ void DeviceOSClient::begin(StatusDisplay& statusDisplay, const DeviceOSOptions& 
   }
 }
 
-void DeviceOSClient::loop() {
+void AtomClient::loop() {
   if (!wifi_) {
     return;
   }
@@ -270,23 +270,23 @@ void DeviceOSClient::loop() {
   }
 }
 
-void DeviceOSClient::connect() {
+void AtomClient::connect() {
   autoConnect_ = true;
 }
 
-void DeviceOSClient::disconnect(const CloudDisconnectOptions& options) {
+void AtomClient::disconnect(const CloudDisconnectOptions& options) {
   autoConnect_ = options.reconnect();
   closeCloud(options.graceful() ? "user" : nullptr, 0, options.graceful() ? options.timeout() : 0);
 }
 
-String DeviceOSClient::deviceID() const {
+String AtomClient::deviceID() const {
   if (!hasDeviceId_) {
     return "";
   }
   return String(std::to_string(deviceId_).c_str());
 }
 
-bool DeviceOSClient::keepAlive(unsigned seconds) {
+bool AtomClient::keepAlive(unsigned seconds) {
   if (seconds < static_cast<unsigned>(kMinKeepaliveS) ||
       seconds > static_cast<unsigned>(kMaxKeepaliveS)) {
     return false;
@@ -298,17 +298,17 @@ bool DeviceOSClient::keepAlive(unsigned seconds) {
   return true;
 }
 
-int DeviceOSClient::getKeepAlive() const {
+int AtomClient::getKeepAlive() const {
   return static_cast<int>(pingIntervalMs() / 1000);
 }
 
-uint32_t DeviceOSClient::pingIntervalMs() const {
+uint32_t AtomClient::pingIntervalMs() const {
   if (userKeepaliveS_ > 0) return static_cast<uint32_t>(userKeepaliveS_) * 1000;
   if (serverKeepaliveS_ > 0) return static_cast<uint32_t>(serverKeepaliveS_) * 1000;
   return options_.heartbeatIntervalMs;
 }
 
-int DeviceOSClient::publishVitals(int periodSeconds) {
+int AtomClient::publishVitals(int periodSeconds) {
   if (periodSeconds >= 0) {
     vitalsPeriodS_ = periodSeconds;
   }
@@ -319,7 +319,7 @@ int DeviceOSClient::publishVitals(int periodSeconds) {
   return particle::SYSTEM_ERROR_NONE;
 }
 
-bool DeviceOSClient::syncTime() {
+bool AtomClient::syncTime() {
   if (!wsConnected_) {
     return false;
   }
@@ -332,7 +332,7 @@ bool DeviceOSClient::syncTime() {
   return true;
 }
 
-Ledger DeviceOSClient::ledger(const char* name) {
+Ledger AtomClient::ledger(const char* name) {
   if (!name || !*name || std::strlen(name) > static_cast<size_t>(kMaxNameBytes)) {
     return Ledger();
   }
@@ -346,12 +346,12 @@ Ledger DeviceOSClient::ledger(const char* name) {
   return Ledger(this, key);
 }
 
-DeviceOSClient::LedgerState* DeviceOSClient::findLedger(const std::string& name) {
+AtomClient::LedgerState* AtomClient::findLedger(const std::string& name) {
   const auto it = ledgers_.find(name);
   return it == ledgers_.end() ? nullptr : &it->second;
 }
 
-bool DeviceOSClient::ledgerSet(
+bool AtomClient::ledgerSet(
     const std::string& name,
     const String& json,
     Ledger::SetMode mode,
@@ -382,7 +382,7 @@ bool DeviceOSClient::ledgerSet(
   return true;
 }
 
-void DeviceOSClient::flushLedger(const std::string& name, LedgerState& state) {
+void AtomClient::flushLedger(const std::string& name, LedgerState& state) {
   if (!state.hasPending || !wsConnected_) return;
   state.requestId = "l" + std::to_string(++nextId_);
   const std::string frame = buildLedgerSetFrame(
@@ -396,7 +396,7 @@ void DeviceOSClient::flushLedger(const std::string& name, LedgerState& state) {
 
 String Ledger::get() const {
   if (!client_) return "{}";
-  const DeviceOSClient::LedgerState* state = client_->findLedger(name_);
+  const AtomClient::LedgerState* state = client_->findLedger(name_);
   return state ? String(state->data.c_str()) : String("{}");
 }
 
@@ -406,51 +406,51 @@ bool Ledger::set(const String& json, SetMode mode, AckCallback onAck) {
 
 void Ledger::onSync(SyncCallback cb) {
   if (!client_) return;
-  DeviceOSClient::LedgerState* state = client_->findLedger(name_);
+  AtomClient::LedgerState* state = client_->findLedger(name_);
   if (state) state->onSync = std::move(cb);
 }
 
 int64_t Ledger::lastSynced() const {
-  const DeviceOSClient::LedgerState* state = client_ ? client_->findLedger(name_) : nullptr;
+  const AtomClient::LedgerState* state = client_ ? client_->findLedger(name_) : nullptr;
   return state ? state->lastSyncedMs : 0;
 }
 
 String Ledger::scope() const {
-  const DeviceOSClient::LedgerState* state = client_ ? client_->findLedger(name_) : nullptr;
+  const AtomClient::LedgerState* state = client_ ? client_->findLedger(name_) : nullptr;
   return state ? String(state->scope.c_str()) : String();
 }
 
 String Ledger::updatedAt() const {
-  const DeviceOSClient::LedgerState* state = client_ ? client_->findLedger(name_) : nullptr;
+  const AtomClient::LedgerState* state = client_ ? client_->findLedger(name_) : nullptr;
   return state ? String(state->updatedAt.c_str()) : String();
 }
 
-bool DeviceOSClient::variable(const String& key, int* ptr) {
+bool AtomClient::variable(const String& key, int* ptr) {
   if (!ptr || key.length() == 0) return false;
   return variable(key, [ptr]() -> DeviceValue { return DeviceValue(*ptr); });
 }
 
-bool DeviceOSClient::variable(const String& key, float* ptr) {
+bool AtomClient::variable(const String& key, float* ptr) {
   if (!ptr || key.length() == 0) return false;
   return variable(key, [ptr]() -> DeviceValue { return DeviceValue(*ptr); });
 }
 
-bool DeviceOSClient::variable(const String& key, double* ptr) {
+bool AtomClient::variable(const String& key, double* ptr) {
   if (!ptr || key.length() == 0) return false;
   return variable(key, [ptr]() -> DeviceValue { return DeviceValue(*ptr); });
 }
 
-bool DeviceOSClient::variable(const String& key, bool* ptr) {
+bool AtomClient::variable(const String& key, bool* ptr) {
   if (!ptr || key.length() == 0) return false;
   return variable(key, [ptr]() -> DeviceValue { return DeviceValue(*ptr); });
 }
 
-bool DeviceOSClient::variable(const String& key, String* ptr) {
+bool AtomClient::variable(const String& key, String* ptr) {
   if (!ptr || key.length() == 0) return false;
   return variable(key, [ptr]() -> DeviceValue { return DeviceValue(std::string(ptr->c_str())); });
 }
 
-bool DeviceOSClient::variable(const String& key, VariableGetter getter) {
+bool AtomClient::variable(const String& key, VariableGetter getter) {
   if (!getter || !nameFits(key, limits_.maxVariableName)) return false;
   VariableBinding binding;
   binding.getter = std::move(getter);
@@ -458,7 +458,7 @@ bool DeviceOSClient::variable(const String& key, VariableGetter getter) {
   return true;
 }
 
-bool DeviceOSClient::setVariable(const String& key, const DeviceValue& value) {
+bool AtomClient::setVariable(const String& key, const DeviceValue& value) {
   if (!nameFits(key, limits_.maxVariableName) ||
       jsonValueSize(value) > static_cast<size_t>(limits_.maxVariableValue)) {
     return false;
@@ -479,17 +479,17 @@ bool DeviceOSClient::setVariable(const String& key, const DeviceValue& value) {
   return true;
 }
 
-bool DeviceOSClient::function(const String& name, FunctionHandler handler) {
+bool AtomClient::function(const String& name, FunctionHandler handler) {
   if (!handler || !nameFits(name, limits_.maxFunctionName)) return false;
   functions_[std::string(name.c_str())] = std::move(handler);
   return true;
 }
 
-bool DeviceOSClient::nameFits(const String& name, int limit) const {
+bool AtomClient::nameFits(const String& name, int limit) const {
   return name.length() > 0 && name.length() <= static_cast<unsigned>(limit);
 }
 
-bool DeviceOSClient::publish(
+bool AtomClient::publish(
     const String& name,
     const String& data,
     const String& fleet,
@@ -501,13 +501,13 @@ bool DeviceOSClient::publish(
   return publishEvent(frame, isPrivate ? particle::PRIVATE : PublishFlags(), nullptr);
 }
 
-bool DeviceOSClient::publish(const String& name, PublishFlags flags, PublishAckCallback onAck) {
+bool AtomClient::publish(const String& name, PublishFlags flags, PublishAckCallback onAck) {
   PublishFrame frame;
   frame.name = name.c_str();
   return publishEvent(frame, flags, std::move(onAck));
 }
 
-bool DeviceOSClient::publish(
+bool AtomClient::publish(
     const String& name,
     const String& data,
     PublishFlags flags,
@@ -518,7 +518,7 @@ bool DeviceOSClient::publish(
   return publishEvent(frame, flags, std::move(onAck));
 }
 
-bool DeviceOSClient::publish(
+bool AtomClient::publish(
     const String& name,
     const String& data,
     int ttl,
@@ -534,7 +534,7 @@ bool DeviceOSClient::publish(
   return publishEvent(frame, flags, std::move(onAck));
 }
 
-bool DeviceOSClient::publish(
+bool AtomClient::publish(
     const String& name,
     const String& data,
     ContentType type,
@@ -547,7 +547,7 @@ bool DeviceOSClient::publish(
   return publishEvent(frame, flags, std::move(onAck));
 }
 
-bool DeviceOSClient::publish(
+bool AtomClient::publish(
     const String& name,
     const uint8_t* data,
     size_t size,
@@ -566,7 +566,7 @@ bool DeviceOSClient::publish(
   return publishEvent(frame, flags, std::move(onAck));
 }
 
-bool DeviceOSClient::publish(
+bool AtomClient::publish(
     const String& name,
     const char* data,
     size_t size,
@@ -576,7 +576,7 @@ bool DeviceOSClient::publish(
   return publish(name, reinterpret_cast<const uint8_t*>(data), size, type, flags, std::move(onAck));
 }
 
-bool DeviceOSClient::publishEvent(
+bool AtomClient::publishEvent(
     PublishFrame& frame,
     PublishFlags flags,
     PublishAckCallback onAck) {
@@ -614,7 +614,7 @@ bool DeviceOSClient::publishEvent(
   return true;
 }
 
-void DeviceOSClient::handlePublishAck(const AckFrame& ack) {
+void AtomClient::handlePublishAck(const AckFrame& ack) {
   for (auto it = pendingAcks_.begin(); it != pendingAcks_.end(); ++it) {
     if (it->id == ack.id) {
       PublishAckCallback cb = std::move(it->callback);
@@ -625,7 +625,7 @@ void DeviceOSClient::handlePublishAck(const AckFrame& ack) {
   }
 }
 
-void DeviceOSClient::expirePendingAcks(uint32_t now) {
+void AtomClient::expirePendingAcks(uint32_t now) {
   while (!pendingAcks_.empty() && now - pendingAcks_.front().sentMs >= kPublishAckTimeoutMs) {
     PublishAckCallback cb = std::move(pendingAcks_.front().callback);
     pendingAcks_.erase(pendingAcks_.begin());
@@ -633,7 +633,7 @@ void DeviceOSClient::expirePendingAcks(uint32_t now) {
   }
 }
 
-void DeviceOSClient::failPendingAcks(const char* error) {
+void AtomClient::failPendingAcks(const char* error) {
   std::vector<PendingAck> failed;
   failed.swap(pendingAcks_);
   for (PendingAck& ack : failed) {
@@ -641,7 +641,7 @@ void DeviceOSClient::failPendingAcks(const char* error) {
   }
 }
 
-bool DeviceOSClient::subscribe(
+bool AtomClient::subscribe(
     const String& prefix,
     SimpleEventHandler handler,
     const String& fleet) {
@@ -652,7 +652,7 @@ bool DeviceOSClient::subscribe(
       fleet);
 }
 
-bool DeviceOSClient::subscribe(
+bool AtomClient::subscribe(
     const String& prefix,
     TypedEventHandler handler,
     const String& fleet) {
@@ -671,7 +671,7 @@ bool DeviceOSClient::subscribe(
       fleet);
 }
 
-bool DeviceOSClient::subscribe(const String& prefix, EventCallback callback, const String& fleet) {
+bool AtomClient::subscribe(const String& prefix, EventCallback callback, const String& fleet) {
   if (!callback) return false;
   Subscription sub;
   sub.prefix = std::string(prefix.c_str());
@@ -698,7 +698,7 @@ bool DeviceOSClient::subscribe(const String& prefix, EventCallback callback, con
   return true;
 }
 
-bool DeviceOSClient::unsubscribe(const String& prefix) {
+bool AtomClient::unsubscribe(const String& prefix) {
   const std::string target(prefix.c_str());
   subscriptions_.erase(
       std::remove_if(
@@ -713,7 +713,7 @@ bool DeviceOSClient::unsubscribe(const String& prefix) {
   return true;
 }
 
-bool DeviceOSClient::watch(const char* channel, const char* field, WatchFn fn) {
+bool AtomClient::watch(const char* channel, const char* field, WatchFn fn) {
   if (!channel || !*channel || !field || !*field || !fn || watches_.size() >= kMaxWatches) {
     return false;
   }
@@ -721,39 +721,39 @@ bool DeviceOSClient::watch(const char* channel, const char* field, WatchFn fn) {
   return true;
 }
 
-bool DeviceOSClient::setWiFi(const String& ssid, const String& pass) {
+bool AtomClient::setWiFi(const String& ssid, const String& pass) {
   if (!wifi_) return false;
   stopWebSocket();
   return wifi_->setWiFi(ssid, pass);
 }
 
-bool DeviceOSClient::setCloud(const String& url, const String& token) {
+bool AtomClient::setCloud(const String& url, const String& token) {
   if (!wifi_) return false;
   stopWebSocket();
   return wifi_->setCloud(url, token);
 }
 
-bool DeviceOSClient::clearCredentials() {
+bool AtomClient::clearCredentials() {
   if (!wifi_) return false;
   stopWebSocket();
   return wifi_->clearCredentials();
 }
 
-void DeviceOSClient::startSetupPortal() {
+void AtomClient::startSetupPortal() {
   if (!wifi_) return;
   stopWebSocket();
   wifi_->startSetupPortal();
 }
 
-void DeviceOSClient::stopSetupPortal() {
+void AtomClient::stopSetupPortal() {
   if (!wifi_) return;
   wifi_->stopSetupPortal();
 }
 
-void DeviceOSClient::startWebSocketIfReady() {
+void AtomClient::startWebSocketIfReady() {
   if (!wifi_) return;
-  const DeviceOSConfigData& cfg = wifi_->config();
-  if (!DeviceOSConfig::hasCloudCredentials(cfg)) {
+  const AtomConfigData& cfg = wifi_->config();
+  if (!AtomConfig::hasCloudCredentials(cfg)) {
     return;
   }
 
@@ -763,14 +763,14 @@ void DeviceOSClient::startWebSocketIfReady() {
 
   if (!parsed.valid) {
     if (options_.cliStream) {
-      options_.cliStream->print(F("[DeviceOS] Invalid server URL: "));
+      options_.cliStream->print(F("[Atom] Invalid server URL: "));
       options_.cliStream->println(parsed.error.c_str());
     }
     return;
   }
 
   if (options_.cliStream) {
-    options_.cliStream->print(F("[DeviceOS] Connecting WS to "));
+    options_.cliStream->print(F("[Atom] Connecting WS to "));
     options_.cliStream->print(parsed.ssl ? F("wss://") : F("ws://"));
     options_.cliStream->print(parsed.host.c_str());
     options_.cliStream->print(':');
@@ -791,7 +791,7 @@ void DeviceOSClient::startWebSocketIfReady() {
 #endif
 #else
     if (options_.cliStream) {
-      options_.cliStream->println(F("[DeviceOS] SSL/TLS WebSocket is not enabled on this target."));
+      options_.cliStream->println(F("[Atom] SSL/TLS WebSocket is not enabled on this target."));
     }
     return;
 #endif
@@ -807,7 +807,7 @@ void DeviceOSClient::startWebSocketIfReady() {
   startCloudConnectSpan();
 }
 
-void DeviceOSClient::stopWebSocket() {
+void AtomClient::stopWebSocket() {
   if (!wsStarted_) return;
   ws_.disconnect();
   wsStarted_ = false;
@@ -829,7 +829,7 @@ void DeviceOSClient::stopWebSocket() {
   setCloudStatus(particle::cloud_status_disconnected);
 }
 
-void DeviceOSClient::handleWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
+void AtomClient::handleWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
   switch (type) {
     case WStype_CONNECTED:
       wsConnected_ = true;
@@ -839,7 +839,7 @@ void DeviceOSClient::handleWebSocketEvent(WStype_t type, uint8_t* payload, size_
       limits_ = ServerLimits();
       publishBucket_.reset(limits_.publishBurst, limits_.publishPerSecond, millis());
       if (options_.cliStream) {
-        options_.cliStream->println(F("[DeviceOS] Cloud WebSocket connected."));
+        options_.cliStream->println(F("[Atom] Cloud WebSocket connected."));
       }
       cloudSpan_.ok().end();
       sendHelloAndResubscribe();
@@ -869,7 +869,7 @@ void DeviceOSClient::handleWebSocketEvent(WStype_t type, uint8_t* payload, size_
         startCloudConnectSpan();
         setCloudStatus(particle::cloud_status_connecting);
         if (options_.cliStream) {
-          options_.cliStream->println(F("[DeviceOS] Cloud WebSocket disconnected."));
+          options_.cliStream->println(F("[Atom] Cloud WebSocket disconnected."));
         }
         if (onDisconnectedCb_) {
           onDisconnectedCb_();
@@ -888,7 +888,7 @@ void DeviceOSClient::handleWebSocketEvent(WStype_t type, uint8_t* payload, size_
   }
 }
 
-void DeviceOSClient::handleIncomingText(const std::string& text) {
+void AtomClient::handleIncomingText(const std::string& text) {
   IncomingFrame frame;
   if (!parseIncomingFrame(text, frame)) {
     return;
@@ -968,7 +968,7 @@ void DeviceOSClient::handleIncomingText(const std::string& text) {
 
     case IncomingFrameType::Error:
       if (options_.cliStream) {
-        options_.cliStream->print(F("[DeviceOS] Server error: "));
+        options_.cliStream->print(F("[Atom] Server error: "));
         options_.cliStream->println(frame.errorMessage.c_str());
       }
       break;
@@ -987,7 +987,7 @@ void DeviceOSClient::handleIncomingText(const std::string& text) {
   }
 }
 
-void DeviceOSClient::handleConnectedFrame(const IncomingFrame& frame) {
+void AtomClient::handleConnectedFrame(const IncomingFrame& frame) {
   if (frame.hasDeviceId) {
     hasDeviceId_ = true;
     deviceId_ = frame.deviceId;
@@ -1007,7 +1007,7 @@ void DeviceOSClient::handleConnectedFrame(const IncomingFrame& frame) {
   }
 }
 
-void DeviceOSClient::handleVariableGet(const RequestFrame& request) {
+void AtomClient::handleVariableGet(const RequestFrame& request) {
   DeviceValue value;
   const auto bound = variables_.find(request.key);
   if (bound != variables_.end()) {
@@ -1029,7 +1029,7 @@ void DeviceOSClient::handleVariableGet(const RequestFrame& request) {
   sendRawFrame(buildVariableValueFrame(request.requestId, request.key, value));
 }
 
-void DeviceOSClient::handleOtaUpdate(const OtaUpdate& ota) {
+void AtomClient::handleOtaUpdate(const OtaUpdate& ota) {
   if (!options_.enableOta) {
     startOtaSpan(ota).fail("OTA disabled on device");
     sendRawFrame(buildOtaStatusFrame(ota.deploymentId, "failed", 0, "OTA disabled on device"));
@@ -1053,7 +1053,7 @@ void DeviceOSClient::handleOtaUpdate(const OtaUpdate& ota) {
   hasPendingOta_ = true;
 }
 
-void DeviceOSClient::enableUpdates() {
+void AtomClient::enableUpdates() {
   updatesEnabled_ = true;
   if (hasDeferredOta_ && !otaInProgress_ && !hasPendingOta_) {
     pendingOta_ = deferredOta_;
@@ -1062,7 +1062,7 @@ void DeviceOSClient::enableUpdates() {
   }
 }
 
-particle::UpdateStatus DeviceOSClient::updateStatus() const {
+particle::UpdateStatus AtomClient::updateStatus() const {
   if (otaInProgress_ || hasPendingOta_ || otaRebootAtMs_ != 0) {
     return particle::UpdateStatus::IN_PROGRESS;
   }
@@ -1072,7 +1072,7 @@ particle::UpdateStatus DeviceOSClient::updateStatus() const {
   return wsConnected_ ? particle::UpdateStatus::NOT_AVAILABLE : particle::UpdateStatus::UNKNOWN;
 }
 
-void DeviceOSClient::handleCommand(const std::string& commandId, const std::string& command) {
+void AtomClient::handleCommand(const std::string& commandId, const std::string& command) {
   const auto reply = [&](const char* status, const std::string& error = "") {
     sendRawFrame(buildCommandResultFrame(commandId, command, status, error));
   };
@@ -1115,7 +1115,7 @@ void DeviceOSClient::handleCommand(const std::string& commandId, const std::stri
   }
 }
 
-void DeviceOSClient::requestReset(PendingReset kind) {
+void AtomClient::requestReset(PendingReset kind) {
   // A later command replaces an earlier one; the reset itself runs from loop().
   const bool wasPending = pendingReset_ != PendingReset::None;
   pendingReset_ = kind;
@@ -1124,7 +1124,7 @@ void DeviceOSClient::requestReset(PendingReset kind) {
   }
 }
 
-void DeviceOSClient::runPendingReset() {
+void AtomClient::runPendingReset() {
   const PendingReset kind = pendingReset_;
   pendingReset_ = PendingReset::None;
   if (!pendingResetCommandId_.empty()) {
@@ -1149,7 +1149,7 @@ void DeviceOSClient::runPendingReset() {
   }
 }
 
-void DeviceOSClient::handleTime(const RequestFrame& time) {
+void AtomClient::handleTime(const RequestFrame& time) {
   if (!time.requestId.empty() && time.requestId != timeRequestId_) {
     return;
   }
@@ -1166,7 +1166,7 @@ void DeviceOSClient::handleTime(const RequestFrame& time) {
   fireSystemEvent(particle::time_changed, particle::time_changed_sync);
 }
 
-void DeviceOSClient::handleLedgerSync(const LedgerSyncFrame& sync) {
+void AtomClient::handleLedgerSync(const LedgerSyncFrame& sync) {
   LedgerState* state = findLedger(sync.name);
   if (!state) {
     return;  // only ledgers the application asked for are kept in RAM
@@ -1184,7 +1184,7 @@ void DeviceOSClient::handleLedgerSync(const LedgerSyncFrame& sync) {
   }
 }
 
-void DeviceOSClient::handleLedgerAck(const AckFrame& ack) {
+void AtomClient::handleLedgerAck(const AckFrame& ack) {
   LedgerState* state = findLedger(ack.name);
   if (!state || state->requestId != ack.id) {
     return;
@@ -1197,7 +1197,7 @@ void DeviceOSClient::handleLedgerAck(const AckFrame& ack) {
   }
 }
 
-void DeviceOSClient::runPendingOta(const OtaUpdate& ota) {
+void AtomClient::runPendingOta(const OtaUpdate& ota) {
   if (!wifi_) {
     return;
   }
@@ -1206,7 +1206,7 @@ void DeviceOSClient::runPendingOta(const OtaUpdate& ota) {
   // Stays on through the reboot after a successful update.
   LEDService::instance().startSignal(LED_SIGNAL_FIRMWARE_UPDATE);
   TelemetrySpan span = startOtaSpan(ota);
-  const DeviceOSConfigData& cfg = wifi_->config();
+  const AtomConfigData& cfg = wifi_->config();
 
 #ifdef ESP8266
   // The download's TLS session needs ~20 KB, which doesn't fit beside the WebSocket's on the
@@ -1237,7 +1237,7 @@ void DeviceOSClient::runPendingOta(const OtaUpdate& ota) {
     }
   };
 
-  const DeviceOSOTA::Result res = DeviceOSOTA::performUpdate(
+  const AtomOTA::Result res = AtomOTA::performUpdate(
       ota,
       std::string(cfg.serverUrl.c_str()),
       std::string(cfg.deviceToken.c_str()),
@@ -1266,7 +1266,7 @@ void DeviceOSClient::runPendingOta(const OtaUpdate& ota) {
   }
 }
 
-void DeviceOSClient::sendHelloAndResubscribe() {
+void AtomClient::sendHelloAndResubscribe() {
   HelloFrame hello;
   hello.firmwareVersion = options_.firmwareVersion.c_str();
   hello.variables = directVariables_;
@@ -1312,7 +1312,7 @@ void DeviceOSClient::sendHelloAndResubscribe() {
   sendVitals();
 }
 
-std::map<std::string, DeviceValue> DeviceOSClient::collectInfo(bool withVitals) {
+std::map<std::string, DeviceValue> AtomClient::collectInfo(bool withVitals) {
   std::map<std::string, DeviceValue> info;
   const std::string& reason = bootInfo().wireReason;
   if (!reason.empty()) info["reset_reason"] = DeviceValue(reason.c_str());
@@ -1330,7 +1330,7 @@ std::map<std::string, DeviceValue> DeviceOSClient::collectInfo(bool withVitals) 
   info["flash_bytes"] = DeviceValue(ESP.getFlashChipRealSize());
   info["sdk"] = DeviceValue(ESP.getSdkVersion());
 #endif
-#ifdef DEVICEOS_HAS_WIFI
+#ifdef ATOM_HAS_WIFI
   info["mac"] = DeviceValue(WiFi.macAddress().c_str());
   if (wifi_ && wifi_->isWiFiConnected()) {
     info["ip"] = DeviceValue(wifi_->localIP().c_str());
@@ -1352,7 +1352,7 @@ std::map<std::string, DeviceValue> DeviceOSClient::collectInfo(bool withVitals) 
   return info;
 }
 
-void DeviceOSClient::syncVariables(bool forceAll) {
+void AtomClient::syncVariables(bool forceAll) {
   if (!wsConnected_) return;
 
   for (auto& kv : variables_) {
@@ -1370,7 +1370,7 @@ void DeviceOSClient::syncVariables(bool forceAll) {
   }
 }
 
-void DeviceOSClient::sendVitals() {
+void AtomClient::sendVitals() {
   lastVitalsMs_ = millis();
   if (!wsConnected_) return;
 
@@ -1390,7 +1390,7 @@ void DeviceOSClient::sendVitals() {
   v.networkStatus = wifiUp ? "connected" : "disconnected";
   v.networkAttempts = wifi_ ? wifi_->connectAttempts() : 0;
   v.networkDisconnects = wifiDisconnects_;
-#ifdef DEVICEOS_HAS_WIFI
+#ifdef ATOM_HAS_WIFI
   if (wifiUp) {
     v.hasSignal = true;
     v.rssi = WiFi.RSSI();
@@ -1440,7 +1440,7 @@ class RainbowStatus : public LEDStatus {
   uint32_t hue_ = 0;
 };
 
-void DeviceOSClient::setSignal(bool on) {
+void AtomClient::setSignal(bool on) {
   if (on == signaling_) return;
   signaling_ = on;
   static RainbowStatus rainbow;
@@ -1449,17 +1449,17 @@ void DeviceOSClient::setSignal(bool on) {
   fireSystemEvent(particle::signal_status, on ? 1 : 0);
 }
 
-void DeviceOSClient::on(system_event_t events, SystemEventHandler handler) {
+void AtomClient::on(system_event_t events, SystemEventHandler handler) {
   if (!handler || events == 0) return;
   systemHandlers_.push_back(SystemHandler{events, std::move(handler)});
 }
 
-void DeviceOSClient::on(system_event_t events, std::function<void()> handler) {
+void AtomClient::on(system_event_t events, std::function<void()> handler) {
   if (!handler) return;
   on(events, [handler](system_event_t, int) { handler(); });
 }
 
-void DeviceOSClient::off(system_event_t events) {
+void AtomClient::off(system_event_t events) {
   for (SystemHandler& h : systemHandlers_) {
     h.events &= ~events;
   }
@@ -1471,7 +1471,7 @@ void DeviceOSClient::off(system_event_t events) {
       systemHandlers_.end());
 }
 
-void DeviceOSClient::fireSystemEvent(system_event_t event, int param) {
+void AtomClient::fireSystemEvent(system_event_t event, int param) {
   // Index loop: a handler may register another handler.
   for (size_t i = 0; i < systemHandlers_.size(); ++i) {
     if (systemHandlers_[i].events & event) {
@@ -1481,13 +1481,13 @@ void DeviceOSClient::fireSystemEvent(system_event_t event, int param) {
   }
 }
 
-void DeviceOSClient::setCloudStatus(int status) {
+void AtomClient::setCloudStatus(int status) {
   if (status == cloudStatus_) return;
   cloudStatus_ = status;
   fireSystemEvent(particle::cloud_status, status);
 }
 
-void DeviceOSClient::trackSystemState() {
+void AtomClient::trackSystemState() {
   const bool portal = wifi_->isPortalActive();
   if (portal != portalWasActive_) {
     portalWasActive_ = portal;
@@ -1514,7 +1514,7 @@ void DeviceOSClient::trackSystemState() {
   }
 }
 
-void DeviceOSClient::closeCloud(const char* reason, uint32_t sleepSeconds, uint32_t ackWaitMs) {
+void AtomClient::closeCloud(const char* reason, uint32_t sleepSeconds, uint32_t ackWaitMs) {
   if (!wsStarted_) return;
   if (wsConnected_) {
     closing_ = true;
@@ -1534,12 +1534,12 @@ void DeviceOSClient::closeCloud(const char* reason, uint32_t sleepSeconds, uint3
   delay(50);
 }
 
-void DeviceOSClient::restartWith(int reason, uint32_t data, bool safeMode, const char* goodbye) {
+void AtomClient::restartWith(int reason, uint32_t data, bool safeMode, const char* goodbye) {
   fireSystemEvent(particle::reset, 0);
   closeCloud(goodbye, 0, disconnectOptions_.timeout());
   retainForNextBoot(reason, data, safeMode);
   if (options_.cliStream) {
-    options_.cliStream->println(F("[DeviceOS] Restarting..."));
+    options_.cliStream->println(F("[Atom] Restarting..."));
     options_.cliStream->flush();
   }
   delay(100);
@@ -1551,15 +1551,15 @@ void DeviceOSClient::restartWith(int reason, uint32_t data, bool safeMode, const
   }
 }
 
-void DeviceOSClient::reset(uint32_t data) {
+void AtomClient::reset(uint32_t data) {
   restartWith(particle::RESET_REASON_USER, data, false, "reset");
 }
 
-void DeviceOSClient::enterSafeMode() {
+void AtomClient::enterSafeMode() {
   restartWith(particle::RESET_REASON_SAFE_MODE, 0, true, "safe_mode");
 }
 
-void DeviceOSClient::factoryReset() {
+void AtomClient::factoryReset() {
   closeCloud("reset", 0, disconnectOptions_.timeout());
   if (wifi_) {
     wifi_->clearCredentials();
@@ -1567,7 +1567,7 @@ void DeviceOSClient::factoryReset() {
   restartWith(particle::RESET_REASON_FACTORY_RESET, 0, false, nullptr);
 }
 
-SystemSleepResult DeviceOSClient::sleep(const SystemSleepConfiguration& config) {
+SystemSleepResult AtomClient::sleep(const SystemSleepConfiguration& config) {
   using particle::SystemSleepMode;
   using particle::SystemSleepWakeupReason;
   if (!config.valid()) {
@@ -1688,12 +1688,12 @@ SystemSleepResult DeviceOSClient::sleep(const SystemSleepConfiguration& config) 
 #endif
 }
 
-bool DeviceOSClient::sendRawFrame(const std::string& json) {
+bool AtomClient::sendRawFrame(const std::string& json) {
   if (!wsConnected_) return false;
   return ws_.sendTXT(json.c_str(), json.length());
 }
 
-void DeviceOSClient::beginTelemetry() {
+void AtomClient::beginTelemetry() {
   wifiSpan_.end();
   cloudSpan_.end();
   if (!options_.enableTelemetry) {
@@ -1718,25 +1718,25 @@ void DeviceOSClient::beginTelemetry() {
   if (scopeEnabled_) startScope();
 }
 
-DeviceOSClient& DeviceOSClient::scope() {
+AtomClient& AtomClient::scope() {
   scopeEnabled_ = true;
   if (telemetry_.enabled()) startScope();
   return *this;
 }
 
-void DeviceOSClient::startScope() {
-  if (!DeviceOSScope::supported()) {
+void AtomClient::startScope() {
+  if (!AtomScope::supported()) {
     telemetry_.log(LogLevel::Warn, "scope() is not supported on this chip");
     return;
   }
   scope_.begin();
 }
 
-void DeviceOSClient::trackWiFiTelemetry() {
+void AtomClient::trackWiFiTelemetry() {
   if (!wifi_ || !telemetry_.enabled()) return;
   const bool up = wifi_->isWiFiConnected();
   if (up && !wifiWasUp_ && wifiSpan_.active()) {
-#ifdef DEVICEOS_HAS_WIFI
+#ifdef ATOM_HAS_WIFI
     wifiSpan_.set("wifi.rssi", static_cast<int>(WiFi.RSSI()));
     wifiSpan_.set("wifi.channel", static_cast<int>(WiFi.channel()));
 #endif
@@ -1750,12 +1750,12 @@ void DeviceOSClient::trackWiFiTelemetry() {
     if (wifiSpan_.active()) wifiSpan_.fail("setup portal started").end();
     return;
   }
-  if (!up && !wifiSpan_.active() && DeviceOSConfig::hasWiFiCredentials(wifi_->config())) {
+  if (!up && !wifiSpan_.active() && AtomConfig::hasWiFiCredentials(wifi_->config())) {
     wifiSpan_ = telemetry_.startSpan("wifi.connect", nullptr, true);
   }
 }
 
-void DeviceOSClient::startCloudConnectSpan() {
+void AtomClient::startCloudConnectSpan() {
   if (cloudSpan_.active()) {
     cloudSpan_.fail("restarted").end();
   }
@@ -1765,7 +1765,7 @@ void DeviceOSClient::startCloudConnectSpan() {
   cloudSpan_.set("tls", serverTls_);
 }
 
-TelemetrySpan DeviceOSClient::startOtaSpan(const OtaUpdate& ota) {
+TelemetrySpan AtomClient::startOtaSpan(const OtaUpdate& ota) {
   TelemetrySpan span = telemetry_.startSpan("ota.update", &ota.traceparent);
   span.set("ota.version", ota.version);
   span.set("ota.size_bytes", DeviceValue(static_cast<long long>(ota.sizeBytes)));
@@ -1773,7 +1773,7 @@ TelemetrySpan DeviceOSClient::startOtaSpan(const OtaUpdate& ota) {
   return span;
 }
 
-void DeviceOSClient::sampleTelemetry() {
+void AtomClient::sampleTelemetry() {
   {
     TelemetryRecord sys = telemetry_.record("sys");
 #if defined(ESP32) || defined(ESP8266)
@@ -1812,11 +1812,11 @@ void DeviceOSClient::sampleTelemetry() {
 }
 
 // Shows the connection state as one system signal, as Particle does, and redraws the LED.
-void DeviceOSClient::showStatus() {
+void AtomClient::showStatus() {
   LEDSignal next = LED_SIGNAL_NETWORK_CONNECTED;
   if (wifi_->isPortalActive()) {
     next = LED_SIGNAL_LISTENING_MODE;
-  } else if (!DeviceOSConfig::hasWiFiCredentials(wifi_->config())) {
+  } else if (!AtomConfig::hasWiFiCredentials(wifi_->config())) {
     next = LED_SIGNAL_NETWORK_OFF;
   } else if (!wifi_->isWiFiConnected()) {
     next = LED_SIGNAL_NETWORK_CONNECTING;
@@ -1835,7 +1835,7 @@ void DeviceOSClient::showStatus() {
 }
 
 // Sends at most one frame per loop() pass so a backlog never stalls the sketch.
-void DeviceOSClient::flushTelemetry(uint32_t now) {
+void AtomClient::flushTelemetry(uint32_t now) {
   // A buffer half full (a busy scope() or a fast log() loop) flushes early instead of dropping.
   const auto halfFull = [](const TelemetryRing& ring) { return ring.size() * 2 >= ring.capacity(); };
   if (!flushing_) {
@@ -1858,4 +1858,4 @@ void DeviceOSClient::flushTelemetry(uint32_t now) {
   }
 }
 
-}  // namespace deviceos
+}  // namespace atom

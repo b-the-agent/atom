@@ -1,4 +1,4 @@
-#include "DeviceOSConfig.h"
+#include "AtomConfig.h"
 
 #if defined(ESP32)
 #include <Preferences.h>
@@ -7,7 +7,7 @@
 #include <LittleFS.h>
 #endif
 
-namespace deviceos {
+namespace atom {
 
 #if defined(ESP32) || defined(ESP8266)
 namespace {
@@ -17,23 +17,68 @@ constexpr const char* kKeyServerUrl = "server_url";
 constexpr const char* kKeyDeviceToken = "device_token";
 constexpr const char* kKeyFleet = "fleet";
 constexpr const char* kKeyDeviceName = "device_name";
+constexpr const char* kKeys[] = {
+    kKeyWifiSsid, kKeyWifiPass, kKeyServerUrl, kKeyDeviceToken, kKeyFleet, kKeyDeviceName};
+
+// Boards flashed before the rename keep their Wi-Fi and cloud credentials under "deviceos";
+// move them to "atom" once so an OTA to this firmware does not knock the board offline.
+constexpr const char* kLegacyNamespace = "deviceos";
+
+void migrateLegacyStore(const char* nvsNamespace) {
+  if (strcmp(nvsNamespace, "atom") != 0) {
+    return;
+  }
+#if defined(ESP32)
+  Preferences legacy;
+  // Read-only so a board with no legacy store does not create an empty one.
+  if (!legacy.begin(kLegacyNamespace, true)) {
+    return;
+  }
+  Preferences current;
+  if (!current.begin(nvsNamespace, false)) {
+    legacy.end();
+    return;
+  }
+  for (const char* key : kKeys) {
+    if (legacy.isKey(key) && !current.isKey(key)) {
+      current.putString(key, legacy.getString(key, ""));
+    }
+  }
+  current.end();
+  legacy.end();
+  if (legacy.begin(kLegacyNamespace, false)) {
+    legacy.clear();
+    legacy.end();
+  }
+#elif defined(ESP8266)
+  const String legacyPath = String("/") + kLegacyNamespace + ".json";
+  const String path = String("/") + nvsNamespace + ".json";
+  if (LittleFS.begin() && LittleFS.exists(legacyPath) && !LittleFS.exists(path)) {
+    LittleFS.rename(legacyPath, path);
+  }
+#endif
+}
 }  // namespace
 
 #endif
 
 #if defined(ESP32)
-DeviceOSConfig::DeviceOSConfig(const char* nvsNamespace)
-    : nvsNamespace_(nvsNamespace ? nvsNamespace : "deviceos") {}
+AtomConfig::AtomConfig(const char* nvsNamespace)
+    : nvsNamespace_(nvsNamespace ? nvsNamespace : "atom") {
+  migrateLegacyStore(nvsNamespace_);
+}
 #elif defined(ESP8266)
-DeviceOSConfig::DeviceOSConfig(const char* nvsNamespace)
-    : path_(String("/") + (nvsNamespace ? nvsNamespace : "deviceos") + ".json") {}
+AtomConfig::AtomConfig(const char* nvsNamespace)
+    : path_(String("/") + (nvsNamespace ? nvsNamespace : "atom") + ".json") {
+  migrateLegacyStore(nvsNamespace ? nvsNamespace : "atom");
+}
 #else
-DeviceOSConfig::DeviceOSConfig(const char* nvsNamespace) {
+AtomConfig::AtomConfig(const char* nvsNamespace) {
   (void)nvsNamespace;
 }
 #endif
 
-bool DeviceOSConfig::load(DeviceOSConfigData& out) const {
+bool AtomConfig::load(AtomConfigData& out) const {
 #ifdef ESP32
   Preferences prefs;
   if (!prefs.begin(nvsNamespace_, true)) {
@@ -78,7 +123,7 @@ bool DeviceOSConfig::load(DeviceOSConfigData& out) const {
 #endif
 }
 
-bool DeviceOSConfig::save(const DeviceOSConfigData& data) {
+bool AtomConfig::save(const AtomConfigData& data) {
 #ifdef ESP32
   Preferences prefs;
   if (!prefs.begin(nvsNamespace_, false)) {
@@ -118,7 +163,7 @@ bool DeviceOSConfig::save(const DeviceOSConfigData& data) {
 #endif
 }
 
-bool DeviceOSConfig::clear() {
+bool AtomConfig::clear() {
 #ifdef ESP32
   Preferences prefs;
   if (!prefs.begin(nvsNamespace_, false)) {
@@ -136,48 +181,48 @@ bool DeviceOSConfig::clear() {
   }
   return true;
 #else
-  memoryStore_ = DeviceOSConfigData{};
+  memoryStore_ = AtomConfigData{};
   hasMemoryStore_ = false;
   return true;
 #endif
 }
 
-bool DeviceOSConfig::setWiFi(const String& ssid, const String& pass) {
-  DeviceOSConfigData data;
+bool AtomConfig::setWiFi(const String& ssid, const String& pass) {
+  AtomConfigData data;
   load(data);
   data.wifiSsid = ssid;
   data.wifiPass = pass;
   return save(data);
 }
 
-bool DeviceOSConfig::setCloud(const String& serverUrl, const String& deviceToken) {
-  DeviceOSConfigData data;
+bool AtomConfig::setCloud(const String& serverUrl, const String& deviceToken) {
+  AtomConfigData data;
   load(data);
   data.serverUrl = serverUrl;
   data.deviceToken = deviceToken;
   return save(data);
 }
 
-bool DeviceOSConfig::setFleet(const String& fleet) {
-  DeviceOSConfigData data;
+bool AtomConfig::setFleet(const String& fleet) {
+  AtomConfigData data;
   load(data);
   data.fleet = fleet;
   return save(data);
 }
 
-bool DeviceOSConfig::setDeviceName(const String& name) {
-  DeviceOSConfigData data;
+bool AtomConfig::setDeviceName(const String& name) {
+  AtomConfigData data;
   load(data);
   data.deviceName = name;
   return save(data);
 }
 
-bool DeviceOSConfig::hasWiFiCredentials(const DeviceOSConfigData& data) {
+bool AtomConfig::hasWiFiCredentials(const AtomConfigData& data) {
   return data.wifiSsid.length() > 0;
 }
 
-bool DeviceOSConfig::hasCloudCredentials(const DeviceOSConfigData& data) {
+bool AtomConfig::hasCloudCredentials(const AtomConfigData& data) {
   return data.serverUrl.length() > 0 && data.deviceToken.length() > 0;
 }
 
-}  // namespace deviceos
+}  // namespace atom

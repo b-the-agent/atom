@@ -1,4 +1,4 @@
-import { DeviceOSError, type WebSocketConstructor } from '@diy-deviceos/sdk';
+import { AtomError, type WebSocketConstructor } from '@atom/sdk';
 import { getFlag, hasFlag, parseArgs } from './args.js';
 import {
   runConfigCommand,
@@ -166,12 +166,12 @@ export async function runCli(
     const message = err instanceof Error ? err.message : String(err);
     if (json) {
       const payload: Record<string, unknown> = { error: message };
-      if (err instanceof DeviceOSError) {
+      if (err instanceof AtomError) {
         payload.status = err.status;
         if (err.code) payload.code = err.code;
       }
       stderr(`${JSON.stringify(payload)}\n`);
-    } else if (err instanceof DeviceOSError) {
+    } else if (err instanceof AtomError) {
       stderr(
         `${style.red('error')} ${style.dim(`[HTTP ${err.status}]`)} ${message}\n`,
       );

@@ -21,9 +21,6 @@ export function getConfigPath(env: Record<string, string | undefined> = process.
   if (env.ATOM_CONFIG && env.ATOM_CONFIG.trim() !== '') {
     return env.ATOM_CONFIG.trim();
   }
-  if (env.DEVICEOS_CONFIG && env.DEVICEOS_CONFIG.trim() !== '') {
-    return env.DEVICEOS_CONFIG.trim();
-  }
   const base =
     env.XDG_CONFIG_HOME && env.XDG_CONFIG_HOME.trim() !== ''
       ? env.XDG_CONFIG_HOME.trim()
@@ -82,9 +79,6 @@ export async function resolveConfig(opts: {
   } else if (env.ATOM_URL) {
     url = env.ATOM_URL.replace(/\/+$/, '');
     urlSource = 'env';
-  } else if (env.DEVICEOS_URL) {
-    url = env.DEVICEOS_URL.replace(/\/+$/, '');
-    urlSource = 'env';
   } else if (file.url) {
     url = file.url.replace(/\/+$/, '');
     urlSource = 'config';
@@ -97,9 +91,6 @@ export async function resolveConfig(opts: {
     tokenSource = 'flag';
   } else if (env.ATOM_TOKEN) {
     token = env.ATOM_TOKEN;
-    tokenSource = 'env';
-  } else if (env.DEVICEOS_TOKEN) {
-    token = env.DEVICEOS_TOKEN;
     tokenSource = 'env';
   } else if (file.token) {
     token = file.token;

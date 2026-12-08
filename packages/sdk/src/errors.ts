@@ -1,11 +1,11 @@
-export class DeviceOSError extends Error {
+export class AtomError extends Error {
   readonly status: number;
   readonly body: unknown;
   readonly code?: string;
 
   constructor(message: string, status: number, body?: unknown, code?: string) {
     super(message);
-    this.name = 'DeviceOSError';
+    this.name = 'AtomError';
     this.status = status;
     this.body = body;
     this.code = code;

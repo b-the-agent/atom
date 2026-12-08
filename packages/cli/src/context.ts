@@ -1,4 +1,4 @@
-import { DeviceOS, type WebSocketConstructor } from '@diy-deviceos/sdk';
+import { Atom, type WebSocketConstructor } from '@atom/sdk';
 import type { ParsedArgs } from './args.js';
 import type { ResolvedConfig } from './config.js';
 import type { Style } from './format.js';
@@ -22,7 +22,7 @@ export interface CommandContext {
   ) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
   /** Override serial port listing in tests */
   listSerialPortsImpl?: () => Promise<string[]>;
-  requireClient(): DeviceOS;
+  requireClient(): Atom;
   printJson(data: unknown): void;
 }
 
@@ -30,13 +30,13 @@ export function createClientFromContext(ctx: {
   config: ResolvedConfig;
   fetchImpl?: typeof fetch;
   WebSocketImpl?: WebSocketConstructor;
-}): DeviceOS {
+}): Atom {
   if (!ctx.config.token) {
     throw new Error(
       'No API token configured. Run `atom login` or set ATOM_TOKEN / --token.',
     );
   }
-  return new DeviceOS({
+  return new Atom({
     baseUrl: ctx.config.url,
     token: ctx.config.token,
     ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),

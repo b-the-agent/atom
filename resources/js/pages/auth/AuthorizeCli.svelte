@@ -6,7 +6,7 @@
     import { untrack } from 'svelte';
     import AuthLayout from '@/layouts/AuthLayout.svelte';
     import { formatRelativeTime } from '@/lib/format';
-    import type { Auth } from '@/types/deviceos';
+    import type { Auth } from '@/types/atom';
 
     let {
         code,

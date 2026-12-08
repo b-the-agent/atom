@@ -2,7 +2,7 @@
     import { inertia, useForm } from '@inertiajs/svelte';
     import { Button } from '@ui-sdk/svelte/button';
     import AuthLayout from '@/layouts/AuthLayout.svelte';
-    import type { Team, TeamRole } from '@/types/deviceos';
+    import type { Team, TeamRole } from '@/types/atom';
 
     let { team, role, token }: { team: Team; role: TeamRole; token: string } = $props();
 

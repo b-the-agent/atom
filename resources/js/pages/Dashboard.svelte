@@ -40,7 +40,7 @@
         DeviceEvent,
         FirmwareRelease,
         OtaDeployment,
-    } from '@/types/deviceos';
+    } from '@/types/atom';
 
     let {
         devices = [],

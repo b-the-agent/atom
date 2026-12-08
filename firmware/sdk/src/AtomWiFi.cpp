@@ -1,13 +1,13 @@
-#include "DeviceOSWiFi.h"
+#include "AtomWiFi.h"
 
 #include <ArduinoJson.h>
 
-namespace deviceos {
+namespace atom {
 
 namespace {
 
 constexpr uint32_t kInitialReconnectDelayMs = 2000;
-#ifdef DEVICEOS_HAS_WIFI
+#ifdef ATOM_HAS_WIFI
 constexpr uint32_t kMaxReconnectDelayMs = 30000;
 constexpr uint32_t kConnectTimeoutMs = 15000;
 #endif
@@ -59,11 +59,11 @@ String remainderFrom(const String& input, int pos) {
 
 }  // namespace
 
-DeviceOSWiFi::DeviceOSWiFi(const char* nvsNamespace)
+AtomWiFi::AtomWiFi(const char* nvsNamespace)
     : configStore_(nvsNamespace) {}
 
-void DeviceOSWiFi::begin(
-    const DeviceOSConfigData& defaults,
+void AtomWiFi::begin(
+    const AtomConfigData& defaults,
     bool autoStartPortalIfUnconfigured,
     bool enableSerialCli,
     Stream* cliStream) {
@@ -73,11 +73,11 @@ void DeviceOSWiFi::begin(
 
   loadOrApplyDefaults(defaults);
 
-  if (!DeviceOSConfig::hasWiFiCredentials(configData_)) {
+  if (!AtomConfig::hasWiFiCredentials(configData_)) {
     if (autoStartPortalIfUnconfigured) {
       startSetupPortal();
     } else if (cliStream_) {
-      cliStream_->println(F("[DeviceOS] No Wi-Fi credentials configured. Run 'wifi set <ssid> <pass>' or 'portal'."));
+      cliStream_->println(F("[Atom] No Wi-Fi credentials configured. Run 'wifi set <ssid> <pass>' or 'portal'."));
     }
     return;
   }
@@ -86,11 +86,11 @@ void DeviceOSWiFi::begin(
   attemptWiFiConnect();
 }
 
-void DeviceOSWiFi::setCliHooks(const DeviceOSCliHooks& hooks) {
+void AtomWiFi::setCliHooks(const AtomCliHooks& hooks) {
   cliHooks_ = hooks;
 }
 
-void DeviceOSWiFi::loadOrApplyDefaults(const DeviceOSConfigData& defaults) {
+void AtomWiFi::loadOrApplyDefaults(const AtomConfigData& defaults) {
   configStore_.load(configData_);
   if (configData_.wifiSsid.length() == 0 && defaults.wifiSsid.length() > 0) {
     configData_.wifiSsid = defaults.wifiSsid;
@@ -110,7 +110,7 @@ void DeviceOSWiFi::loadOrApplyDefaults(const DeviceOSConfigData& defaults) {
   }
 }
 
-void DeviceOSWiFi::loop() {
+void AtomWiFi::loop() {
   if (cliEnabled_) {
     handleSerialCli();
   }
@@ -129,7 +129,7 @@ void DeviceOSWiFi::loop() {
   }
 #endif
 
-#ifdef DEVICEOS_HAS_WIFI
+#ifdef ATOM_HAS_WIFI
 
   const bool connected = (WiFi.status() == WL_CONNECTED);
   if (connected) {
@@ -138,7 +138,7 @@ void DeviceOSWiFi::loop() {
       connectInFlight_ = false;
       reconnectDelayMs_ = kInitialReconnectDelayMs;
       if (cliStream_) {
-        cliStream_->print(F("[DeviceOS] Wi-Fi connected: "));
+        cliStream_->print(F("[Atom] Wi-Fi connected: "));
         cliStream_->print(WiFi.localIP());
         cliStream_->print(F(" (RSSI "));
         cliStream_->print(WiFi.RSSI());
@@ -153,11 +153,11 @@ void DeviceOSWiFi::loop() {
     connectInFlight_ = false;
     lastConnectAttemptMs_ = millis();
     if (cliStream_) {
-      cliStream_->println(F("[DeviceOS] Wi-Fi disconnected, scheduling reconnect..."));
+      cliStream_->println(F("[Atom] Wi-Fi disconnected, scheduling reconnect..."));
     }
   }
 
-  if (!DeviceOSConfig::hasWiFiCredentials(configData_)) {
+  if (!AtomConfig::hasWiFiCredentials(configData_)) {
     return;
   }
 
@@ -168,7 +168,7 @@ void DeviceOSWiFi::loop() {
       lastConnectAttemptMs_ = now;
       reconnectDelayMs_ = min(reconnectDelayMs_ * 2, kMaxReconnectDelayMs);
       if (cliStream_) {
-        cliStream_->print(F("[DeviceOS] Wi-Fi connect timed out, retrying in "));
+        cliStream_->print(F("[Atom] Wi-Fi connect timed out, retrying in "));
         cliStream_->print(reconnectDelayMs_ / 1000);
         cliStream_->println(F("s"));
       }
@@ -179,9 +179,9 @@ void DeviceOSWiFi::loop() {
 #endif
 }
 
-void DeviceOSWiFi::attemptWiFiConnect() {
-#ifdef DEVICEOS_HAS_WIFI
-  if (!DeviceOSConfig::hasWiFiCredentials(configData_)) {
+void AtomWiFi::attemptWiFiConnect() {
+#ifdef ATOM_HAS_WIFI
+  if (!AtomConfig::hasWiFiCredentials(configData_)) {
     return;
   }
   WiFi.mode(WIFI_STA);
@@ -204,14 +204,14 @@ void DeviceOSWiFi::attemptWiFiConnect() {
   connectInFlight_ = true;
   lastConnectAttemptMs_ = millis();
   if (cliStream_) {
-    cliStream_->print(F("[DeviceOS] Connecting to Wi-Fi '"));
+    cliStream_->print(F("[Atom] Connecting to Wi-Fi '"));
     cliStream_->print(configData_.wifiSsid);
     cliStream_->println(F("'..."));
   }
 #endif
 }
 
-bool DeviceOSWiFi::setWiFi(const String& ssid, const String& pass) {
+bool AtomWiFi::setWiFi(const String& ssid, const String& pass) {
   configData_.wifiSsid = ssid;
   configData_.wifiPass = pass;
   const bool ok = configStore_.save(configData_);
@@ -225,7 +225,7 @@ bool DeviceOSWiFi::setWiFi(const String& ssid, const String& pass) {
   return ok;
 }
 
-bool DeviceOSWiFi::setCloud(const String& url, const String& token) {
+bool AtomWiFi::setCloud(const String& url, const String& token) {
   configData_.serverUrl = url;
   configData_.deviceToken = token;
   const bool ok = configStore_.save(configData_);
@@ -235,8 +235,8 @@ bool DeviceOSWiFi::setCloud(const String& url, const String& token) {
   return ok;
 }
 
-bool DeviceOSWiFi::clearCredentials() {
-  configData_ = DeviceOSConfigData{};
+bool AtomWiFi::clearCredentials() {
+  configData_ = AtomConfigData{};
   const bool ok = configStore_.clear();
 #if defined(ESP32)
   WiFi.disconnect(true, true);
@@ -251,7 +251,7 @@ bool DeviceOSWiFi::clearCredentials() {
   return ok;
 }
 
-void DeviceOSWiFi::startSetupPortal() {
+void AtomWiFi::startSetupPortal() {
 #ifdef ESP32
   if (portalActive_) {
     return;
@@ -317,7 +317,7 @@ void DeviceOSWiFi::startSetupPortal() {
         200,
         "text/html",
         "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<title>DeviceOS Saved</title>"
+        "<title>Atom Saved</title>"
         "<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:1rem;}"
         ".card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:1.5rem;max-width:420px;text-align:center;}</style></head>"
         "<body><div class='card'><h2>Configuration Saved</h2><p>Rebooting device and connecting to Wi-Fi...</p></div></body></html>");
@@ -334,7 +334,7 @@ void DeviceOSWiFi::startSetupPortal() {
   portalActive_ = true;
 
   if (cliStream_) {
-    cliStream_->print(F("[DeviceOS] Captive setup portal started: SSID='"));
+    cliStream_->print(F("[Atom] Captive setup portal started: SSID='"));
     cliStream_->print(portalSsid_);
     cliStream_->println(F("' at http://192.168.4.1"));
   }
@@ -343,7 +343,7 @@ void DeviceOSWiFi::startSetupPortal() {
 #endif
 }
 
-void DeviceOSWiFi::stopSetupPortal() {
+void AtomWiFi::stopSetupPortal() {
 #ifdef ESP32
   if (!portalActive_) {
     return;
@@ -358,23 +358,23 @@ void DeviceOSWiFi::stopSetupPortal() {
   WiFi.mode(WIFI_STA);
   portalActive_ = false;
   if (cliStream_) {
-    cliStream_->println(F("[DeviceOS] Captive setup portal stopped."));
+    cliStream_->println(F("[Atom] Captive setup portal stopped."));
   }
 #else
   portalActive_ = false;
 #endif
 }
 
-bool DeviceOSWiFi::isWiFiConnected() const {
-#ifdef DEVICEOS_HAS_WIFI
+bool AtomWiFi::isWiFiConnected() const {
+#ifdef ATOM_HAS_WIFI
   return WiFi.status() == WL_CONNECTED;
 #else
   return false;
 #endif
 }
 
-String DeviceOSWiFi::localIP() const {
-#ifdef DEVICEOS_HAS_WIFI
+String AtomWiFi::localIP() const {
+#ifdef ATOM_HAS_WIFI
   if (portalActive_) {
     return WiFi.softAPIP().toString();
   }
@@ -384,8 +384,8 @@ String DeviceOSWiFi::localIP() const {
 #endif
 }
 
-int32_t DeviceOSWiFi::rssi() const {
-#ifdef DEVICEOS_HAS_WIFI
+int32_t AtomWiFi::rssi() const {
+#ifdef ATOM_HAS_WIFI
   if (WiFi.status() == WL_CONNECTED) {
     return WiFi.RSSI();
   }
@@ -393,10 +393,10 @@ int32_t DeviceOSWiFi::rssi() const {
   return 0;
 }
 
-void DeviceOSWiFi::reboot() {
-#ifdef DEVICEOS_HAS_WIFI
+void AtomWiFi::reboot() {
+#ifdef ATOM_HAS_WIFI
   if (cliStream_) {
-    cliStream_->println(F("[DeviceOS] Rebooting..."));
+    cliStream_->println(F("[Atom] Rebooting..."));
     cliStream_->flush();
   }
   delay(100);
@@ -404,7 +404,7 @@ void DeviceOSWiFi::reboot() {
 #endif
 }
 
-void DeviceOSWiFi::handleSerialCli() {
+void AtomWiFi::handleSerialCli() {
   if (!cliStream_) {
     return;
   }
@@ -427,7 +427,7 @@ void DeviceOSWiFi::handleSerialCli() {
   }
 }
 
-void DeviceOSWiFi::processCliLine(const String& rawLine) {
+void AtomWiFi::processCliLine(const String& rawLine) {
   String line = rawLine;
   line.replace("\r", "");
   line.replace("\n", "");
@@ -465,7 +465,7 @@ void DeviceOSWiFi::processCliLine(const String& rawLine) {
       }
       setWiFi(ssid, pass);
       if (cliStream_) {
-        cliStream_->print(F("[DeviceOS] Saved Wi-Fi SSID: "));
+        cliStream_->print(F("[Atom] Saved Wi-Fi SSID: "));
         cliStream_->println(ssid);
       }
       return;
@@ -489,7 +489,7 @@ void DeviceOSWiFi::processCliLine(const String& rawLine) {
       }
       setCloud(url, token);
       if (cliStream_) {
-        cliStream_->print(F("[DeviceOS] Saved cloud server: "));
+        cliStream_->print(F("[Atom] Saved cloud server: "));
         cliStream_->println(url);
       }
       return;
@@ -520,11 +520,11 @@ void DeviceOSWiFi::processCliLine(const String& rawLine) {
     }
     if (cliHooks_.onPublish && cliHooks_.onPublish(name, data)) {
       if (cliStream_) {
-        cliStream_->print(F("[DeviceOS] Published event: "));
+        cliStream_->print(F("[Atom] Published event: "));
         cliStream_->println(name);
       }
     } else if (cliStream_) {
-      cliStream_->println(F("[DeviceOS] Publish failed (not connected to cloud)."));
+      cliStream_->println(F("[Atom] Publish failed (not connected to cloud)."));
     }
     return;
   }
@@ -532,7 +532,7 @@ void DeviceOSWiFi::processCliLine(const String& rawLine) {
   if (cmd == "reset") {
     clearCredentials();
     if (cliStream_) {
-      cliStream_->println(F("[DeviceOS] Cleared NVS credentials."));
+      cliStream_->println(F("[Atom] Cleared NVS credentials."));
     }
     return;
   }
@@ -543,33 +543,33 @@ void DeviceOSWiFi::processCliLine(const String& rawLine) {
   }
 
   if (cliStream_) {
-    cliStream_->print(F("[DeviceOS] Unknown command: '"));
+    cliStream_->print(F("[Atom] Unknown command: '"));
     cliStream_->print(cmd);
     cliStream_->println(F("'. Type 'help' for commands."));
   }
 }
 
-void DeviceOSWiFi::printHelp() {
+void AtomWiFi::printHelp() {
   if (!cliStream_) {
     return;
   }
-  cliStream_->println(F("DeviceOS Serial CLI:"));
+  cliStream_->println(F("Atom serial CLI:"));
   cliStream_->println(F("  help                     Show this help"));
   cliStream_->println(F("  status                   Show Wi-Fi, cloud, and NVS status"));
   cliStream_->println(F("  wifi scan                Scan nearby Wi-Fi networks"));
   cliStream_->println(F("  wifi set <ssid> <pass>   Save Wi-Fi credentials and connect"));
-  cliStream_->println(F("  cloud set <url> <token>  Save DeviceOS server URL and token"));
+  cliStream_->println(F("  cloud set <url> <token>  Save Atom server URL and token"));
   cliStream_->println(F("  portal                   Toggle Wi-Fi captive setup portal"));
   cliStream_->println(F("  publish <name> <data>    Publish event to the global event bus"));
   cliStream_->println(F("  reset                    Clear saved NVS credentials"));
   cliStream_->println(F("  reboot                   Restart the device"));
 }
 
-void DeviceOSWiFi::printStatus() {
+void AtomWiFi::printStatus() {
   if (!cliStream_) {
     return;
   }
-  cliStream_->println(F("--- DeviceOS Status ---"));
+  cliStream_->println(F("--- Atom Status ---"));
   cliStream_->print(F("Wi-Fi SSID:  "));
   cliStream_->println(configData_.wifiSsid.length() ? configData_.wifiSsid : F("(unset)"));
   cliStream_->print(F("Wi-Fi State: "));
@@ -586,7 +586,7 @@ void DeviceOSWiFi::printStatus() {
   cliStream_->print(F("Cloud WS:    "));
   const bool cloudOk = cliHooks_.isCloudConnected ? cliHooks_.isCloudConnected() : false;
   cliStream_->println(cloudOk ? F("CONNECTED") : F("DISCONNECTED"));
-#ifdef DEVICEOS_HAS_WIFI
+#ifdef ATOM_HAS_WIFI
   cliStream_->print(F("Free Heap:   "));
   cliStream_->print(ESP.getFreeHeap());
   cliStream_->println(F(" bytes"));
@@ -594,15 +594,15 @@ void DeviceOSWiFi::printStatus() {
   cliStream_->println(F("-----------------------"));
 }
 
-void DeviceOSWiFi::handleWifiScanCommand() {
-#ifdef DEVICEOS_HAS_WIFI
+void AtomWiFi::handleWifiScanCommand() {
+#ifdef ATOM_HAS_WIFI
   if (!cliStream_) {
     return;
   }
-  cliStream_->println(F("[DeviceOS] Scanning Wi-Fi networks..."));
+  cliStream_->println(F("[Atom] Scanning Wi-Fi networks..."));
   const int count = WiFi.scanNetworks();
   if (count <= 0) {
-    cliStream_->println(F("[DeviceOS] No networks found."));
+    cliStream_->println(F("[Atom] No networks found."));
     return;
   }
   for (int i = 0; i < count; ++i) {
@@ -617,23 +617,23 @@ void DeviceOSWiFi::handleWifiScanCommand() {
   WiFi.scanDelete();
 #else
   if (cliStream_) {
-    cliStream_->println(F("[DeviceOS] Wi-Fi scan is only supported on ESP32/ESP8266."));
+    cliStream_->println(F("[Atom] Wi-Fi scan is only supported on ESP32/ESP8266."));
   }
 #endif
 }
 
-String DeviceOSWiFi::buildPortalSsid() const {
+String AtomWiFi::buildPortalSsid() const {
 #ifdef ESP32
   const uint64_t mac = ESP.getEfuseMac();
   char suffix[5];
   snprintf(suffix, sizeof(suffix), "%04X", static_cast<unsigned int>((mac >> 32) & 0xFFFF));
-  return String("DeviceOS-Setup-") + suffix;
+  return String("Atom-Setup-") + suffix;
 #else
-  return "DeviceOS-Setup-0000";
+  return "Atom-Setup-0000";
 #endif
 }
 
-String DeviceOSWiFi::htmlEscape(const String& raw) {
+String AtomWiFi::htmlEscape(const String& raw) {
   String out;
   out.reserve(raw.length());
   for (size_t i = 0; i < raw.length(); ++i) {
@@ -648,12 +648,12 @@ String DeviceOSWiFi::htmlEscape(const String& raw) {
   return out;
 }
 
-String DeviceOSWiFi::renderPortalHtml() const {
+String AtomWiFi::renderPortalHtml() const {
   String html;
   html.reserve(2400);
   html += F("<!doctype html><html><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-            "<title>DeviceOS Setup</title>"
+            "<title>Atom Setup</title>"
             "<style>"
             "body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:1.25rem;}"
             ".wrap{max-width:460px;margin:0 auto;background:#1e293b;border:1px solid #334155;border-radius:14px;padding:1.5rem;}"
@@ -666,7 +666,7 @@ String DeviceOSWiFi::renderPortalHtml() const {
             "#nets{margin-top:.5rem;display:flex;flex-direction:column;gap:.35rem;}"
             ".net{display:flex;justify-content:space-between;background:#0f172a;border:1px solid #334155;border-radius:6px;padding:.45rem .65rem;cursor:pointer;font-size:.85rem;}"
             "</style></head><body><div class='wrap'>"
-            "<h1>DeviceOS Setup</h1><p class='sub'>Configure Wi-Fi and DeviceOS Cloud credentials.</p>"
+            "<h1>Atom Setup</h1><p class='sub'>Configure Wi-Fi and Atom cloud credentials.</p>"
             "<button type='button' class='sec' onclick='scan()'>Scan Wi-Fi Networks</button>"
             "<div id='nets'></div>"
             "<form method='POST' action='/save'>"
@@ -674,7 +674,7 @@ String DeviceOSWiFi::renderPortalHtml() const {
   html += htmlEscape(configData_.wifiSsid);
   html += F("'><label>Wi-Fi Password</label><input name='wifi_pass' type='password' value='");
   html += htmlEscape(configData_.wifiPass);
-  html += F("'><label>DeviceOS Server URL</label><input name='server_url' placeholder='http://192.168.1.10:8000' required value='");
+  html += F("'><label>Atom server URL</label><input name='server_url' placeholder='http://192.168.1.10:8000' required value='");
   html += htmlEscape(configData_.serverUrl);
   html += F("'><label>Device Token</label><input name='device_token' placeholder='dos_...' required value='");
   html += htmlEscape(configData_.deviceToken);
@@ -695,4 +695,4 @@ String DeviceOSWiFi::renderPortalHtml() const {
   return html;
 }
 
-}  // namespace deviceos
+}  // namespace atom

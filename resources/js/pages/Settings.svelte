@@ -20,7 +20,7 @@
         SettingsProps,
         TeamRole,
         TokenScope,
-    } from '@/types/deviceos';
+    } from '@/types/atom';
 
     let { members, canManage, invitations = [], tokens = [] }: SettingsProps = $props();
 

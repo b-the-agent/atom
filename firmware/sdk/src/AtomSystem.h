@@ -1,5 +1,5 @@
-#ifndef DEVICE_OS_SYSTEM_H
-#define DEVICE_OS_SYSTEM_H
+#ifndef ATOM_SYSTEM_H
+#define ATOM_SYSTEM_H
 
 #include <Arduino.h>
 
@@ -8,21 +8,21 @@
 #include <map>
 #include <string>
 
-#include "DeviceOSProtocol.h"
+#include "AtomProtocol.h"
 
-#define DEVICEOS_SDK_VERSION "1.1.0"
-#define DEVICEOS_SDK_VERSION_NUMBER 0x01010000
+#define ATOM_SDK_VERSION "1.1.0"
+#define ATOM_SDK_VERSION_NUMBER 0x01010000
 
-namespace deviceos {
+namespace atom {
 
 using system_event_t = uint32_t;
 
-// Particle Device OS names. DeviceOS.h brings these into the global namespace unless
-// DEVICEOS_NO_PARTICLE_ALIASES is defined.
+// Particle Device OS names. Atom.h brings these into the global namespace unless
+// ATOM_NO_PARTICLE_ALIASES is defined.
 namespace particle {
 
-using deviceos::ContentType;
-using deviceos::system_event_t;
+using atom::ContentType;
+using atom::system_event_t;
 
 // System.on() events, with Particle's bit values.
 constexpr system_event_t setup_begin = 1u << 1;
@@ -256,6 +256,6 @@ int64_t systemClockMs();
 // Platform, chip, MAC, flash size, app hash and SDK version for device.hello's `system`.
 std::map<std::string, DeviceValue> systemDescription();
 
-}  // namespace deviceos
+}  // namespace atom
 
-#endif  // DEVICE_OS_SYSTEM_H
+#endif  // ATOM_SYSTEM_H

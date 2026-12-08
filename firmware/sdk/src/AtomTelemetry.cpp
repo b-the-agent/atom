@@ -1,8 +1,8 @@
-// DeviceOSTelemetry.cpp — see DeviceOSTelemetry.h. The record API and RAM store-and-forward
+// AtomTelemetry.cpp — see AtomTelemetry.h. The record API and RAM store-and-forward
 // design are ported from AlloyLogger (https://github.com/alloyrobotics/alloy-logger-arduino),
 // MIT License, Copyright (c) 2026 Hugh Phan.
 
-#include "DeviceOSTelemetry.h"
+#include "AtomTelemetry.h"
 
 #include <ArduinoJson.h>
 
@@ -11,7 +11,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace deviceos {
+namespace atom {
 
 namespace {
 
@@ -484,4 +484,4 @@ void Telemetry::ack(const TelemetryFrame& frame) {
   records_.subtractDropped(frame.droppedRecords);
 }
 
-}  // namespace deviceos
+}  // namespace atom

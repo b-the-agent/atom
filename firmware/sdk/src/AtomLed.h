@@ -1,12 +1,12 @@
-// DeviceOSLed.h — the status LED, ported from Particle Device OS's LED signaling API (RGB,
+// AtomLed.h — the status LED, ported from Particle Device OS's LED signaling API (RGB,
 // LEDStatus, LEDSystemTheme). The sketch supplies the hardware as a StatusDisplay when it calls
 // device.begin(); the system and the sketch then share it by priority.
 //
 // Uses only std types so it can be host-tested; the Arduino displays live in
-// DeviceOSStatusDisplays.h.
+// AtomStatusDisplays.h.
 
-#ifndef DEVICE_OS_LED_H
-#define DEVICE_OS_LED_H
+#ifndef ATOM_LED_H
+#define ATOM_LED_H
 
 #include <cstdint>
 #include <functional>
@@ -15,7 +15,7 @@
 // The ESP8266 is cooperative: its LED timer runs only while the sketch yields, so it needs no lock.
 #ifndef ESP8266
 #include <mutex>
-#define DEVICEOS_LED_LOCKED 1
+#define ATOM_LED_LOCKED 1
 #endif
 
 #define RGB_COLOR_BLUE 0x000000ffu
@@ -58,7 +58,7 @@ enum LEDSignal {
   LED_SIGNAL_COUNT
 };
 
-namespace deviceos {
+namespace atom {
 
 // The hardware behind the status LED. show() receives the final color, after the pattern and
 // RGB.brightness() are applied; a single-color display shows the brightest channel.
@@ -184,7 +184,7 @@ class RGBClass {
 extern RGBClass RGB;
 
 // Runs the LED: arbitrates statuses, animates patterns and drives the StatusDisplay.
-// DeviceOSClient owns the calls; sketches use RGB, LEDStatus and LEDSystemTheme. update() may run
+// AtomClient owns the calls; sketches use RGB, LEDStatus and LEDSystemTheme. update() may run
 // on the LED system thread, so every method that touches the status list takes the lock.
 class LEDService {
  public:
@@ -207,7 +207,7 @@ class LEDService {
   void setTheme(const LEDSystemTheme::Signal* signals);
   void getTheme(LEDSystemTheme::Signal* signals) const;
 
-#ifdef DEVICEOS_LED_LOCKED
+#ifdef ATOM_LED_LOCKED
   // Recursive so an onChange handler or custom pattern may call back into the LED API.
   mutable std::recursive_mutex mutex_;
 #endif
@@ -229,6 +229,6 @@ class LEDService {
   bool shown_ = false;
 };
 
-}  // namespace deviceos
+}  // namespace atom
 
-#endif  // DEVICE_OS_LED_H
+#endif  // ATOM_LED_H

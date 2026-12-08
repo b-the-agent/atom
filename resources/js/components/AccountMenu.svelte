@@ -25,7 +25,7 @@
         MenuSeparator,
         MenuTrigger,
     } from '@ui-sdk/svelte/menu';
-    import type { Auth } from '@/types/deviceos';
+    import type { Auth } from '@/types/atom';
 
     const auth = $derived(page.props.auth as Auth);
     const memberships = $derived(auth.memberships ?? []);

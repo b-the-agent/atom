@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { DeviceOS } from '@diy-deviceos/sdk';
+import { Atom } from '@atom/sdk';
 
 const baseUrl = process.env.ATOM_URL ?? 'http://localhost:8080';
 const token = process.env.ATOM_TOKEN;
@@ -12,7 +12,7 @@ if (!token) {
     process.exit(1);
 }
 
-const atom = new DeviceOS({ baseUrl, token });
+const atom = new Atom({ baseUrl, token });
 const devices = await atom.devices.list();
 const lightSwitch = devices.find((d) => d.name === switchName || d.uid === switchName);
 

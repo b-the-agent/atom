@@ -1,5 +1,5 @@
-export { DeviceOS } from './client.js';
-export { DeviceOSError } from './errors.js';
+export { Atom } from './client.js';
+export { AtomError } from './errors.js';
 export type {
   ApiToken,
   CallFunctionOptions,
@@ -26,7 +26,7 @@ export type {
   DeviceEvent,
   DeviceGoodbyeWSFrame,
   DeviceHelloWSFrame,
-  DeviceOSOptions,
+  AtomOptions,
   DeviceSignalWSFrame,
   DeviceVitals,
   DeviceVitalsRecord,

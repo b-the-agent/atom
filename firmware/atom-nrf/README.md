@@ -13,7 +13,7 @@ On the Argon, the ESP32 keeps Particle's factory NCP firmware and only handles W
 
 Every board also runs OpenThread on the nRF52840 radio. A Xenon has no internet of its own, so it finds a gateway with a UDP probe to `ff03::1` port 4790 and opens a TCP session to it. The gateway attaches each node to the server with the node's own device token over its WebSocket, so every Xenon shows up as its own device, with its own variables, functions, and events (`src/atom/connect_*.cpp`, `handlers/ws` on the server).
 
-The wire protocol is the Arduino SDK's `firmware/sdk/src/DeviceOSProtocol.cpp`, compiled into this firmware unchanged.
+The wire protocol is the Arduino SDK's `firmware/sdk/src/AtomProtocol.cpp`, compiled into this firmware unchanged.
 
 ## Build
 

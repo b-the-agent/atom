@@ -1,4 +1,4 @@
-#include "DeviceOSProtocol.h"
+#include "AtomProtocol.h"
 
 #include <ArduinoJson.h>
 
@@ -8,7 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-namespace deviceos {
+namespace atom {
 
 namespace {
 
@@ -1004,4 +1004,4 @@ bool matchEventPrefix(const std::string& prefix, const std::string& name) {
   return name.size() >= prefix.size() && name.compare(0, prefix.size(), prefix) == 0;
 }
 
-}  // namespace deviceos
+}  // namespace atom

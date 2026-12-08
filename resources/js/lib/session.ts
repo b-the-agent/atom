@@ -1,5 +1,5 @@
 import { page } from '@inertiajs/svelte';
-import type { Auth } from '@/types/deviceos';
+import type { Auth } from '@/types/atom';
 
 export function currentAuth(): Auth | undefined {
     return page.props.auth as Auth | undefined;

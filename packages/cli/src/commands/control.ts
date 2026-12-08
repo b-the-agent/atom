@@ -1,4 +1,4 @@
-import type { DeviceCommand, DeviceCommandRecord, DeviceVitalsRecord } from '@diy-deviceos/sdk';
+import type { DeviceCommand, DeviceCommandRecord, DeviceVitalsRecord } from '@atom/sdk';
 import { getFlag, hasFlag } from '../args.js';
 import type { CommandContext } from '../context.js';
 import { formatBytes, formatRelativeTime, formatTable } from '../format.js';

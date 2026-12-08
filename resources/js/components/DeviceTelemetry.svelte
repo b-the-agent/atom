@@ -2,7 +2,7 @@
     import TelemetryChart from '@/components/TelemetryChart.svelte';
     import { getDeviceTelemetry } from '@/lib/api';
     import { formatBytes, formatEventTime, formatRelativeTime } from '@/lib/format';
-    import type { DeviceSpan, DeviceTelemetry, TelemetryChannel } from '@/types/deviceos';
+    import type { DeviceSpan, DeviceTelemetry, TelemetryChannel } from '@/types/atom';
 
     interface Props {
         deviceId: number;

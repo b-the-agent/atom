@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
-import { DeviceOS, DeviceOSError } from '../src/index.js';
+import { Atom, AtomError } from '../src/index.js';
 import type {
   DeviceEvent,
   OtaStatusEvent,
@@ -17,10 +17,10 @@ afterEach(async () => {
   }
 });
 
-describe('DeviceOS REST client', () => {
+describe('Atom REST client', () => {
   it('handles devices CRUD, Bearer auth, and wrapped/unwrapped responses', async () => {
     server = await startMockServer();
-    const os = new DeviceOS({
+    const os = new Atom({
       baseUrl: `${server.baseUrl}/`,
       token: 'admin_token_123',
     });
@@ -56,7 +56,7 @@ describe('DeviceOS REST client', () => {
 
   it('publishes events with automatic JSON stringification and lists with query filters', async () => {
     server = await startMockServer();
-    const os = new DeviceOS({ baseUrl: server.baseUrl, token: 'admin_token' });
+    const os = new Atom({ baseUrl: server.baseUrl, token: 'admin_token' });
 
     const objEvent = await os.publish(
       'temp/greenhouse',
@@ -85,9 +85,9 @@ describe('DeviceOS REST client', () => {
     assert.equal(req.searchParams.get('limit'), '25');
   });
 
-  it('handles variables, remote function calls, tokens, and structured DeviceOSError', async () => {
+  it('handles variables, remote function calls, tokens, and structured AtomError', async () => {
     server = await startMockServer();
-    const os = new DeviceOS({ baseUrl: server.baseUrl, token: 'admin_token' });
+    const os = new Atom({ baseUrl: server.baseUrl, token: 'admin_token' });
 
     const vars = await os.variables.getAll(1);
     assert.deepEqual(vars, { temp: 22.5, mode: 'auto' });
@@ -108,7 +108,7 @@ describe('DeviceOS REST client', () => {
     await assert.rejects(
       () => os.functions.call(1, 'offlineFn', ''),
       (err: unknown) => {
-        assert.ok(err instanceof DeviceOSError);
+        assert.ok(err instanceof AtomError);
         assert.equal(err.status, 503);
         assert.equal(err.message, 'Device is offline');
         return true;
@@ -121,14 +121,14 @@ describe('DeviceOS REST client', () => {
     assert.equal(tokList.length, 1);
     await os.tokens.delete(5);
 
-    const badClient = new DeviceOS({
+    const badClient = new Atom({
       baseUrl: server.baseUrl,
       token: 'invalid-token',
     });
     await assert.rejects(
       () => badClient.devices.list(),
       (err: unknown) => {
-        assert.ok(err instanceof DeviceOSError);
+        assert.ok(err instanceof AtomError);
         assert.equal(err.status, 401);
         assert.equal(err.code, 'AUTH_INVALID');
         assert.equal(err.message, 'Unauthorized token');
@@ -138,10 +138,10 @@ describe('DeviceOS REST client', () => {
   });
 });
 
-describe('DeviceOS Particle-parity REST endpoints', () => {
+describe('Atom Particle-parity REST endpoints', () => {
   it('reads variables live, signals, commands, vitals, ledgers, and forced OTA', async () => {
     server = await startMockServer();
-    const os = new DeviceOS({ baseUrl: server.baseUrl, token: 'admin_token' });
+    const os = new Atom({ baseUrl: server.baseUrl, token: 'admin_token' });
 
     assert.deepEqual(await os.variables.get(1, 'temp'), {
       key: 'temp',
@@ -192,11 +192,11 @@ describe('DeviceOS Particle-parity REST endpoints', () => {
   });
 });
 
-describe('DeviceOS WebSocket subscribe, presence, and auto-reconnect', () => {
+describe('Atom WebSocket subscribe, presence, and auto-reconnect', () => {
   it('supports multiple local handlers, prefix/fleet filtering, presence, and auto-reconnect re-subscribe', async () => {
     server = await startMockServer();
     const states: string[] = [];
-    const os = new DeviceOS({
+    const os = new Atom({
       baseUrl: server.baseUrl,
       token: 'ws_tok_1',
       reconnectBaseDelayMs: 30,
@@ -300,7 +300,7 @@ describe('DeviceOS WebSocket subscribe, presence, and auto-reconnect', () => {
   });
 });
 
-describe('DeviceOS fetch-based SSE streaming', () => {
+describe('Atom fetch-based SSE streaming', () => {
   it('parses split SSE chunks, Bearer auth header, comments, and closes cleanly', async () => {
     server = await startMockServer();
     const received: DeviceEvent[] = [];
@@ -332,7 +332,7 @@ describe('DeviceOS fetch-based SSE streaming', () => {
       }, 20);
     };
 
-    const os = new DeviceOS({ baseUrl: server.baseUrl, token: 'sse_tok' });
+    const os = new Atom({ baseUrl: server.baseUrl, token: 'sse_tok' });
     const stream = os.streamSSE('temp/', (ev) => received.push(ev), {
       fleet: 'greenhouse',
       onOpen: () => {
@@ -351,12 +351,12 @@ describe('DeviceOS fetch-based SSE streaming', () => {
   });
 });
 
-describe('DeviceOS Virtual Device mode', () => {
+describe('Atom Virtual Device mode', () => {
   it('sends device.hello, handles sync/async/error/unknown function.call, setVariable, publish, and subscribe', async () => {
     server = await startMockServer();
     let connectedInfo: { clientId: string; deviceId?: number } | null = null;
 
-    const os = new DeviceOS({
+    const os = new Atom({
       baseUrl: server.baseUrl,
       token: 'device_tok_99',
       reconnectBaseDelayMs: 30,
@@ -480,7 +480,7 @@ describe('DeviceOS Virtual Device mode', () => {
 
   it('answers variable.get, acks publishes, syncs time and ledgers, and handles signal/command frames', async () => {
     server = await startMockServer();
-    const os = new DeviceOS({ baseUrl: server.baseUrl, token: 'device_tok_1' });
+    const os = new Atom({ baseUrl: server.baseUrl, token: 'device_tok_1' });
     let reads = 0;
     const signals: boolean[] = [];
     const commands: Array<[string, string]> = [];
@@ -629,10 +629,10 @@ describe('DeviceOS Virtual Device mode', () => {
   });
 });
 
-describe('DeviceOS Releases & OTA API', () => {
+describe('Atom Releases & OTA API', () => {
   it('supports releases CRUD, multipart upload, binaryUrl, and OTA deployments', async () => {
     server = await startMockServer();
-    const os = new DeviceOS({ baseUrl: server.baseUrl, token: 'admin_token' });
+    const os = new Atom({ baseUrl: server.baseUrl, token: 'admin_token' });
 
     const listed = await os.releases.list({
       fleet: 'greenhouse',
@@ -707,7 +707,7 @@ describe('DeviceOS Releases & OTA API', () => {
 
   it('delivers live WS ota.status frames via onOtaStatus and reconnects while subscribed', async () => {
     server = await startMockServer();
-    const os = new DeviceOS({
+    const os = new Atom({
       baseUrl: server.baseUrl,
       token: 'ota_ws_tok',
       reconnectBaseDelayMs: 30,

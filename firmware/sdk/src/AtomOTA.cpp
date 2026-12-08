@@ -1,6 +1,6 @@
-#include "DeviceOSOTA.h"
+#include "AtomOTA.h"
 
-#include "DeviceOSLed.h"
+#include "AtomLed.h"
 
 #include <algorithm>
 #include <cctype>
@@ -15,10 +15,10 @@
 #if defined(__has_include) && __has_include(<mbedtls/sha256.h>)
 #include <mbedtls/sha256.h>
 #include <mbedtls/version.h>
-#define DEVICEOS_OTA_USE_MBEDTLS 1
+#define ATOM_OTA_USE_MBEDTLS 1
 #elif defined(__has_include) && __has_include(<SHA2Builder.h>)
 #include <SHA2Builder.h>
-#define DEVICEOS_OTA_USE_SHA2BUILDER 1
+#define ATOM_OTA_USE_SHA2BUILDER 1
 #else
 #error "No SHA-256 implementation available on this ESP32 core"
 #endif
@@ -28,14 +28,14 @@
 #include <Updater.h>
 #include <WiFiClientSecure.h>
 #include <bearssl/bearssl_hash.h>
-#define DEVICEOS_OTA_USE_BEARSSL 1
+#define ATOM_OTA_USE_BEARSSL 1
 #endif
 
 #if defined(ESP32) || defined(ESP8266)
-#define DEVICEOS_HAS_OTA 1
+#define ATOM_HAS_OTA 1
 #endif
 
-namespace deviceos {
+namespace atom {
 
 namespace {
 
@@ -57,7 +57,7 @@ void emitProgress(
   cb(p);
 }
 
-#ifdef DEVICEOS_HAS_OTA
+#ifdef ATOM_HAS_OTA
 
 // The ESP8266 shares ~40 KB of heap with the WebSocket's TLS session, so it reads smaller chunks.
 #ifdef ESP8266
@@ -73,52 +73,52 @@ constexpr int kOtaProgressStepPct = 10;
 class Sha256Hasher {
  public:
   Sha256Hasher() {
-#if defined(DEVICEOS_OTA_USE_MBEDTLS)
+#if defined(ATOM_OTA_USE_MBEDTLS)
     mbedtls_sha256_init(&ctx_);
 #if defined(MBEDTLS_VERSION_MAJOR) && (MBEDTLS_VERSION_MAJOR >= 3)
     mbedtls_sha256_starts(&ctx_, 0);
 #else
     mbedtls_sha256_starts_ret(&ctx_, 0);
 #endif
-#elif defined(DEVICEOS_OTA_USE_SHA2BUILDER)
+#elif defined(ATOM_OTA_USE_SHA2BUILDER)
     builder_.begin();
-#elif defined(DEVICEOS_OTA_USE_BEARSSL)
+#elif defined(ATOM_OTA_USE_BEARSSL)
     br_sha256_init(&ctx_);
 #endif
   }
 
   ~Sha256Hasher() {
-#if defined(DEVICEOS_OTA_USE_MBEDTLS)
+#if defined(ATOM_OTA_USE_MBEDTLS)
     mbedtls_sha256_free(&ctx_);
 #endif
   }
 
   void update(const uint8_t* data, size_t len) {
-#if defined(DEVICEOS_OTA_USE_MBEDTLS)
+#if defined(ATOM_OTA_USE_MBEDTLS)
 #if defined(MBEDTLS_VERSION_MAJOR) && (MBEDTLS_VERSION_MAJOR >= 3)
     mbedtls_sha256_update(&ctx_, data, len);
 #else
     mbedtls_sha256_update_ret(&ctx_, data, len);
 #endif
-#elif defined(DEVICEOS_OTA_USE_SHA2BUILDER)
+#elif defined(ATOM_OTA_USE_SHA2BUILDER)
     builder_.add(data, len);
-#elif defined(DEVICEOS_OTA_USE_BEARSSL)
+#elif defined(ATOM_OTA_USE_BEARSSL)
     br_sha256_update(&ctx_, data, len);
 #endif
   }
 
   std::string finishHex() {
     uint8_t digest[32];
-#if defined(DEVICEOS_OTA_USE_MBEDTLS)
+#if defined(ATOM_OTA_USE_MBEDTLS)
 #if defined(MBEDTLS_VERSION_MAJOR) && (MBEDTLS_VERSION_MAJOR >= 3)
     mbedtls_sha256_finish(&ctx_, digest);
 #else
     mbedtls_sha256_finish_ret(&ctx_, digest);
 #endif
-#elif defined(DEVICEOS_OTA_USE_SHA2BUILDER)
+#elif defined(ATOM_OTA_USE_SHA2BUILDER)
     builder_.calculate();
     builder_.getBytes(digest);
-#elif defined(DEVICEOS_OTA_USE_BEARSSL)
+#elif defined(ATOM_OTA_USE_BEARSSL)
     br_sha256_out(&ctx_, digest);
 #endif
     static constexpr char kHex[] = "0123456789abcdef";
@@ -132,11 +132,11 @@ class Sha256Hasher {
   }
 
  private:
-#if defined(DEVICEOS_OTA_USE_MBEDTLS)
+#if defined(ATOM_OTA_USE_MBEDTLS)
   mbedtls_sha256_context ctx_;
-#elif defined(DEVICEOS_OTA_USE_SHA2BUILDER)
+#elif defined(ATOM_OTA_USE_SHA2BUILDER)
   SHA256Builder builder_;
-#elif defined(DEVICEOS_OTA_USE_BEARSSL)
+#elif defined(ATOM_OTA_USE_BEARSSL)
   br_sha256_context ctx_;
 #endif
 };
@@ -181,11 +181,11 @@ bool startsWithIgnoreCase(const std::string& s, const char* prefix) {
   return true;
 }
 
-#endif  // DEVICEOS_HAS_OTA
+#endif  // ATOM_HAS_OTA
 
 }  // namespace
 
-DeviceOSOTA::Result DeviceOSOTA::performUpdate(
+AtomOTA::Result AtomOTA::performUpdate(
     const OtaUpdate& update,
     const std::string& serverUrl,
     const std::string& deviceToken,
@@ -193,12 +193,12 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
     Stream* logStream) {
   Result result;
 
-#ifndef DEVICEOS_HAS_OTA
+#ifndef ATOM_HAS_OTA
   (void)serverUrl;
   (void)deviceToken;
   result.error = "OTA unsupported on this platform";
   if (logStream) {
-    logStream->println(F("[DeviceOS][OTA] OTA unsupported on this platform."));
+    logStream->println(F("[Atom][OTA] OTA unsupported on this platform."));
   }
   emitProgress(onProgress, update, "failed", 0, result.error);
   return result;
@@ -207,7 +207,7 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
     result.ok = false;
     result.error = reason;
     if (logStream) {
-      logStream->print(F("[DeviceOS][OTA] Failed: "));
+      logStream->print(F("[Atom][OTA] Failed: "));
       logStream->println(reason.c_str());
     }
     emitProgress(onProgress, update, "failed", pct, reason);
@@ -220,7 +220,7 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
   }
 
   if (logStream) {
-    logStream->print(F("[DeviceOS][OTA] Starting update to v"));
+    logStream->print(F("[Atom][OTA] Starting update to v"));
     logStream->print(update.version.c_str());
     logStream->print(F(" from "));
     logStream->print(downloadUrl.c_str());
@@ -352,7 +352,7 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
           lastProgressMs = now;
           if (logStream) {
             logStream->printf(
-                "[DeviceOS][OTA] Downloading: %d%% (%u / %u bytes)\n",
+                "[Atom][OTA] Downloading: %d%% (%u / %u bytes)\n",
                 pct,
                 static_cast<unsigned>(written),
                 static_cast<unsigned>(expectedTotal));
@@ -396,7 +396,7 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
     if (result.computedSha256 != expectedLower) {
       abortUpdate();
       if (logStream) {
-        logStream->print(F("[DeviceOS][OTA] SHA-256 mismatch! expected="));
+        logStream->print(F("[Atom][OTA] SHA-256 mismatch! expected="));
         logStream->print(expectedLower.c_str());
         logStream->print(F(" got="));
         logStream->println(result.computedSha256.c_str());
@@ -414,7 +414,7 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
 
   if (logStream) {
     logStream->printf(
-        "[DeviceOS][OTA] Flashed %u bytes successfully (sha256=%s). Rebooting...\n",
+        "[Atom][OTA] Flashed %u bytes successfully (sha256=%s). Rebooting...\n",
         static_cast<unsigned>(written),
         result.computedSha256.c_str());
   }
@@ -422,7 +422,7 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
   result.ok = true;
   emitProgress(onProgress, update, "rebooting", 100);
   return result;
-#endif  // DEVICEOS_HAS_OTA
+#endif  // ATOM_HAS_OTA
 }
 
-}  // namespace deviceos
+}  // namespace atom

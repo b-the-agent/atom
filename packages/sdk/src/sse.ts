@@ -1,4 +1,4 @@
-import { DeviceOSError } from './errors.js';
+import { AtomError } from './errors.js';
 import type {
   DeviceEvent,
   EventHandler,
@@ -65,7 +65,7 @@ export function startSSEStream(
             : undefined) ||
           `SSE request failed with status ${response.status}`;
 
-        throw new DeviceOSError(message, response.status, body);
+        throw new AtomError(message, response.status, body);
       }
 
       opts.onOpen?.();
