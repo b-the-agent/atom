@@ -1,6 +1,6 @@
 # Laravel for Go Application
 
-This is a full-stack Laravel for Go application with an Inertia + React + TypeScript + Tailwind frontend.
+This is a full-stack Laravel for Go application with an Inertia + Svelte 5 + TypeScript + Tailwind frontend.
 
 ## Project Layout
 
@@ -13,10 +13,18 @@ This is a full-stack Laravel for Go application with an Inertia + React + TypeSc
 - `jobs/` — Queued jobs.
 - `events/` & `listeners/` — Application events and listeners.
 - `database/` — Migrations, seeders, and factories.
-- `resources/js/pages/` — Inertia React page components.
+- `resources/js/pages/` — Inertia Svelte page components.
 - `tests/feature/` — Feature and direct component tests using `tests.New(t)`.
 - `telemetry/` — Exports server log lines and device telemetry (spans, logs, sensor channels) as OTLP next to Laravel's own traces.
 - `observe/` — The trace viewer and its OpenTelemetry collector, deployed to an Amp Box. Read `observe/AGENTS.md` to query production traces, logs, errors, and devices.
+
+## Tenancy and Auth
+
+- Every device, token, event, firmware release, and OTA deployment belongs to a team (`team_id`). Query them through `middleware.Scoped[T](ctx)`, never `model.Query[T]` directly, so one team cannot read another's rows.
+- `middleware.CallerFrom(ctx)` is who is acting: a signed-in user in their current team, or a bearer token for its team. Set `TeamID` from `caller.Team.ID` when creating rows.
+- `/api/v1` accepts a bearer token or the browser's session cookie (`middleware.Authenticate`). Gate each route with `middleware.Require{Ability}`: `Connect` (device tokens), `Operate` (members and fleet tokens), `Manage` (owners, admins, and admin tokens).
+- The event hub, WebSocket, and SSE streams are team-scoped; publish and subscribe with the caller's team.
+- Tests need at least two teams for anything tenant-scoped; see `tests/feature/tenancy_test.go` and `helpers_test.go`.
 
 ## Commands
 
