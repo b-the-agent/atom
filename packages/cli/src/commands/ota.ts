@@ -103,7 +103,7 @@ export async function runOtaCommand(ctx: CommandContext): Promise<number> {
   const sub = ctx.args.positionals[1];
   if (!sub) {
     throw new Error(
-      'Usage: atom ota <upload|releases|status|flash|rollout|build-and-flash> ...',
+      'Usage: atom ota <upload|releases|status|flash|apply|rollout|build-and-flash> ...',
     );
   }
 
@@ -116,13 +116,15 @@ export async function runOtaCommand(ctx: CommandContext): Promise<number> {
       return await runOtaStatus(ctx);
     case 'flash':
       return await runOtaFlash(ctx);
+    case 'apply':
+      return await runOtaApply(ctx);
     case 'rollout':
       return await runOtaRollout(ctx);
     case 'build-and-flash':
       return await runOtaBuildAndFlash(ctx);
     default:
       throw new Error(
-        `Unknown ota subcommand "${sub}". Use: upload, releases, status, flash, rollout, build-and-flash.`,
+        `Unknown ota subcommand "${sub}". Use: upload, releases, status, flash, apply, rollout, build-and-flash.`,
       );
   }
 }
@@ -267,7 +269,11 @@ async function runOtaStatus(ctx: CommandContext): Promise<number> {
         `#${d.release_id}`,
         formatOtaStatus(d.status, s),
         `${d.progress}%`,
-        d.error_message ? s.red(d.error_message) : s.dim('—'),
+        d.error_message
+          ? d.status === 'staged'
+            ? s.yellow(d.error_message)
+            : s.red(d.error_message)
+          : s.dim('—'),
         formatRelativeTime(d.updated_at),
       ]),
       s,
@@ -321,6 +327,29 @@ async function runOtaFlash(ctx: CommandContext): Promise<number> {
   if (final?.status === 'failed') {
     return 1;
   }
+  return 0;
+}
+
+async function runOtaApply(ctx: CommandContext): Promise<number> {
+  const id = ctx.args.positionals[2];
+  if (!id) {
+    throw new Error('Usage: atom ota apply <deployment-id>');
+  }
+  const res = await ctx.requireClient().ota.apply(id);
+  if (ctx.json) {
+    ctx.printJson({ deployment_id: Number(id) || id, ...res });
+    return res.sent ? 0 : 1;
+  }
+  const s = ctx.style;
+  if (!res.sent) {
+    ctx.stdout(
+      `${s.red('✗')} Could not reach the device for deployment #${id}; it is offline. Try again once it reconnects.\n`,
+    );
+    return 1;
+  }
+  ctx.stdout(
+    `${s.green('✓')} Told the device to install staged deployment #${id} now. Follow it with ${s.dim('atom ota status')}.\n`,
+  );
   return 0;
 }
 

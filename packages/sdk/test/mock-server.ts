@@ -235,6 +235,7 @@ export async function startMockServer(): Promise<MockServer> {
     metadata: { zone: 'north' },
     info: {},
     info_updated_at: null,
+    tags: [],
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
   };

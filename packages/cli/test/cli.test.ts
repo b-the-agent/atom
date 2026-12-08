@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { Server, ServerWebSocket } from 'bun';
 import { parseArgs } from '../src/args.js';
 import { runCli } from '../src/app.js';
+import { parseWaveSpec } from '../src/commands/rollout.js';
 import { parseTypedValue } from '../src/resolve.js';
 
 interface RecordedReq {
@@ -27,6 +28,7 @@ const sampleDevice = {
   functions: ['rgb', 'reboot'],
   variables: { temp: 22.5, armed: true },
   metadata: { room: 'office' },
+  tags: ['desk'],
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 };
@@ -58,6 +60,63 @@ const sampleDeployment = {
   created_at: '2026-01-02T00:01:00Z',
   updated_at: '2026-01-02T00:01:00Z',
 };
+
+const sampleRollout = {
+  id: 5,
+  uid: 'rol_aabbccddeeff0011',
+  release_id: 7,
+  release_version: '1.2.0',
+  fleet: 'lab',
+  status: 'running',
+  current_wave: 0,
+  halted_reason: '',
+  created_by: 'cli',
+  finished_at: null,
+  created_at: '2026-01-02T00:00:00Z',
+  updated_at: '2026-01-02T00:00:00Z',
+  waves: [
+    {
+      id: 11,
+      rollout_id: 5,
+      position: 0,
+      name: 'cyd-desk',
+      tag: '',
+      devices: ['cyd-desk'],
+      rest: false,
+      checks: ['came_back', 'manual'],
+      soak_seconds: 1800,
+      min_devices: 1,
+      max_failures: 0,
+      install_timeout_seconds: 86400,
+      status: 'installing',
+      member_ids: [1],
+      results: [
+        { check: 'install', status: 'pending', detail: '0 of 1 installed, 1 needed' },
+      ],
+      members: [
+        {
+          device_id: 1,
+          name: 'cyd-desk',
+          online: true,
+          firmware_version: '1.0.0',
+          deployment_id: 42,
+          status: 'staged',
+          error: 'waiting for idle',
+          updated_at: '2026-01-02T00:01:00Z',
+        },
+      ],
+      started_at: '2026-01-02T00:00:00Z',
+      soak_started_at: null,
+      finished_at: null,
+      continued_by: '',
+      note: '',
+      created_at: '2026-01-02T00:00:00Z',
+      updated_at: '2026-01-02T00:00:00Z',
+    },
+  ],
+};
+// Statuses GET /api/v1/rollouts/5 returns in turn; the last one repeats.
+let rolloutStatuses: string[] = ['running'];
 
 let server: Server<unknown>;
 let baseUrl: string;
@@ -377,6 +436,36 @@ beforeAll(async () => {
           { status: 201 },
         );
       }
+      if (req.method === 'POST' && url.pathname === '/api/v1/ota/42/apply') {
+        return Response.json({ sent: true });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/rollouts') {
+        return Response.json({ rollout: sampleRollout }, { status: 201 });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/rollouts') {
+        return Response.json({ rollouts: [sampleRollout] });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/rollouts/5') {
+        const status =
+          rolloutStatuses.length > 1 ? rolloutStatuses.shift()! : rolloutStatuses[0]!;
+        return Response.json({
+          rollout: {
+            ...sampleRollout,
+            status,
+            halted_reason:
+              status === 'halted' ? 'wave 1 (cyd-desk): came_back failed on cyd-desk' : '',
+          },
+        });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/rollouts/5/continue') {
+        return Response.json({ rollout: { ...sampleRollout, current_wave: 1 } });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/rollouts/5/abort') {
+        return Response.json(
+          { message: 'This rollout already completed.' },
+          { status: 409 },
+        );
+      }
 
       return Response.json({ error: 'Not found' }, { status: 404 });
     },
@@ -425,6 +514,46 @@ describe('CLI arg parsing & value typing', () => {
     expect(parseTypedValue('false')).toBe(false);
     expect(parseTypedValue('{"a":1}')).toEqual({ a: 1 });
     expect(parseTypedValue('hello')).toBe('hello');
+  });
+});
+
+describe('rollout wave specs', () => {
+  it('parses selectors, quoted checks with spaces and commas, and numbers', () => {
+    expect(parseWaveSpec('devices=bench-1 checks=came_back,manual')).toEqual({
+      devices: ['bench-1'],
+      checks: ['came_back', 'manual'],
+    });
+    expect(
+      parseWaveSpec(
+        `tag=desk soak=30m checks=came_back,stayed_up,no_crash_reboots,"error_logs <= baseline",manual min_devices=2 max-failures=1 install_timeout=2h`,
+      ),
+    ).toEqual({
+      tag: 'desk',
+      soak: '30m',
+      checks: [
+        'came_back',
+        'stayed_up',
+        'no_crash_reboots',
+        'error_logs <= baseline',
+        'manual',
+      ],
+      min_devices: 2,
+      max_failures: 1,
+      install_timeout: '2h',
+    });
+    expect(parseWaveSpec('rest')).toEqual({ rest: true });
+    expect(
+      parseWaveSpec(`name='first, the bench' devices=a,b check="call:selftest == 0" check=failed_spans<2`),
+    ).toEqual({
+      name: 'first, the bench',
+      devices: ['a', 'b'],
+      checks: ['call:selftest == 0', 'failed_spans<2'],
+    });
+
+    expect(() => parseWaveSpec('tag=desk checks="manual')).toThrow('Unclosed');
+    expect(() => parseWaveSpec('fleet=lab')).toThrow('Unknown wave key');
+    expect(() => parseWaveSpec('tag')).toThrow('needs a value');
+    expect(() => parseWaveSpec('tag=a min_devices=two')).toThrow('whole number');
   });
 });
 
@@ -838,6 +967,116 @@ describe('CLI OTA commands (upload, releases, status, flash --watch, rollout, bu
     } finally {
       onWsOpenHook = null;
     }
+  });
+});
+
+describe('CLI staged rollouts, ota apply, and device tags', () => {
+  it('creates a rollout from a release version and --wave specs', async () => {
+    const res = await execCli([
+      'rollout',
+      'create',
+      '1.2.0',
+      '--fleet',
+      'lab',
+      '--wave',
+      'devices=cyd-desk checks=came_back,manual',
+      '--wave',
+      'tag=desk soak=30m checks=came_back,"error_logs <= baseline"',
+      '--wave',
+      'rest',
+    ]);
+    expect(res.code).toBe(0);
+    expect(recorded.at(-1)).toMatchObject({
+      method: 'POST',
+      pathname: '/api/v1/rollouts',
+      body: {
+        release_id: 7,
+        fleet: 'lab',
+        waves: [
+          { devices: ['cyd-desk'], checks: ['came_back', 'manual'] },
+          { tag: 'desk', soak: '30m', checks: ['came_back', 'error_logs <= baseline'] },
+          { rest: true },
+        ],
+      },
+    });
+    expect(res.stdout).toContain('Started rollout #5');
+    expect(res.stdout).toContain('atom ota apply 42');
+  });
+
+  it('reads waves from a YAML file', async () => {
+    const file = join(tmpDir, 'rollout.yaml');
+    await writeFile(
+      file,
+      'release_id: 7\nwaves:\n  - devices: [cyd-desk]\n    checks: [came_back, "error_logs <= baseline"]\n  - rest: true\n',
+    );
+    const res = await execCli(['rollout', 'create', '--file', file, '--json']);
+    expect(res.code).toBe(0);
+    expect(recorded.at(-1)?.body).toEqual({
+      release_id: 7,
+      waves: [
+        { devices: ['cyd-desk'], checks: ['came_back', 'error_logs <= baseline'] },
+        { rest: true },
+      ],
+    });
+  });
+
+  it('lists, shows, continues, and reports a 409 on abort', async () => {
+    const list = await execCli(['rollout', 'list', '--status', 'running']);
+    expect(list.code).toBe(0);
+    expect(recorded.at(-1)?.search).toBe('?status=running');
+    expect(list.stdout).toContain('1/1 cyd-desk');
+
+    rolloutStatuses = ['halted'];
+    const status = await execCli(['rollout', 'status', '5']);
+    expect(status.code).toBe(0);
+    expect(status.stdout).toContain('Halted: wave 1 (cyd-desk): came_back failed');
+
+    const cont = await execCli(['rollout', 'continue', '5', '--note', 'looked fine', '--json']);
+    expect(cont.code).toBe(0);
+    expect(recorded.at(-1)?.body).toEqual({ note: 'looked fine' });
+
+    const abort = await execCli(['rollout', 'abort', '5']);
+    expect(abort.code).toBe(1);
+    expect(abort.stderr).toContain('[HTTP 409] This rollout already completed.');
+  });
+
+  it('waits with wait=25 until the rollout leaves running and exits by status', async () => {
+    rolloutStatuses = ['running', 'running', 'waiting'];
+    const waiting = await execCli(['rollout', 'wait', '5', '--json']);
+    expect(waiting.code).toBe(0);
+    expect(JSON.parse(waiting.stdout).rollout.status).toBe('waiting');
+    expect(recorded.slice(-3).map((r) => r.search)).toEqual(['', '?wait=25', '?wait=25']);
+
+    rolloutStatuses = ['running', 'halted'];
+    expect((await execCli(['rollout', 'wait', '5'])).code).toBe(3);
+
+    rolloutStatuses = ['aborted'];
+    expect((await execCli(['rollout', 'wait', '5'])).code).toBe(4);
+  });
+
+  it('applies a staged deployment', async () => {
+    const res = await execCli(['ota', 'apply', '42', '--json']);
+    expect(res.code).toBe(0);
+    expect(JSON.parse(res.stdout).sent).toBe(true);
+  });
+
+  it('tags, untags, and filters devices by tag', async () => {
+    const tag = await execCli(['devices', 'tag', 'cyd-desk', 'bench', 'desk']);
+    expect(tag.code).toBe(0);
+    expect(recorded.at(-1)).toMatchObject({
+      method: 'PATCH',
+      body: { tags: ['desk', 'bench'] },
+    });
+
+    const untag = await execCli(['devices', 'untag', 'cyd-desk', 'desk']);
+    expect(untag.code).toBe(0);
+    expect(recorded.at(-1)?.body).toEqual({ tags: [] });
+    expect(untag.stdout).toContain('tags: none');
+
+    const list = await execCli(['devices', 'list', '--tag', 'desk']);
+    expect(list.code).toBe(0);
+    expect(recorded.at(-1)?.search).toBe('?tag=desk');
+    expect(list.stdout).toContain('TAGS');
   });
 });
 

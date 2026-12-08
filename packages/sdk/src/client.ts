@@ -2,12 +2,14 @@ import { AtomError } from './errors.js';
 import { startSSEStream } from './sse.js';
 import type {
   ApiToken,
+  ApplyOtaResult,
   CallFunctionOptions,
   ClientWSFrame,
   ConnectionState,
   CreateDeviceInput,
   CreateDeviceResponse,
   CreateLedgerInput,
+  CreateRolloutInput,
   CreateTokenInput,
   CreateTokenResponse,
   DeployToDeviceOptions,
@@ -27,20 +29,24 @@ import type {
   FirmwareRelease,
   FunctionCallResult,
   FunctionCallWSFrame,
+  GetRolloutOptions,
   GoodbyeReason,
   Ledger,
   LedgerInstance,
   LedgerSync,
   LedgerSyncWSFrame,
+  ListDevicesFilter,
   ListEventsFilter,
   ListOtaDeploymentsFilter,
   ListReleasesFilter,
+  ListRolloutsFilter,
   ListVitalsOptions,
   OtaDeployment,
   OtaStatusHandler,
   PresenceHandler,
   PublishAck,
   PublishEventOptions,
+  Rollout,
   ServerLimits,
   SetLedgerInstanceOptions,
   SSEOptions,
@@ -197,7 +203,7 @@ export class Atom {
   private readonly otaStatusHandlers = new Set<OtaStatusHandler>();
 
   readonly devices: {
-    list: () => Promise<Device[]>;
+    list: (filters?: ListDevicesFilter) => Promise<Device[]>;
     create: (input: CreateDeviceInput) => Promise<CreateDeviceResponse>;
     get: (id: number | string) => Promise<Device>;
     update: (
@@ -302,6 +308,15 @@ export class Atom {
       releaseId: number,
       opts?: DeployToFleetOptions,
     ) => Promise<DeployToFleetResult>;
+    apply: (deploymentId: number | string) => Promise<ApplyOtaResult>;
+  };
+
+  readonly rollouts: {
+    list: (filters?: ListRolloutsFilter) => Promise<Rollout[]>;
+    get: (id: number | string, opts?: GetRolloutOptions) => Promise<Rollout>;
+    create: (input: CreateRolloutInput) => Promise<Rollout>;
+    continue: (id: number | string, note?: string) => Promise<Rollout>;
+    abort: (id: number | string, note?: string) => Promise<Rollout>;
   };
 
   constructor(options: AtomOptions) {
@@ -338,10 +353,18 @@ export class Atom {
     this.onError = options.onError;
 
     this.devices = {
-      list: async (): Promise<Device[]> => {
+      list: async (filters?: ListDevicesFilter): Promise<Device[]> => {
+        const params = new URLSearchParams();
+        if (filters?.fleet !== undefined && filters.fleet !== '') {
+          params.set('fleet', filters.fleet);
+        }
+        if (filters?.tag !== undefined && filters.tag !== '') {
+          params.set('tag', filters.tag);
+        }
+        const qs = params.toString();
         const res = await this.request<{ devices: Device[] }>(
           'GET',
-          '/api/v1/devices',
+          qs ? `/api/v1/devices?${qs}` : '/api/v1/devices',
         );
         return res.devices;
       },
@@ -740,6 +763,71 @@ export class Atom {
           `/api/v1/fleets/${encodeURIComponent(fleet)}/ota`,
           payload,
         );
+      },
+      apply: async (deploymentId: number | string): Promise<ApplyOtaResult> => {
+        return await this.request<ApplyOtaResult>(
+          'POST',
+          `/api/v1/ota/${encodeURIComponent(String(deploymentId))}/apply`,
+        );
+      },
+    };
+
+    const rolloutPath = (id: number | string): string =>
+      `/api/v1/rollouts/${encodeURIComponent(String(id))}`;
+    this.rollouts = {
+      list: async (filters?: ListRolloutsFilter): Promise<Rollout[]> => {
+        const params = new URLSearchParams();
+        if (filters?.status !== undefined && filters.status !== '') {
+          params.set('status', filters.status);
+        }
+        if (filters?.release_id !== undefined) {
+          params.set('release_id', String(filters.release_id));
+        }
+        if (filters?.limit !== undefined) {
+          params.set('limit', String(filters.limit));
+        }
+        const qs = params.toString();
+        const res = await this.request<{ rollouts: Rollout[] }>(
+          'GET',
+          qs ? `/api/v1/rollouts?${qs}` : '/api/v1/rollouts',
+        );
+        return res.rollouts;
+      },
+      get: async (
+        id: number | string,
+        opts?: GetRolloutOptions,
+      ): Promise<Rollout> => {
+        const qs =
+          opts?.wait !== undefined && opts.wait > 0 ? `?wait=${opts.wait}` : '';
+        const res = await this.request<{ rollout: Rollout }>(
+          'GET',
+          `${rolloutPath(id)}${qs}`,
+        );
+        return res.rollout;
+      },
+      create: async (input: CreateRolloutInput): Promise<Rollout> => {
+        const res = await this.request<{ rollout: Rollout }>(
+          'POST',
+          '/api/v1/rollouts',
+          input,
+        );
+        return res.rollout;
+      },
+      continue: async (id: number | string, note?: string): Promise<Rollout> => {
+        const res = await this.request<{ rollout: Rollout }>(
+          'POST',
+          `${rolloutPath(id)}/continue`,
+          note ? { note } : {},
+        );
+        return res.rollout;
+      },
+      abort: async (id: number | string, note?: string): Promise<Rollout> => {
+        const res = await this.request<{ rollout: Rollout }>(
+          'POST',
+          `${rolloutPath(id)}/abort`,
+          note ? { note } : {},
+        );
+        return res.rollout;
       },
     };
   }

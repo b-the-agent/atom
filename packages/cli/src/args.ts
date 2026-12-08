@@ -36,6 +36,11 @@ const VALUE_FLAGS = new Set([
   'fn',
   'env',
   'prefix',
+  'wave',
+  'file',
+  'note',
+  'tag',
+  'status',
 ]);
 
 const SHORT_MAP: Record<string, string> = {

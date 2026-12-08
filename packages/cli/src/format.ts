@@ -121,6 +121,10 @@ export function formatOtaStatus(status: string, style: Style): string {
       return style.yellow(`→ ${status}`);
     case 'deferred':
       return style.yellow(`… ${status}`);
+    case 'staged':
+      return style.yellow(`⏸ ${status}`);
+    case 'already_installed':
+      return style.green(`✓ ${status}`);
     default:
       return style.dim(`· ${status}`);
   }

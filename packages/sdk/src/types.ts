@@ -20,6 +20,7 @@ export interface Device {
   /** What the device last reported about itself: chip, network, memory, signal, uptime. */
   info: Record<string, unknown>;
   info_updated_at: string | null;
+  tags: string[];
   created_at: string;
   updated_at: string;
 }
@@ -70,7 +71,13 @@ export interface CreateDeviceInput {
   fleet?: string;
   platform?: string;
   firmware_version?: string;
+  tags?: string[];
   metadata?: Record<string, unknown>;
+}
+
+export interface ListDevicesFilter {
+  fleet?: string;
+  tag?: string;
 }
 
 export interface CreateDeviceResponse {
@@ -83,6 +90,8 @@ export interface UpdateDeviceInput {
   fleet?: string;
   platform?: string;
   firmware_version?: string;
+  /** Replaces the device's tags. */
+  tags?: string[];
   metadata?: Record<string, unknown>;
 }
 
@@ -256,6 +265,8 @@ export type OtaDeploymentStatus =
   | 'dispatched'
   | 'deferred'
   | 'downloading'
+  /** Downloaded and verified; waiting for the device's update policy (reason in error_message). */
+  | 'staged'
   | 'flashing'
   | 'rebooting'
   | 'succeeded'
@@ -329,6 +340,122 @@ export interface DeployToFleetOptions {
 export interface DeployToFleetResult {
   deployments: OtaDeployment[];
   dispatched_count: number;
+}
+
+export interface ApplyOtaResult {
+  sent: boolean;
+}
+
+export type RolloutStatus =
+  | 'running'
+  | 'waiting'
+  | 'halted'
+  | 'completed'
+  | 'aborted'
+  | (string & {});
+
+export type RolloutWaveStatus =
+  | 'pending'
+  | 'installing'
+  | 'soaking'
+  | 'waiting'
+  | 'passed'
+  | 'failed'
+  | (string & {});
+
+/** One wave as a caller describes it when creating a rollout. Set exactly one of tag, devices, or rest. */
+export interface WaveSpec {
+  name?: string;
+  tag?: string;
+  /** Device names or UIDs. */
+  devices?: string[];
+  /** Every remaining device in the fleet; last wave only. */
+  rest?: boolean;
+  checks?: string[];
+  /** Such as 30m, 2h, or 1d. */
+  soak?: string;
+  min_devices?: number;
+  max_failures?: number;
+  /** Such as 24h. */
+  install_timeout?: string;
+}
+
+export interface CreateRolloutInput {
+  release_id: number;
+  fleet?: string;
+  waves: WaveSpec[];
+}
+
+export interface ListRolloutsFilter {
+  status?: RolloutStatus;
+  release_id?: number;
+  limit?: number;
+}
+
+export interface GetRolloutOptions {
+  /** Seconds (server caps it at 25) to hold the request while the rollout is running. */
+  wait?: number;
+}
+
+export interface RolloutCheckResult {
+  check: string;
+  status: 'pending' | 'passed' | 'failed' | (string & {});
+  detail?: string;
+  device?: string;
+}
+
+export interface RolloutWaveMember {
+  device_id: number;
+  name: string;
+  online: boolean;
+  firmware_version: string;
+  deployment_id?: number;
+  /** An OTA deployment status, already_installed, or not_offered. */
+  status: string;
+  error?: string;
+  updated_at?: string;
+}
+
+export interface RolloutWave {
+  id: number;
+  rollout_id: number;
+  position: number;
+  name: string;
+  tag: string;
+  devices: string[];
+  rest: boolean;
+  checks: string[];
+  soak_seconds: number;
+  min_devices: number;
+  max_failures: number;
+  install_timeout_seconds: number;
+  status: RolloutWaveStatus;
+  member_ids: number[];
+  results: RolloutCheckResult[];
+  started_at: string | null;
+  soak_started_at: string | null;
+  finished_at: string | null;
+  continued_by: string;
+  note: string;
+  members?: RolloutWaveMember[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Rollout {
+  id: number;
+  uid: string;
+  release_id: number;
+  release_version?: string;
+  fleet: string;
+  status: RolloutStatus;
+  current_wave: number;
+  halted_reason: string;
+  created_by: string;
+  finished_at: string | null;
+  waves?: RolloutWave[];
+  created_at: string;
+  updated_at: string;
 }
 
 export interface OtaStatusEvent {

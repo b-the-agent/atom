@@ -221,7 +221,10 @@ export async function runDevicesCommand(ctx: CommandContext): Promise<number> {
   const s = ctx.style;
 
   if (sub === 'list' || sub === 'ls') {
-    let devices = await client.devices.list();
+    const tagFilter = getFlag(ctx.args, 'tag');
+    let devices = await client.devices.list(
+      tagFilter ? { tag: tagFilter } : undefined,
+    );
     const fleetFilter = getFlag(ctx.args, 'fleet');
     const platformFilter = getFlag(ctx.args, 'platform');
     if (fleetFilter) {
@@ -241,13 +244,14 @@ export async function runDevicesCommand(ctx: CommandContext): Promise<number> {
     }
     ctx.stdout(
       formatTable(
-        ['ID', 'STATUS', 'NAME', 'UID', 'FLEET', 'PLATFORM', 'FW', 'LAST SEEN'],
+        ['ID', 'STATUS', 'NAME', 'UID', 'FLEET', 'TAGS', 'PLATFORM', 'FW', 'LAST SEEN'],
         devices.map((d) => [
           String(d.id),
           d.online ? s.green('● online') : s.dim('○ offline'),
           s.bold(d.name),
           s.dim(d.uid),
           d.fleet,
+          d.tags?.length ? s.cyan(d.tags.join(', ')) : s.dim('—'),
           d.platform || s.dim('—'),
           d.firmware_version || s.dim('—'),
           formatRelativeTime(d.last_seen_at),
@@ -274,6 +278,9 @@ export async function runDevicesCommand(ctx: CommandContext): Promise<number> {
     ctx.stdout(`  ID:        ${dev.id}\n`);
     ctx.stdout(`  UID:       ${dev.uid}\n`);
     ctx.stdout(`  Fleet:     ${dev.fleet}\n`);
+    ctx.stdout(
+      `  Tags:      ${dev.tags?.length ? dev.tags.join(', ') : s.dim('none')}\n`,
+    );
     ctx.stdout(`  Platform:  ${dev.platform || '—'}\n`);
     ctx.stdout(`  Firmware:  ${dev.firmware_version || '—'}\n`);
     ctx.stdout(`  Last Seen: ${formatRelativeTime(dev.last_seen_at)}\n`);
@@ -375,8 +382,32 @@ export async function runDevicesCommand(ctx: CommandContext): Promise<number> {
     return 0;
   }
 
+  if (sub === 'tag' || sub === 'untag') {
+    const ref = ctx.args.positionals[2];
+    const tags = ctx.args.positionals.slice(3).map((t) => t.trim()).filter(Boolean);
+    if (!ref || tags.length === 0) {
+      throw new Error(`Usage: atom devices ${sub} <id|uid|name> <tag...>`);
+    }
+    const dev = await resolveDevice(client, ref);
+    const current = dev.tags ?? [];
+    const next =
+      sub === 'tag'
+        ? [...current, ...tags.filter((t) => !current.includes(t))]
+        : current.filter((t) => !tags.includes(t));
+    const updated = await client.devices.update(dev.id, { tags: next });
+    if (ctx.json) {
+      ctx.printJson({ device: updated });
+      return 0;
+    }
+    const shown = updated.tags ?? next;
+    ctx.stdout(
+      `${s.green('✓')} ${s.bold(updated.name)} tags: ${shown.length > 0 ? s.cyan(shown.join(', ')) : s.dim('none')}\n`,
+    );
+    return 0;
+  }
+
   throw new Error(
-    `Unknown devices subcommand "${sub}". Use: list, get, create, update, delete.`,
+    `Unknown devices subcommand "${sub}". Use: list, get, create, update, delete, tag, untag.`,
   );
 }
 

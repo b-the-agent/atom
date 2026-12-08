@@ -23,6 +23,7 @@ import {
 } from './commands/core.js';
 import { runLedgerCommand } from './commands/ledger.js';
 import { runOtaCommand } from './commands/ota.js';
+import { runRolloutCommand } from './commands/rollout.js';
 import {
   runSerialCommand,
   runVirtualDeviceCommand,
@@ -152,6 +153,9 @@ export async function runCli(
         return await runSubCommand(ctx);
       case 'ota':
         return await runOtaCommand(ctx);
+      case 'rollout':
+      case 'rollouts':
+        return await runRolloutCommand(ctx);
       case 'serial':
         return await runSerialCommand(ctx);
       case 'virtual-device':
