@@ -19,23 +19,26 @@ type Device struct {
 	MetadataJSON    string     `json:"-" db:"metadata_json,default"`
 	InfoJSON        string     `json:"-" db:"info_json,default"`
 	InfoUpdatedAt   *time.Time `json:"info_updated_at"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	// Reported by the device in device.hello and device.goodbye.
+	VariableTypesJSON    string     `json:"-" db:"variable_types_json,default"`
+	LastResetReason      string     `json:"last_reset_reason" db:",default"`
+	SafeMode             bool       `json:"safe_mode" db:",default"`
+	LastDisconnectReason string     `json:"last_disconnect_reason" db:",default"`
+	SleepingUntil        *time.Time `json:"sleeping_until"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
 
-	Functions []string       `json:"functions" db:"-"`
-	Variables map[string]any `json:"variables" db:"-"`
-	Metadata  map[string]any `json:"metadata" db:"-"`
-	Info      map[string]any `json:"info" db:"-"`
+	Functions     []string          `json:"functions" db:"-"`
+	Variables     map[string]any    `json:"variables" db:"-"`
+	VariableTypes map[string]string `json:"variable_types" db:"-"`
+	Metadata      map[string]any    `json:"metadata" db:"-"`
+	Info          map[string]any    `json:"info" db:"-"`
 }
 
 // DecodeInfo returns what the device last reported about itself: chip and
 // network facts from its hello frame, and its latest "sys" telemetry sample.
 func (d *Device) DecodeInfo() map[string]any {
-	info := make(map[string]any)
-	if d.InfoJSON != "" {
-		_ = json.Unmarshal([]byte(d.InfoJSON), &info)
-	}
-	return info
+	return decodeObject[any](d.InfoJSON)
 }
 
 func (d *Device) Hydrate(variables map[string]any) {
@@ -45,16 +48,22 @@ func (d *Device) Hydrate(variables map[string]any) {
 	}
 	d.Functions = fns
 
-	meta := make(map[string]any)
-	if d.MetadataJSON != "" {
-		_ = json.Unmarshal([]byte(d.MetadataJSON), &meta)
-	}
-	d.Metadata = meta
+	d.Metadata = decodeObject[any](d.MetadataJSON)
 	d.Info = d.DecodeInfo()
+	d.VariableTypes = decodeObject[string](d.VariableTypesJSON)
 
 	if variables != nil {
 		d.Variables = variables
 	} else {
 		d.Variables = make(map[string]any)
 	}
+}
+
+func decodeObject[V any](raw string) map[string]V {
+	out := make(map[string]V)
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+
+	return out
 }

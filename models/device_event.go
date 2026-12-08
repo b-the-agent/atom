@@ -7,6 +7,7 @@ type DeviceEvent struct {
 	TeamID         int64     `json:"team_id"`
 	Name           string    `json:"name"`
 	Data           string    `json:"data"`
+	ContentType    string    `json:"content_type" db:",default"`
 	SourceDeviceID *int64    `json:"source_device_id"`
 	SourceName     string    `json:"source_name"`
 	Fleet          string    `json:"fleet" db:",default"`

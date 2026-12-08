@@ -350,6 +350,8 @@ In Particle's architecture, `spark/*` events come from **two sources**:
 1. **Device-emitted** via CoAP `POST /E/<event_name>` directly from `system/src/system_cloud_internal.cpp`.
 2. **Cloud-synthesized** by the Particle Cloud Device Service when CoAP session/OTA/describe state transitions occur, then published into the account's SSE event stream under `spark/*`.
 
+> **Atom renames these events.** Atom publishes its own system events under `atom/` (for example `atom/status` in place of `spark/status`) and never publishes `spark/*`. Code ported from Particle must change the event names it subscribes to. [protocol.md](protocol.md#events) lists each Atom event next to the Particle event it replaces.
+
 | Event Name | Origin | Trigger | Payload Format / Values |
 | --- | --- | --- | --- |
 | `spark/status` | Cloud-synthesized | DTLS/CoAP handshake completes or session disconnects/times out | `"online"` or `"offline"` |
@@ -581,22 +583,25 @@ Dispatch table directly from `communication/src/messages.cpp` & `communication/s
 
 `atom` replaces DTLS+CoAP with a single persistent **JSON-over-WebSocket** (`/api/v1/ws`, `handlers/ws/ws.go`) plus REST + SSE endpoints (`/api/v1/*`, `routes/api.go`) and a C++ Firmware SDK (`firmware/sdk/`).
 
-| Particle Device OS Concept | `atom` Current Equivalent | Status | Recommended Next Addition for Parity |
-| --- | --- | --- | --- |
-| **Transport & Auth** (DTLS 1.2 + device EC/RSA keypair) | `GET /api/v1/ws` + Bearer `APIToken` (device-scoped or admin) | **Implemented** | Add TLS (`wss://`) + optional device provisioning/claim flow |
-| **`HELLO` + `DESCRIBE_APPLICATION`** (`POST /h`, `POST /d?2`) | WS `device.hello` (`firmware_version`, `functions[]`, `variables{}`) | **Implemented** | Add `platform_id`, `max_event_size`, `reset_reason`, and module inventory fields to `device.hello` |
-| **Presence (`spark/status`)** | WS `presence` broadcast (`online: true/false`) + `devices.online` / `last_seen_at` | **Implemented** | Emit synthetic `spark/status` (or `atom/status`) event into `device_events` / SSE stream on connect/disconnect |
-| **Keepalive (`PING` / `Particle.keepAlive`)** | WS `ping` → `pong` frame | **Implemented** | Add server-side idle timeout + configurable keepalive interval |
-| **Cloud Variables (`Particle.variable`, pull on `GET /v`)** | `device.variable(...)` pushed on `device.hello` + periodic `variable.set`; REST `GET /devices/{id}/variables` & `PUT .../variables/{key}` | **Implemented** (push-cached) | Add optional on-demand pull (`variable.get` → `variable.value` WS frame) for true lazy/computed getters + type metadata (`1`/`2`/`4`/`9`) |
-| **Cloud Functions (`Particle.function`, `POST /f`)** | `device.function(name, cb)`; REST `POST /devices/{id}/functions/{name}` → WS `function.call` → `function.result` | **Implemented** | Enforce 64-char name / 1024-byte arg limits and integer return convention consistently |
-| **Event Publish (`Particle.publish`, `POST /E`)** | WS `publish` (`name`, `data`, `fleet`, `private`) & REST `POST /v1/events` | **Implemented** | Add `ttl`, `content_type` (`text/plain`, `application/json`, `application/octet-stream`), `WITH_ACK` ack frame (`publish.ack`), and per-device rate limiting (e.g. 4/sec burst) |
-| **Event Subscribe (`Particle.subscribe`, `GET /e`)** | WS `subscribe` / `unsubscribe` (`prefix`, `fleet`) + SSE `GET /v1/events/stream`; auto-resubscribe in SDK | **Implemented** | Add max subscription cap or structured payload decoding helper |
-| **OTA Firmware Updates (`S`/`C`/`F` + `spark/flash/status`)** | REST `/v1/releases`, `/v1/devices/{id}/ota`, `/v1/fleets/{fleet}/ota`; WS `ota.update` (`deployment_id`, `version`, `url`, `sha256`, `size_bytes`) & `ota.status` (`status`, `progress`, `error`) | **Implemented** | Add `System.disableUpdates()` / `updatesPending` deferral handshake + Asset OTA bundle support |
-| **Device Vitals / Diagnostics (`Particle.publishVitals`, `DESCRIBE_METRICS`)** | `device.hello` `info{}` (`chip`, `cpu_mhz`, `flash_bytes`, `heap_total`, `sdk`, `mac`, `ip`, `ssid`, `reset_reason`) plus the latest `sys` telemetry record (`heap_free`, `heap_min`, `rssi`, `uptime_s`, `loop_max_ms`), stored as the device's `info` and shown live in the Console's Device info panel | **Implemented** (latest snapshot) | Add vitals history, `battery_soc`, `ws_disconnects` and `rtt_ms` |
-| **Time Sync (`Particle.syncTime`, `GET /t`)** | *Not yet implemented* (relies on NTP) | **Gap (Medium)** | Add WS `time.sync` → `time.now` (`unix_ms`) frame so devices without NTP access can sync `Time` over the cloud socket |
-| **Graceful Disconnect / Goodbye (`CloudDisconnectOptions`, `POST /g`)** | *Not yet implemented* (raw WS close) | **Gap (Medium)** | Add WS `device.goodbye` (`reason`, `reset_reason`, `sleep_seconds`) before sleep/reset so Console distinguishes planned sleep from unexpected drop |
-| **Device Signal / Rainbow LED (`PUT /s`)** | *Not yet implemented* | **Gap (Low)** | Add REST `PUT /v1/devices/{id}/signal` → WS `device.signal` (`enabled: true/false`) to blink onboard RGB/LED |
-| **Remote Reset / Safe Mode (`spark/device/reset`)** | *Not yet implemented* | **Gap (Medium)** | Add REST `POST /v1/devices/{id}/reset` → WS `device.command` (`reset` / `safe_mode` / `portal`) |
-| **Extended Events (`CloudEvent` up to 16 KB, `Variant` / CBOR)** | Single JSON WS frame (`data` string/JSON) | **Partial** | Support base64/binary `content_type` and configurable payload cap (16 KB) on WS `publish` |
-| **Ledger (Cloud-synced KV docs)** | *Not yet implemented* | **Gap (Future)** | Add device/fleet JSON document sync (`ledger.get` / `ledger.set` / `ledger.delta`) for offline-resilient desired/reported state |
-| **System Events (`System.on`) & Sleep (`SystemSleepConfiguration`)** | SDK handles Wi-Fi portal, NVS prefs, Serial CLI | **Partial** | Expose unified `device.on(event, cb)` (cloud/wifi/ota/reset hooks) and ESP32 light/deep sleep helper that sends `device.goodbye` first |
+Frame-level details are in [protocol.md](protocol.md). Device-side names are in `firmware/sdk/README.md`; with `#include <DeviceOS.h>`, `Particle.*` and `System.*` map onto the sketch's `DeviceOS device;`.
+
+| Particle Device OS concept | Atom equivalent | Status |
+| --- | --- | --- |
+| **Transport & auth** (DTLS 1.2 + device keypair) | `GET /api/v1/ws` (`wss://` in production) + device-scoped bearer token | Implemented (no claim flow) |
+| **`HELLO` + `DESCRIBE`** | `device.hello` with `functions`, `variables`, `variable_types`, `info`/`system` (merged into the device's info), `reset_reason`, `safe_mode`; `device.info` updates and `POST /devices/{id}/info` asks for a fresh report; shown as Device info in the console | Implemented |
+| **Presence (`spark/status`)** | `presence` frames plus the `atom/status` event (`online`/`offline`), renamed from `spark/status`; see [protocol.md](protocol.md#events) | Implemented |
+| **Keepalive (`Particle.keepAlive`)** | `connected.keepalive_s`, `ping`/`pong`, `keepalive` frame; the server pings a socket quiet for 30 s and drops a device that does not answer | Implemented |
+| **Cloud variables** | Pushed with `variable.set`, read live with `variable.get`/`variable.value` (`GET /devices/{id}/variables/{key}`), types reported in hello, 64-byte names, 1 KB values | Implemented |
+| **Cloud functions** | `function.call`/`function.result`, 64-byte names, 1 KB arguments, integer return | Implemented |
+| **Publish** | `publish` with `ttl`, `content_type` (base64 for binary), `ack_id`→`publish.ack` (`WITH_ACK`), 16 KB data, 4-burst/1 per second limit | Implemented |
+| **Subscribe** | `subscribe`/`unsubscribe`, content-type-aware handlers in the SDK | Implemented (no subscription cap) |
+| **OTA + `spark/flash/status`** | `ota.update`/`ota.status`, `atom/flash/status`; `disableUpdates()` defers with `deferred`, `force` overrides | Implemented (no asset OTA) |
+| **Device vitals** | `device.vitals`, `publishVitals()`, stored history (`GET /devices/{id}/vitals`), `atom/device/diagnostics/update`, Vitals panel; live memory, signal and uptime also come from the `sys` telemetry channel | Implemented |
+| **Time sync** | `time.sync`/`time`, plus `server_time_ms` on connect | Implemented |
+| **Goodbye** | `device.goodbye` (`reason`, `sleep_seconds`); the console shows "Asleep until" | Implemented |
+| **Signal** | `PUT /devices/{id}/signal` → `device.signal` | Implemented |
+| **Reset / safe mode** | `POST /devices/{id}/commands` (`reset`, `safe_mode`, `factory_reset`, `setup`, `vitals`); safe mode keeps the sketch from running while OTA works; `disableReset()` defers | Implemented |
+| **Extended events / `Variant`** | 16 KB events with content types; structured data travels as `application/json` instead of CBOR | Partial |
+| **Ledger** | Device, fleet and team ledgers, both directions, `ledger.sync`/`ledger.get`/`ledger.set`, REST and console page | Implemented |
+| **System events & sleep** | `device.on(...)` system events; `sleep(SystemSleepConfiguration)` with ESP32 light/deep sleep (ESP8266: hibernate only) | Implemented |
+| **Not covered** | Environment variables, asset OTA, BLE/cellular APIs, Particle's hardware wiring (Arduino-ESP32 provides its own GPIO, EEPROM, timers, sockets) | Gap |

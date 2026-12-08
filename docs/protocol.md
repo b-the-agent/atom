@@ -1,0 +1,123 @@
+# Atom device protocol
+
+Atom devices talk to the cloud over one JSON WebSocket, `GET /api/v1/ws?token=<device token>` (or `Authorization: Bearer`). Every frame is a JSON object with a `type`. This page is the contract the server (`handlers/ws`), the firmware SDK (`firmware/sdk`) and the TypeScript SDK (`packages/sdk`) implement. [particle-deviceos-spec.md](particle-deviceos-spec.md) maps each Particle Device OS feature to the frames below.
+
+## Limits
+
+The server sends these in the `connected` frame and enforces them. They match Particle's.
+
+| Limit | Value | Enforced on |
+| --- | --- | --- |
+| `max_event_name` | 64 bytes | `publish`, `POST /v1/events` |
+| `max_event_data` | 16384 bytes (after base64 for binary) | `publish`, `POST /v1/events` |
+| `max_variable_name` | 64 bytes | `device.hello`, `variable.set` |
+| `max_variable_value` | 1024 bytes of JSON | `variable.set`, `variable.value` |
+| `max_function_name` | 64 bytes | `device.hello` (longer names are dropped), `POST .../functions/{name}` |
+| `max_function_arg` | 1024 bytes | `POST .../functions/{name}` |
+| `max_ledger_data` | 16384 bytes of JSON | `ledger.set`, `PUT /v1/ledgers/.../instances/...` |
+| `publish_burst` / `publish_per_second` | 4 / 1 | `publish` from a device connection (token bucket) |
+
+Event names starting with `atom/` are reserved for events the cloud synthesizes; clients cannot publish them.
+
+## Server to device
+
+| `type` | Fields | Meaning |
+| --- | --- | --- |
+| `connected` | `client_id`, `device_id`, `server_time_ms`, `keepalive_s`, `limits` | First frame. `keepalive_s` (25) is how often the device should send `ping`. The server sends a WebSocket ping to any socket quiet for 30 seconds and closes it when the ping goes unanswered. |
+| `pong` | | Reply to `ping`. |
+| `error` | `message` | A frame was rejected. |
+| `event` | `event` | A subscribed event (see Events). |
+| `presence` | `device_id`, `uid`, `online` | Presence of a device in the team (observers only). |
+| `function.call` | `call_id`, `name`, `arg`, `traceparent` | Run a registered function; answer with `function.result`. |
+| `variable.get` | `request_id`, `key` | Read a variable now; answer with `variable.value`. |
+| `ota.update` | `deployment_id`, `version`, `url`, `sha256`, `size_bytes`, `force`, `traceparent` | Install firmware. When updates are disabled on the device and `force` is false, the device answers `ota.status` with `deferred` and installs once updates are enabled again. |
+| `device.info.request` | | Send `device.info` now (`POST /devices/{device}/info`). |
+| `device.signal` | `signal` (bool) | Start or stop the identify blink (Particle's "shout rainbows"). |
+| `device.command` | `command`, `command_id` | `reset`, `safe_mode`, `factory_reset`, `setup` (open the Wi-Fi setup portal), or `vitals` (send `device.vitals` now). The device answers with `device.command.result`. A device with resets disabled defers `reset`, `safe_mode` and `factory_reset` until resets are enabled. |
+| `time` | `unix_ms`, `request_id` | Reply to `time.sync`. |
+| `ledger.sync` | `name`, `scope`, `data`, `updated_at` | Current contents of a ledger instance that applies to this device. Sent for every cloud-to-device ledger after `device.hello`, after each cloud-side change, and in reply to `ledger.get`. |
+| `ledger.ack` | `request_id`, `name`, `ok`, `error` | Reply to `ledger.set` when it carried a `request_id`. |
+| `publish.ack` | `ack_id`, `ok`, `error`, `event_id` | Reply to `publish` when it carried an `ack_id` (Particle's `WITH_ACK`). |
+
+## Device to server
+
+| `type` | Fields | Meaning |
+| --- | --- | --- |
+| `ping` | | Keepalive. |
+| `keepalive` | `seconds` (5–3600) | Accepted for `Particle.keepAlive`, which only changes how often the device pings; the server's own pings keep the socket checked. |
+| `device.hello` | `firmware_version`, `functions[]`, `variables{}`, `variable_types{}`, `info{}`, `system{}`, `reset_reason`, `reset_reason_data`, `safe_mode` | Sent after every connect. `variable_types` maps names to `bool`, `int`, `double` or `string`. `info` and `system` are free-form objects describing the device (platform, chip, SDK version, app hash, MAC, flash size, …); both merge into the device's `info`, with `info` winning on a shared key. `reset_reason` is sent only on the first hello after boot and produces an `atom/device/last_reset` event. `safe_mode: true` produces `atom/status/safe-mode`. |
+| `device.info` | `info{}` | New facts about the device, merged into its `info`. Sent in answer to `device.info.request`. |
+| `device.vitals` | `vitals{}` | Diagnostics snapshot, see Vitals. |
+| `device.command.result` | `command_id`, `command`, `status`, `error` | Answer to `device.command`. `status` is `done`, `deferred` (waiting, for example because resets are disabled; send another result when it runs), `failed` or `unsupported`. A restarting command answers `done` just before the restart. Once a command is `done`, `failed` or `unsupported`, later results for it are ignored. |
+| `device.goodbye` | `reason`, `sleep_seconds` | Sent just before a planned disconnect. `reason` is `sleep`, `reset`, `ota`, `user` or `safe_mode`. |
+| `subscribe` / `unsubscribe` | `prefix`, `fleet` | Event subscriptions. |
+| `publish` | `name`, `data`, `content_type`, `ttl`, `fleet`, `private`, `ack_id` | Publish an event. `content_type` defaults to `text/plain`; for `application/octet-stream`, `image/jpeg` and `image/png`, `data` is base64. `application/json` data may be a JSON value or a string. |
+| `variable.set` | `key`, `value` | Push a variable value. |
+| `variable.value` | `request_id`, `key`, `value`, `error` | Answer to `variable.get`. |
+| `function.result` | `call_id`, `return_value` (int), `error` | Answer to `function.call`. |
+| `ota.status` | `deployment_id`, `status`, `progress`, `error` | `deferred`, `downloading`, `flashing`, `rebooting`, `succeeded` or `failed`. |
+| `time.sync` | `request_id` | Ask for cloud time. |
+| `ledger.get` | `name` | Ask for a ledger's current contents. |
+| `ledger.set` | `name`, `data{}`, `set_mode`, `request_id` | Write this device's instance of a device-to-cloud, device-scoped ledger. `set_mode` is `replace` (default) or `merge`. |
+| `telemetry` | | Spans, logs and records; see `telemetry/`. |
+
+## Events
+
+Every event has `id`, `name`, `data`, `content_type`, `source_device_id`, `source_name`, `fleet`, `ttl_seconds`, `private` and `published_at`.
+
+The cloud publishes these itself. They replace Particle's `spark/*` events under the `atom/` prefix, so code ported from Particle must change the names it subscribes to:
+
+| Atom name | Particle name | Data |
+| --- | --- | --- |
+| `atom/status` | `spark/status` | `online` or `offline` |
+| `atom/status/safe-mode` | `spark/status/safe-mode` | JSON of the device's `info` |
+| `atom/device/last_reset` | `spark/device/last_reset` | Reset reason, such as `power_on`, `software`, `panic`, `brownout`, `deep_sleep` |
+| `atom/device/diagnostics/update` | `spark/device/diagnostics/update` | JSON vitals, see below |
+| `atom/flash/status` | `spark/flash/status` | `started`, `success` or `failed` |
+| `atom/device/command` | none | JSON of the command record, sent whenever a command's status changes |
+
+Atom does not publish any `spark/*` event, and a subscription to `spark/` receives nothing from the cloud. Particle's other `spark/*` events have no Atom event: the data they carried is on the device record instead (`info`, `last_reset_reason`, `safe_mode`) or comes from the REST API.
+
+## Vitals
+
+A device sends `device.vitals` on connect, on the `vitals` command, and every `publishVitals` period. The `vitals` object follows Particle's diagnostics layout; every key is optional:
+
+```json
+{
+  "system": { "uptime": 3642, "memory": { "total": 327680, "used": 44032, "free": 283648 }, "reset_reason": "power_on", "loop_max_ms": 12 },
+  "network": {
+    "signal": { "at": "Wi-Fi", "rssi": -62, "strength": 76, "quality": 80 },
+    "connection": { "status": "connected", "attempts": 1, "disconnects": 0 },
+    "ip": { "address": "192.168.0.40", "gateway": "192.168.0.1" },
+    "ssid": "home"
+  },
+  "cloud": {
+    "connection": { "status": "connected", "attempts": 1, "disconnects": 0 },
+    "coap": { "round_trip": 115 },
+    "publishes": { "sent": 12, "rate_limited": 0 }
+  },
+  "power": { "source": "usb_host", "battery": { "charge": 98.5, "state": "charged" } }
+}
+```
+
+The server stores `{"device": vitals, "service": {"cloud": {"uptime": <seconds connected>, "publish": {"sent": <events this connection>}}}}` as a vitals row and publishes it as `atom/device/diagnostics/update`.
+
+## REST
+
+All under `/api/v1`, team-scoped. `{device}` is the numeric device ID.
+
+| Route | Ability | Meaning |
+| --- | --- | --- |
+| `GET /devices/{device}/variables/{key}` | Operate | Read one variable live from an online device (5 s timeout), falling back to the stored value with `"cached": true`. |
+| `PUT /devices/{device}/signal` | Operate | Body `{"signal": true}`; sends `device.signal`. 503 when offline. |
+| `POST /devices/{device}/commands` | Operate | Body `{"command": "reset"}`; records the command and sends `device.command`. Returns 202 with `command_id` and `status: "sent"`, or 503 when offline. |
+| `GET /devices/{device}/commands` | Operate | The 50 newest commands: `command_id`, `command`, `status` (`sent`, `deferred`, `done`, `failed`, `unsupported`), `error`, `completed_at`. When a device boots, its open `reset`, `safe_mode` and `factory_reset` commands close: the newest one whose restart matches the `reset_reason` (`user`, `safe_mode`, `factory_reset`) becomes `done`, the rest `failed`. |
+| `GET /devices/{device}/vitals` | Operate | Stored vitals, newest first (`?limit=`, default 50, max 500). |
+| `POST /devices/{device}/vitals` | Operate | Ask an online device for fresh vitals (`device.command` `vitals`). |
+| `POST /devices/{device}/ota`, `POST /fleets/{fleet}/ota` | Operate | Accept `"force": true` to install even while the device has updates disabled. |
+| `GET /ledgers`, `GET /ledgers/{name}` | Operate | Ledger definitions. |
+| `POST /ledgers`, `PATCH /ledgers/{name}`, `DELETE /ledgers/{name}` | Manage | Create (`name`, `description`, `scope`: `device`, `fleet` or `team`, `direction`: `cloud_to_device` or `device_to_cloud`), edit the description, delete. |
+| `GET /ledgers/{name}/instances` | Operate | Every instance of a ledger. |
+| `GET /ledgers/{name}/instances/{scope}` | Operate | One instance. `{scope}` is a device UID, a fleet name, or `team`. |
+| `PUT /ledgers/{name}/instances/{scope}` | Operate | Body `{"data": {...}, "set_mode": "replace"}`. Only cloud-to-device ledgers; pushes `ledger.sync` to the online devices in scope. |
+| `DELETE /ledgers/{name}/instances/{scope}` | Operate | Remove an instance. |

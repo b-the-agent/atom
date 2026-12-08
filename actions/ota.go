@@ -96,7 +96,9 @@ func HydrateDeployments(ctx context.Context, deployments []models.OTADeployment)
 	return nil
 }
 
-func CreateOTADeployment(ctx context.Context, device models.Device, release models.FirmwareRelease) (models.OTADeployment, bool, error) {
+// CreateOTADeployment queues release for device. A forced deployment installs
+// even while the device has updates disabled.
+func CreateOTADeployment(ctx context.Context, device models.Device, release models.FirmwareRelease, force bool) (models.OTADeployment, bool, error) {
 	uid, err := GenerateOTADeploymentUID()
 	if err != nil {
 		return models.OTADeployment{}, false, err
@@ -109,6 +111,7 @@ func CreateOTADeployment(ctx context.Context, device models.Device, release mode
 		DeviceID:  device.ID,
 		Status:    models.OTAStatusPending,
 		Progress:  0,
+		Force:     force,
 	}
 	if err := model.Create(ctx, &dep); err != nil {
 		return models.OTADeployment{}, false, fmt.Errorf("create ota deployment: %w", err)
@@ -124,6 +127,7 @@ func CreateOTADeployment(ctx context.Context, device models.Device, release mode
 		URL:          OTAUpdateURL(release.ID),
 		SHA256:       release.SHA256,
 		SizeBytes:    release.SizeBytes,
+		Force:        force,
 		Traceparent:  eventbus.Traceparent(ctx),
 	})
 
@@ -174,18 +178,24 @@ func UpdateOTADeploymentStatus(
 		updates["completed_at"] = &now
 	}
 
+	previousStatus := dep.Status
 	if err := model.Update(ctx, &dep, updates); err != nil {
 		return models.OTADeployment{}, fmt.Errorf("update ota deployment: %w", err)
 	}
 
 	sourceName := "ota"
 	fleet := "default"
+	if device == nil {
+		if d, err := model.Find[models.Device](ctx, dep.DeviceID); err == nil {
+			device = &d
+		}
+	}
 	if device != nil {
 		sourceName = device.Name
 		fleet = device.Fleet
-	} else if d, err := model.Find[models.Device](ctx, dep.DeviceID); err == nil {
-		sourceName = d.Name
-		fleet = d.Fleet
+		if flash := flashStatus(previousStatus, status); flash != "" {
+			PublishSystemEvent(ctx, *device, "flash/status", flash)
+		}
 	}
 
 	payload, _ := json.Marshal(map[string]any{
@@ -244,9 +254,10 @@ func HandleDeviceHelloOTA(ctx context.Context, device *models.Device, firmwareVe
 		}
 	}
 
+	// A deferred update is offered again: the device forgets it when it reboots.
 	pending, err := model.Query[models.OTADeployment]().
 		WhereEq("device_id", device.ID).
-		WhereEq("status", models.OTAStatusPending).
+		WhereIn("status", []string{models.OTAStatusPending, models.OTAStatusDeferred}).
 		OrderByDesc("id").
 		First(ctx)
 	if err != nil {
@@ -264,6 +275,22 @@ func HandleDeviceHelloOTA(ctx context.Context, device *models.Device, firmwareVe
 		URL:          OTAUpdateURL(rel.ID),
 		SHA256:       rel.SHA256,
 		SizeBytes:    rel.SizeBytes,
+		Force:        pending.Force,
 		Traceparent:  eventbus.Traceparent(ctx),
 	})
+}
+
+// flashStatus is the atom/flash/status value for a status change, like
+// Particle's spark/flash/status: started, success, or failed.
+func flashStatus(previous, status string) string {
+	switch {
+	case status == models.OTAStatusDownloading && previous != models.OTAStatusDownloading:
+		return "started"
+	case status == models.OTAStatusSucceeded && previous != models.OTAStatusSucceeded:
+		return "success"
+	case status == models.OTAStatusFailed && previous != models.OTAStatusFailed:
+		return "failed"
+	default:
+		return ""
+	}
 }

@@ -19,4 +19,6 @@ var All = []db.Migration{
 	{Name: "2026_12_08_000010_create_device_telemetry_tables", Run: createDeviceTelemetryTables},
 	{Name: "2026_12_08_000010_create_cli_logins_table", Run: createCLILoginsTable},
 	{Name: "2026_12_08_000011_create_oauth_tables", Run: createOAuthTables},
+	{Name: "2026_12_08_000012_add_particle_parity_tables", Run: addParticleParityTables},
+	{Name: "2026_12_08_000013_create_device_commands_table", Run: createDeviceCommandsTable},
 }

@@ -7,6 +7,7 @@ import (
 
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/eventbus"
 	"app/middleware"
 	"app/models"
@@ -28,10 +29,16 @@ func Store(r *web.Request) *web.Response {
 	if name == "" {
 		return web.Abort(http.StatusBadRequest)
 	}
+	if len(name) > actions.MaxFunctionName {
+		return web.Abortf(http.StatusUnprocessableEntity, "function names are at most %d bytes", actions.MaxFunctionName)
+	}
 
 	input, err := r.Bind[InvokeFunction]()
 	if err != nil {
 		return web.Fail(err)
+	}
+	if len(input.Arg) > actions.MaxFunctionArg {
+		return web.Abortf(http.StatusUnprocessableEntity, "function arguments are at most %d bytes", actions.MaxFunctionArg)
 	}
 
 	timeout := 10 * time.Second

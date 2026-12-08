@@ -2,7 +2,11 @@ package actions
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 
 	"go.laravel.com/date"
 	"go.laravel.com/model"
@@ -11,10 +15,76 @@ import (
 	"app/services"
 )
 
+// Limits match Particle's and go to every device in its connected frame.
+const (
+	MaxEventName       = 64
+	MaxEventData       = 16384
+	MaxVariableName    = 64
+	MaxVariableValue   = 1024
+	MaxFunctionName    = 64
+	MaxFunctionArg     = 1024
+	MaxLedgerData      = 16384
+	PublishBurst       = 4
+	PublishPerSecond   = 1
+	SystemEventPrefix  = "atom/"
+	DefaultContentType = "text/plain"
+)
+
+func Limits() map[string]int {
+	return map[string]int{
+		"max_event_name":     MaxEventName,
+		"max_event_data":     MaxEventData,
+		"max_variable_name":  MaxVariableName,
+		"max_variable_value": MaxVariableValue,
+		"max_function_name":  MaxFunctionName,
+		"max_function_arg":   MaxFunctionArg,
+		"max_ledger_data":    MaxLedgerData,
+		"publish_burst":      PublishBurst,
+		"publish_per_second": PublishPerSecond,
+	}
+}
+
+var binaryContentTypes = map[string]bool{
+	"application/octet-stream": true,
+	"image/jpeg":               true,
+	"image/png":                true,
+}
+
+// ValidateClientEvent checks an event a device or API client publishes.
+func ValidateClientEvent(name, data, contentType string) error {
+	switch {
+	case name == "":
+		return errors.New("event name is required")
+	case len(name) > MaxEventName:
+		return fmt.Errorf("event name is longer than %d bytes", MaxEventName)
+	case strings.HasPrefix(name, SystemEventPrefix):
+		return fmt.Errorf("event names starting with %q are reserved", SystemEventPrefix)
+	case len(data) > MaxEventData:
+		return fmt.Errorf("event data is longer than %d bytes", MaxEventData)
+	}
+
+	switch {
+	case contentType == "" || contentType == DefaultContentType:
+	case contentType == "application/json":
+		if data != "" && !json.Valid([]byte(data)) {
+			return errors.New("event data is not valid JSON")
+		}
+	case binaryContentTypes[contentType]:
+		if _, err := base64.StdEncoding.DecodeString(data); err != nil {
+			return errors.New("binary event data must be base64")
+		}
+	default:
+		return fmt.Errorf("unsupported content type %q", contentType)
+	}
+
+	return nil
+}
+
 type PublishEventInput struct {
 	TeamID         int64
 	Name           string
 	Data           string
+	ContentType    string
 	SourceDeviceID *int64
 	SourceName     string
 	Fleet          string
@@ -38,10 +108,16 @@ func PublishEvent(ctx context.Context, in PublishEventInput) (models.DeviceEvent
 		sourceName = "api"
 	}
 
+	contentType := in.ContentType
+	if contentType == "" {
+		contentType = DefaultContentType
+	}
+
 	ev := models.DeviceEvent{
 		TeamID:         in.TeamID,
 		Name:           in.Name,
 		Data:           in.Data,
+		ContentType:    contentType,
 		SourceDeviceID: in.SourceDeviceID,
 		SourceName:     sourceName,
 		Fleet:          fleet,
@@ -56,4 +132,24 @@ func PublishEvent(ctx context.Context, in PublishEventInput) (models.DeviceEvent
 	services.From(ctx).Bus.Publish(ev)
 
 	return ev, nil
+}
+
+// PublishSystemEvent publishes one of the cloud's own atom/* events about a
+// device, like Particle's spark/* events.
+func PublishSystemEvent(ctx context.Context, device models.Device, name, data string) {
+	contentType := DefaultContentType
+	if json.Valid([]byte(data)) && strings.HasPrefix(data, "{") {
+		contentType = "application/json"
+	}
+
+	_, _ = PublishEvent(ctx, PublishEventInput{
+		TeamID:         device.TeamID,
+		Name:           SystemEventPrefix + name,
+		Data:           data,
+		ContentType:    contentType,
+		SourceDeviceID: &device.ID,
+		SourceName:     device.Name,
+		Fleet:          device.Fleet,
+		Private:        true,
+	})
 }

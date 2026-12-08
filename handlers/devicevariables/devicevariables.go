@@ -2,12 +2,14 @@ package devicevariables
 
 import (
 	"net/http"
+	"time"
 
 	"go.laravel.com/web"
 
 	"app/actions"
 	"app/middleware"
 	"app/models"
+	"app/services"
 )
 
 type PutVariable struct {
@@ -26,6 +28,38 @@ func Index(r *web.Request) *web.Response {
 	}
 
 	return web.JSON(map[string]any{"variables": vars})
+}
+
+// Show reads a variable from the device itself, as Particle's variable GET
+// does, and falls back to the last value the device reported.
+func Show(r *web.Request) *web.Response {
+	device, err := middleware.Scoped[models.Device](r).FromRoute(r, "device")
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	key := r.PathValue("key")
+	reply, err := services.From(r).Bus.Request(r, device.ID, map[string]any{
+		"type": "variable.get",
+		"key":  key,
+	}, 5*time.Second)
+	if err == nil && reply.Error == "" {
+		return web.JSON(map[string]any{"key": key, "value": reply.Value, "cached": false})
+	}
+	if err == nil {
+		return web.Abortf(http.StatusUnprocessableEntity, "%s", reply.Error)
+	}
+
+	vars, loadErr := actions.LoadVariablesMap(r, device.ID)
+	if loadErr != nil {
+		return web.Fail(loadErr)
+	}
+	value, ok := vars[key]
+	if !ok {
+		return web.Abortf(http.StatusNotFound, "variable %q not found", key)
+	}
+
+	return web.JSON(map[string]any{"key": key, "value": value, "cached": true})
 }
 
 func Update(r *web.Request) *web.Response {

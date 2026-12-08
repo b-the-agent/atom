@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -28,24 +29,38 @@ import (
 )
 
 type clientFrame struct {
-	Type            string          `json:"type"`
-	Prefix          string          `json:"prefix,omitempty"`
-	Fleet           string          `json:"fleet,omitempty"`
-	Name            string          `json:"name,omitempty"`
-	Data            json.RawMessage `json:"data,omitempty"`
-	Private         bool            `json:"private,omitempty"`
-	Variables       map[string]any  `json:"variables,omitempty"`
-	Functions       []string        `json:"functions,omitempty"`
-	FirmwareVersion string          `json:"firmware_version,omitempty"`
-	Info            map[string]any  `json:"info,omitempty"`
-	Key             string          `json:"key,omitempty"`
-	Value           any             `json:"value,omitempty"`
-	CallID          string          `json:"call_id,omitempty"`
-	ReturnValue     any             `json:"return_value,omitempty"`
-	Error           string          `json:"error,omitempty"`
-	DeploymentID    int64           `json:"deployment_id,omitempty"`
-	Status          string          `json:"status,omitempty"`
-	Progress        int             `json:"progress,omitempty"`
+	Type            string            `json:"type"`
+	Prefix          string            `json:"prefix,omitempty"`
+	Fleet           string            `json:"fleet,omitempty"`
+	Name            string            `json:"name,omitempty"`
+	Data            json.RawMessage   `json:"data,omitempty"`
+	ContentType     string            `json:"content_type,omitempty"`
+	TTL             int               `json:"ttl,omitempty"`
+	AckID           string            `json:"ack_id,omitempty"`
+	Private         bool              `json:"private,omitempty"`
+	Variables       map[string]any    `json:"variables,omitempty"`
+	VariableTypes   map[string]string `json:"variable_types,omitempty"`
+	Functions       []string          `json:"functions,omitempty"`
+	FirmwareVersion string            `json:"firmware_version,omitempty"`
+	System          map[string]any    `json:"system,omitempty"`
+	Info            map[string]any    `json:"info,omitempty"`
+	ResetReason     string            `json:"reset_reason,omitempty"`
+	ResetReasonData json.RawMessage   `json:"reset_reason_data,omitempty"`
+	SafeMode        bool              `json:"safe_mode,omitempty"`
+	Key             string            `json:"key,omitempty"`
+	Value           any               `json:"value,omitempty"`
+	CallID          string            `json:"call_id,omitempty"`
+	CommandID       string            `json:"command_id,omitempty"`
+	RequestID       string            `json:"request_id,omitempty"`
+	ReturnValue     any               `json:"return_value,omitempty"`
+	Error           string            `json:"error,omitempty"`
+	DeploymentID    int64             `json:"deployment_id,omitempty"`
+	Status          string            `json:"status,omitempty"`
+	Progress        int               `json:"progress,omitempty"`
+	Vitals          map[string]any    `json:"vitals,omitempty"`
+	Reason          string            `json:"reason,omitempty"`
+	SleepSeconds    int               `json:"sleep_seconds,omitempty"`
+	SetMode         string            `json:"set_mode,omitempty"`
 
 	// telemetry frames
 	Now     int64                    `json:"now,omitempty"`
@@ -58,6 +73,25 @@ type clientFrame struct {
 	Node  string          `json:"node,omitempty"`
 	Token string          `json:"token,omitempty"`
 	Frame json.RawMessage `json:"frame,omitempty"`
+}
+
+// deviceKeepalive is how often devices should send a ping frame, told to each
+// device in its connected frame. The server pings quiet sockets itself, so a
+// device that pings less often (Particle.keepAlive) stays connected.
+const deviceKeepalive = 25 * time.Second
+
+// connection is one socket's state. Frames are handled one at a time on the
+// read loop, so its fields need no locking.
+type connection struct {
+	bus    *eventbus.Hub
+	sub    *eventbus.Subscriber
+	caller middleware.Caller
+	device *models.Device
+	send   func(any)
+
+	connectedAt time.Time
+	published   int
+	limiter     publishLimiter
 }
 
 func Handler() http.Handler {
@@ -76,6 +110,8 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.CloseNow()
+	// Room for a full 16 KB event or ledger after JSON escaping.
+	conn.SetReadLimit(64 << 10)
 
 	var device *models.Device
 	var deviceID *int64
@@ -110,21 +146,32 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	writeCh := make(chan any, 32)
-	send := func(frame any) {
-		select {
-		case writeCh <- frame:
-		default:
-		}
+	c := &connection{
+		bus:    bus,
+		sub:    sub,
+		caller: caller,
+		device: device,
+		send: func(frame any) {
+			select {
+			case writeCh <- frame:
+			default:
+			}
+		},
+		connectedAt: date.Now(ctx),
+		limiter:     newPublishLimiter(date.Now(ctx)),
 	}
 
 	connected := map[string]any{
-		"type":      "connected",
-		"client_id": sub.ID,
+		"type":           "connected",
+		"client_id":      sub.ID,
+		"server_time_ms": date.Now(ctx).UnixMilli(),
+		"keepalive_s":    int(deviceKeepalive / time.Second),
+		"limits":         actions.Limits(),
 	}
 	if device != nil {
 		connected["device_id"] = device.ID
 	}
-	send(connected)
+	c.send(connected)
 
 	connCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -156,10 +203,10 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 
 		switch frame.Type {
 		case "node.attach", "node.detach", "node.frame":
-			gw.handle(connCtx, appCtx, bus, frame, send, write)
+			gw.handle(connCtx, appCtx, bus, frame, c.send, write)
 		default:
 			traceFrame(appCtx, sub, device, frame, func(ctx context.Context) {
-				handleFrame(ctx, bus, sub, caller, device, frame, send)
+				c.handle(ctx, frame)
 			})
 		}
 	}
@@ -224,6 +271,7 @@ func writeLoop(
 				"url":           upd.URL,
 				"sha256":        upd.SHA256,
 				"size_bytes":    upd.SizeBytes,
+				"force":         upd.Force,
 				"traceparent":   upd.Traceparent,
 			}) {
 				return true
@@ -239,6 +287,10 @@ func writeLoop(
 				"info":       info.Info,
 				"updated_at": info.UpdatedAt,
 			}) {
+				return true
+			}
+		case frame := <-sub.Frames:
+			if !writeFrame(frame) {
 				return true
 			}
 		case st := <-sub.OTAStatus:
@@ -275,6 +327,7 @@ type node struct {
 	device *models.Device
 	sub    *eventbus.Subscriber
 	send   func(any)
+	conn   *connection
 	cancel context.CancelFunc
 
 	// mu keeps a frame from marking the device online after detach has
@@ -328,7 +381,7 @@ func (g *gateway) handle(connCtx, appCtx context.Context, bus *eventbus.Hub, fra
 			return
 		}
 		traceFrame(appCtx, n.sub, n.device, inner, func(ctx context.Context) {
-			handleFrame(ctx, bus, n.sub, n.caller, n.device, inner, n.send)
+			n.conn.handle(ctx, inner)
 		})
 	}
 }
@@ -394,6 +447,15 @@ func (g *gateway) attach(connCtx, appCtx context.Context, bus *eventbus.Hub, fra
 		sub:    bus.Register(caller.Team.ID, &device.ID, device.UID),
 		send:   func(inner any) { send(wrap(inner)) },
 		cancel: cancel,
+	}
+	n.conn = &connection{
+		bus:         bus,
+		sub:         n.sub,
+		caller:      caller,
+		device:      n.device,
+		send:        n.send,
+		connectedAt: date.Now(connCtx),
+		limiter:     newPublishLimiter(date.Now(connCtx)),
 	}
 	markDeviceOnline(appCtx, bus, n.device, true)
 	g.mu.Lock()
@@ -524,139 +586,142 @@ func traceFrame(ctx context.Context, sub *eventbus.Subscriber, device *models.De
 	handle(ctx)
 }
 
-func handleFrame(
-	ctx context.Context,
-	bus *eventbus.Hub,
-	sub *eventbus.Subscriber,
-	caller middleware.Caller,
-	device *models.Device,
-	frame clientFrame,
-	send func(any),
-) {
+// deviceOnly lists frames that only a device-scoped token may send.
+var deviceOnly = map[string]bool{
+	"device.hello":          true,
+	"device.info":           true,
+	"device.vitals":         true,
+	"device.goodbye":        true,
+	"device.command.result": true,
+	"ota.status":            true,
+	"variable.set":          true,
+	"variable.value":        true,
+	"telemetry":             true,
+	"keepalive":             true,
+	"ledger.get":            true,
+	"ledger.set":            true,
+}
+
+func (c *connection) handle(ctx context.Context, frame clientFrame) {
+	if deviceOnly[frame.Type] && c.device == nil {
+		c.send(errorFrame(frame.Type + " requires a device-scoped token"))
+		return
+	}
+	device := c.device
+
 	switch frame.Type {
 	case "ping":
-		send(map[string]any{"type": "pong"})
+		c.send(map[string]any{"type": "pong"})
+
+	case "keepalive":
+		// Particle.keepAlive only changes how often the device pings; the server's own pings cover the rest.
+
+	case "time.sync":
+		c.send(map[string]any{
+			"type":       "time",
+			"unix_ms":    date.Now(ctx).UnixMilli(),
+			"request_id": frame.RequestID,
+		})
 
 	case "subscribe":
-		bus.Subscribe(sub, frame.Prefix, frame.Fleet)
+		c.bus.Subscribe(c.sub, frame.Prefix, frame.Fleet)
 
 	case "unsubscribe":
-		bus.Unsubscribe(sub, frame.Prefix)
+		c.bus.Unsubscribe(c.sub, frame.Prefix)
 
 	case "publish":
-		if frame.Name == "" {
-			send(errorFrame("event name is required"))
-			return
-		}
-
-		fleet := frame.Fleet
-		sourceName := caller.Name()
-		var sourceDeviceID *int64
-		if device != nil {
-			sourceDeviceID = &device.ID
-			sourceName = device.Name
-			if fleet == "" {
-				fleet = device.Fleet
-			}
-		}
-
-		_, err := actions.PublishEvent(ctx, actions.PublishEventInput{
-			TeamID:         caller.Team.ID,
-			Name:           frame.Name,
-			Data:           decodeEventData(frame.Data),
-			SourceDeviceID: sourceDeviceID,
-			SourceName:     sourceName,
-			Fleet:          fleet,
-			Private:        frame.Private,
-		})
-		if err != nil {
-			send(errorFrame("failed to publish event"))
-		}
+		c.publish(ctx, frame)
 
 	case "device.hello":
-		if device == nil {
-			send(errorFrame("device.hello requires a device-scoped token"))
+		// The Particle-style system object and the console's device info are one
+		// record, saved first so the safe-mode event can carry it.
+		info := maps.Clone(frame.System)
+		if info == nil {
+			info = frame.Info
+		} else {
+			maps.Copy(info, frame.Info)
+		}
+		_ = actions.RecordDeviceInfo(ctx, c.bus, device, info)
+
+		err := actions.ApplyDeviceHello(ctx, device, actions.DeviceHello{
+			FirmwareVersion: frame.FirmwareVersion,
+			Functions:       frame.Functions,
+			Variables:       frame.Variables,
+			VariableTypes:   frame.VariableTypes,
+			ResetReason:     frame.ResetReason,
+			ResetReasonData: decodeEventData(frame.ResetReasonData),
+			SafeMode:        frame.SafeMode,
+		})
+		if err != nil {
+			c.send(errorFrame("failed to update device state"))
 			return
 		}
 
-		now := date.Now(ctx)
-		updates := db.Values{
-			"online":       true,
-			"last_seen_at": &now,
-		}
-		if frame.FirmwareVersion != "" {
-			updates["firmware_version"] = frame.FirmwareVersion
-		}
-		if frame.Functions != nil {
-			encoded, err := json.Marshal(frame.Functions)
-			if err == nil {
-				updates["functions_json"] = string(encoded)
-			}
-		}
-
-		if err := model.Update(ctx, device, updates); err != nil {
-			send(errorFrame("failed to update device state"))
-			return
-		}
-
-		for k, v := range frame.Variables {
-			if k == "" {
-				continue
-			}
-			_, _ = actions.UpsertVariable(ctx, device.ID, k, v)
-		}
-
-		bus.BroadcastPresence(eventbus.PresenceEvent{
+		c.bus.BroadcastPresence(eventbus.PresenceEvent{
 			TeamID:   device.TeamID,
 			DeviceID: device.ID,
 			UID:      device.UID,
 			Online:   true,
 		})
 
-		_ = actions.RecordDeviceInfo(ctx, bus, device, frame.Info)
-
 		actions.HandleDeviceHelloOTA(ctx, device, frame.FirmwareVersion)
+		actions.SendLedgersToDevice(ctx, *device)
 
 	case "device.info":
-		if device == nil {
-			send(errorFrame("device.info requires a device-scoped token"))
-			return
+		if err := actions.RecordDeviceInfo(ctx, c.bus, device, frame.Info); err != nil {
+			c.send(errorFrame("failed to save device info"))
 		}
-		if err := actions.RecordDeviceInfo(ctx, bus, device, frame.Info); err != nil {
-			send(errorFrame("failed to save device info"))
+
+	case "device.vitals":
+		service := map[string]any{
+			"cloud": map[string]any{
+				"uptime":  int(date.Now(ctx).Sub(c.connectedAt) / time.Second),
+				"publish": map[string]any{"sent": c.published},
+			},
+		}
+		if _, err := actions.RecordVitals(ctx, *device, frame.Vitals, service); err != nil {
+			c.send(errorFrame("failed to store vitals"))
+		}
+
+	case "device.goodbye":
+		if err := actions.RecordDeviceGoodbye(ctx, device, frame.Reason, frame.SleepSeconds); err != nil {
+			c.send(errorFrame("failed to record goodbye"))
+		}
+
+	case "device.command.result":
+		if err := actions.RecordCommandResult(ctx, *device, frame.CommandID, frame.Status, frame.Error); err != nil {
+			c.send(errorFrame("failed to record command result"))
 		}
 
 	case "ota.status":
-		if device == nil {
-			send(errorFrame("ota.status requires a device-scoped token"))
-			return
-		}
 		if frame.DeploymentID <= 0 {
-			send(errorFrame("deployment_id is required"))
+			c.send(errorFrame("deployment_id is required"))
 			return
 		}
-		if _, err := actions.UpdateOTADeploymentStatus(ctx, caller.Team.ID, frame.DeploymentID, device, frame.Status, frame.Progress, frame.Error); err != nil {
-			send(errorFrame("failed to update ota status"))
+		if _, err := actions.UpdateOTADeploymentStatus(ctx, c.caller.Team.ID, frame.DeploymentID, device, frame.Status, frame.Progress, frame.Error); err != nil {
+			c.send(errorFrame("failed to update ota status"))
 		}
 
 	case "variable.set":
-		if device == nil {
-			send(errorFrame("variable.set requires a device-scoped token"))
-			return
-		}
-		if frame.Key == "" {
-			send(errorFrame("variable key is required"))
-			return
-		}
 		if _, err := actions.UpsertVariable(ctx, device.ID, frame.Key, frame.Value); err != nil {
-			send(errorFrame("failed to save variable"))
+			c.send(errorFrame(variableError(err)))
 		}
 
-	case "telemetry":
-		if device == nil {
-			send(errorFrame("telemetry requires a device-scoped token"))
-			return
+	case "variable.value":
+		if frame.Error == "" {
+			if _, err := actions.UpsertVariable(ctx, device.ID, frame.Key, frame.Value); err != nil {
+				frame.Error = variableError(err)
+			}
 		}
+		c.bus.ResolveRequest(c.sub, frame.RequestID, eventbus.Reply{Value: frame.Value, Error: frame.Error})
+
+	case "ledger.get":
+		c.ledgerGet(ctx, frame)
+
+	case "ledger.set":
+		c.ledgerSet(ctx, frame)
+
+	case "telemetry":
 		batch := telemetry.DeviceBatch{
 			Now:     frame.Now,
 			Spans:   frame.Spans,
@@ -669,22 +734,153 @@ func handleFrame(
 		if err := actions.RecordDeviceTelemetry(ctx, *device, batch, receivedAt); err != nil {
 			slog.ErrorContext(ctx, "storing device telemetry failed", "device.id", device.ID, "error", err)
 		}
-		_ = actions.RecordDeviceInfo(ctx, bus, device, latestSys(frame.Records))
+		_ = actions.RecordDeviceInfo(ctx, c.bus, device, latestSys(frame.Records))
 
 	case "function.result":
 		if frame.CallID == "" {
-			send(errorFrame("call_id is required"))
+			c.send(errorFrame("call_id is required"))
 			return
 		}
-		bus.ResolveFunctionCall(sub, eventbus.FunctionResult{
+		c.bus.ResolveFunctionCall(c.sub, eventbus.FunctionResult{
 			CallID:      frame.CallID,
 			ReturnValue: frame.ReturnValue,
 			Error:       frame.Error,
 		})
 
 	default:
-		send(errorFrame("unknown frame type"))
+		c.send(errorFrame("unknown frame type"))
 	}
+}
+
+func (c *connection) publish(ctx context.Context, frame clientFrame) {
+	fail := func(message string) {
+		if frame.AckID == "" {
+			c.send(errorFrame(message))
+			return
+		}
+		c.send(map[string]any{"type": "publish.ack", "ack_id": frame.AckID, "ok": false, "error": message})
+	}
+
+	data := decodeEventData(frame.Data)
+	if err := actions.ValidateClientEvent(frame.Name, data, frame.ContentType); err != nil {
+		fail(err.Error())
+		return
+	}
+	if c.device != nil && !c.limiter.allow(date.Now(ctx)) {
+		fail("rate limited")
+		return
+	}
+
+	fleet := frame.Fleet
+	sourceName := c.caller.Name()
+	var sourceDeviceID *int64
+	if c.device != nil {
+		sourceDeviceID = &c.device.ID
+		sourceName = c.device.Name
+		if fleet == "" {
+			fleet = c.device.Fleet
+		}
+	}
+
+	ev, err := actions.PublishEvent(ctx, actions.PublishEventInput{
+		TeamID:         c.caller.Team.ID,
+		Name:           frame.Name,
+		Data:           data,
+		ContentType:    frame.ContentType,
+		SourceDeviceID: sourceDeviceID,
+		SourceName:     sourceName,
+		Fleet:          fleet,
+		TTLSeconds:     frame.TTL,
+		Private:        frame.Private,
+	})
+	if err != nil {
+		fail("failed to publish event")
+		return
+	}
+
+	c.published++
+	if frame.AckID != "" {
+		c.send(map[string]any{"type": "publish.ack", "ack_id": frame.AckID, "ok": true, "event_id": ev.ID})
+	}
+}
+
+func (c *connection) ledgerGet(ctx context.Context, frame clientFrame) {
+	ledger, err := middleware.Scoped[models.Ledger](ctx).WhereEq("name", frame.Name).First(ctx)
+	if err != nil {
+		c.send(errorFrame("ledger not found"))
+		return
+	}
+
+	inst, err := actions.FindLedgerInstance(ctx, ledger, actions.LedgerScopeValue(ledger, *c.device))
+	if err != nil {
+		inst = models.LedgerInstance{Data: json.RawMessage("{}")}
+	}
+	c.send(actions.LedgerSyncFrame(ledger, inst))
+}
+
+func (c *connection) ledgerSet(ctx context.Context, frame clientFrame) {
+	reply := func(err error) {
+		if frame.RequestID == "" {
+			if err != nil {
+				c.send(errorFrame(err.Error()))
+			}
+			return
+		}
+		ack := map[string]any{"type": "ledger.ack", "request_id": frame.RequestID, "name": frame.Name, "ok": err == nil}
+		if err != nil {
+			ack["error"] = err.Error()
+		}
+		c.send(ack)
+	}
+
+	ledger, err := middleware.Scoped[models.Ledger](ctx).WhereEq("name", frame.Name).First(ctx)
+	if err != nil {
+		reply(errors.New("ledger not found"))
+		return
+	}
+	if ledger.Direction != models.LedgerDeviceToCloud || ledger.Scope != models.LedgerScopeDevice {
+		reply(errors.New("devices can only write device-scoped, device-to-cloud ledgers"))
+		return
+	}
+
+	var data map[string]any
+	if err := json.Unmarshal(frame.Data, &data); err != nil {
+		reply(errors.New("ledger data must be a JSON object"))
+		return
+	}
+
+	_, err = actions.SetLedgerInstance(ctx, ledger, c.device.UID, data, frame.SetMode, "device:"+c.device.UID)
+	reply(err)
+}
+
+func variableError(err error) string {
+	if errors.Is(err, actions.ErrVariableName) || errors.Is(err, actions.ErrVariableValue) {
+		return err.Error()
+	}
+
+	return "failed to save variable"
+}
+
+// publishLimiter is a token bucket matching Particle's publish limit: a burst
+// of PublishBurst events, refilled at PublishPerSecond.
+type publishLimiter struct {
+	tokens float64
+	last   time.Time
+}
+
+func newPublishLimiter(now time.Time) publishLimiter {
+	return publishLimiter{tokens: actions.PublishBurst, last: now}
+}
+
+func (l *publishLimiter) allow(now time.Time) bool {
+	l.tokens = min(float64(actions.PublishBurst), l.tokens+now.Sub(l.last).Seconds()*actions.PublishPerSecond)
+	l.last = now
+	if l.tokens < 1 {
+		return false
+	}
+	l.tokens--
+
+	return true
 }
 
 func markDeviceOnline(ctx context.Context, bus *eventbus.Hub, device *models.Device, online bool) {
@@ -700,6 +896,13 @@ func markDeviceOnline(ctx context.Context, bus *eventbus.Hub, device *models.Dev
 
 	device.Online = online
 	device.LastSeenAt = &now
+	if err == nil {
+		status := "offline"
+		if online {
+			status = "online"
+		}
+		actions.PublishSystemEvent(ctx, *device, "status", status)
+	}
 	bus.BroadcastPresence(eventbus.PresenceEvent{
 		TeamID:   device.TeamID,
 		DeviceID: device.ID,

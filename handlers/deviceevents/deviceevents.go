@@ -1,6 +1,8 @@
 package deviceevents
 
 import (
+	"net/http"
+
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
@@ -18,16 +20,17 @@ type IndexQuery struct {
 }
 
 type StoreEvent struct {
-	Name       string `json:"name"`
-	Data       string `json:"data"`
-	Fleet      string `json:"fleet"`
-	TTLSeconds int    `json:"ttl_seconds"`
-	Private    bool   `json:"private"`
+	Name        string `json:"name"`
+	Data        string `json:"data"`
+	ContentType string `json:"content_type"`
+	Fleet       string `json:"fleet"`
+	TTLSeconds  int    `json:"ttl_seconds"`
+	Private     bool   `json:"private"`
 }
 
 func (f *StoreEvent) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.Name, rule.Required, rule.Max(255)),
+		rule.Field(&f.Name, rule.Required, rule.Max(actions.MaxEventName)),
 		rule.Field(&f.Fleet, rule.Max(80)),
 	)
 }
@@ -71,6 +74,10 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	if err := actions.ValidateClientEvent(form.Name, form.Data, form.ContentType); err != nil {
+		return web.Abortf(http.StatusUnprocessableEntity, "%s", err.Error())
+	}
+
 	caller := middleware.CallerFrom(r)
 	fleet := form.Fleet
 	sourceName := caller.Name()
@@ -90,6 +97,7 @@ func Store(r *web.Request) *web.Response {
 		TeamID:         caller.Team.ID,
 		Name:           form.Name,
 		Data:           form.Data,
+		ContentType:    form.ContentType,
 		SourceDeviceID: sourceDeviceID,
 		SourceName:     sourceName,
 		Fleet:          fleet,

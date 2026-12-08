@@ -11,15 +11,20 @@ import (
 
 	"app/handlers/clilogins"
 	"app/handlers/clilogintokens"
+	"app/handlers/devicecommands"
 	"app/handlers/deviceevents"
 	"app/handlers/devicefunctions"
 	"app/handlers/deviceinfo"
 	"app/handlers/deviceota"
 	"app/handlers/devices"
+	"app/handlers/devicesignals"
 	"app/handlers/devicetelemetry"
 	"app/handlers/devicevariables"
+	"app/handlers/devicevitals"
 	"app/handlers/eventstream"
 	"app/handlers/fleetota"
+	"app/handlers/ledgerinstances"
+	"app/handlers/ledgers"
 	"app/handlers/otadeployments"
 	"app/handlers/releasebinaries"
 	"app/handlers/releases"
@@ -50,6 +55,9 @@ func API(route *routing.Router, cfg *config.Config) {
 		manage.Get("/invitations", teaminvitations.Index)
 		manage.Post("/invitations", teaminvitations.Store)
 		manage.Delete("/invitations/{invitation}", teaminvitations.Destroy)
+		manage.Post("/ledgers", ledgers.Store)
+		manage.Patch("/ledgers/{ledger}", ledgers.Update)
+		manage.Delete("/ledgers/{ledger}", ledgers.Destroy)
 
 		operate := v1.Middleware(middleware.Require{Ability: middleware.Operate})
 		operate.Get("/team", teams.Show)
@@ -61,10 +69,23 @@ func API(route *routing.Router, cfg *config.Config) {
 		operate.Delete("/devices/{device}", devices.Destroy)
 
 		operate.Get("/devices/{device}/variables", devicevariables.Index)
+		operate.Get("/devices/{device}/variables/{key}", devicevariables.Show)
 		operate.Put("/devices/{device}/variables/{key}", devicevariables.Update)
 		operate.Post("/devices/{device}/functions/{name}", devicefunctions.Store)
 		operate.Get("/devices/{device}/telemetry", devicetelemetry.Index)
 		operate.Post("/devices/{device}/info", deviceinfo.Store)
+		operate.Put("/devices/{device}/signal", devicesignals.Update)
+		operate.Get("/devices/{device}/commands", devicecommands.Index)
+		operate.Post("/devices/{device}/commands", devicecommands.Store)
+		operate.Get("/devices/{device}/vitals", devicevitals.Index)
+		operate.Post("/devices/{device}/vitals", devicevitals.Store)
+
+		operate.Get("/ledgers", ledgers.Index)
+		operate.Get("/ledgers/{ledger}", ledgers.Show)
+		operate.Get("/ledgers/{ledger}/instances", ledgerinstances.Index)
+		operate.Get("/ledgers/{ledger}/instances/{scope}", ledgerinstances.Show)
+		operate.Put("/ledgers/{ledger}/instances/{scope}", ledgerinstances.Update)
+		operate.Delete("/ledgers/{ledger}/instances/{scope}", ledgerinstances.Destroy)
 
 		operate.Get("/releases", releases.Index)
 		// The handler reads the upload as it arrives, so a slow uploader needs more than the default 30s.

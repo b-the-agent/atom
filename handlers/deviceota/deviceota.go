@@ -12,6 +12,7 @@ import (
 
 type StoreDeployment struct {
 	ReleaseID int64 `json:"release_id"`
+	Force     bool  `json:"force"`
 }
 
 func (f *StoreDeployment) Rules() validation.Rules {
@@ -58,7 +59,7 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	dep, dispatched, err := actions.CreateOTADeployment(r, device, release)
+	dep, dispatched, err := actions.CreateOTADeployment(r, device, release, form.Force)
 	if err != nil {
 		return web.Fail(err)
 	}

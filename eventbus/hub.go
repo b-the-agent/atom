@@ -47,6 +47,7 @@ type OTAUpdate struct {
 	URL          string `json:"url"`
 	SHA256       string `json:"sha256"`
 	SizeBytes    int64  `json:"size_bytes"`
+	Force        bool   `json:"force"`
 	Traceparent  string `json:"traceparent,omitempty"`
 }
 
@@ -68,6 +69,12 @@ type InfoEvent struct {
 	UpdatedAt time.Time      `json:"updated_at"`
 }
 
+// Reply is a device's answer to a Request, such as variable.value.
+type Reply struct {
+	Value any
+	Error string
+}
+
 type Subscriber struct {
 	ID         string
 	Events     chan models.DeviceEvent
@@ -78,6 +85,9 @@ type Subscriber struct {
 	Info       chan InfoEvent
 	// InfoRequests asks a device connection to report its info now.
 	InfoRequests chan struct{}
+
+	// Frames carries any other server-to-device frame, written as is.
+	Frames chan map[string]any
 
 	teamID    int64
 	deviceID  *int64
@@ -129,18 +139,25 @@ type pendingCall struct {
 	result chan FunctionResult
 }
 
+type pendingRequest struct {
+	target *Subscriber
+	reply  chan Reply
+}
+
 type Hub struct {
-	mu           sync.RWMutex
-	subscribers  map[string]*Subscriber
-	deviceConns  map[int64]map[string]*Subscriber
-	pendingCalls map[string]pendingCall
+	mu              sync.RWMutex
+	subscribers     map[string]*Subscriber
+	deviceConns     map[int64]map[string]*Subscriber
+	pendingCalls    map[string]pendingCall
+	pendingRequests map[string]pendingRequest
 }
 
 func New() *Hub {
 	return &Hub{
-		subscribers:  make(map[string]*Subscriber),
-		deviceConns:  make(map[int64]map[string]*Subscriber),
-		pendingCalls: make(map[string]pendingCall),
+		subscribers:     make(map[string]*Subscriber),
+		deviceConns:     make(map[int64]map[string]*Subscriber),
+		pendingCalls:    make(map[string]pendingCall),
+		pendingRequests: make(map[string]pendingRequest),
 	}
 }
 
@@ -154,6 +171,7 @@ func (h *Hub) Register(teamID int64, deviceID *int64, deviceUID string) *Subscri
 		OTAStatus:    make(chan OTAStatusEvent, 32),
 		Info:         make(chan InfoEvent, 16),
 		InfoRequests: make(chan struct{}, 1),
+		Frames:       make(chan map[string]any, 32),
 		teamID:       teamID,
 		deviceID:     deviceID,
 		deviceUID:    deviceUID,
@@ -226,16 +244,8 @@ func (h *Hub) BroadcastPresence(p PresenceEvent) {
 }
 
 func (h *Hub) SendOTAUpdate(deviceID int64, upd OTAUpdate) bool {
-	h.mu.RLock()
-	conns := h.deviceConns[deviceID]
-	targets := make([]*Subscriber, 0, len(conns))
-	for _, s := range conns {
-		targets = append(targets, s)
-	}
-	h.mu.RUnlock()
-
 	sent := false
-	for _, s := range targets {
+	for _, s := range h.deviceTargets(deviceID) {
 		select {
 		case s.OTAUpdates <- upd:
 			sent = true
@@ -291,6 +301,95 @@ func (h *Hub) RequestInfo(deviceID int64) bool {
 	}
 
 	return len(targets) > 0
+}
+
+// SendToDevice delivers frame to every connection of the device and reports
+// whether any took it.
+func (h *Hub) SendToDevice(deviceID int64, frame map[string]any) bool {
+	sent := false
+	for _, s := range h.deviceTargets(deviceID) {
+		select {
+		case s.Frames <- frame:
+			sent = true
+		default:
+		}
+	}
+
+	return sent
+}
+
+// Request sends frame with a new request_id to one of the device's
+// connections and waits for ResolveRequest with that id.
+func (h *Hub) Request(ctx context.Context, deviceID int64, frame map[string]any, timeout time.Duration) (Reply, error) {
+	targets := h.deviceTargets(deviceID)
+	if len(targets) == 0 {
+		return Reply{}, ErrDeviceOffline
+	}
+	target := targets[0]
+
+	requestID := randomID("req_")
+	replyCh := make(chan Reply, 1)
+	h.mu.Lock()
+	h.pendingRequests[requestID] = pendingRequest{target: target, reply: replyCh}
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.pendingRequests, requestID)
+		h.mu.Unlock()
+	}()
+
+	out := make(map[string]any, len(frame)+1)
+	for k, v := range frame {
+		out[k] = v
+	}
+	out["request_id"] = requestID
+
+	select {
+	case target.Frames <- out:
+	case <-ctx.Done():
+		return Reply{}, ctx.Err()
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case reply := <-replyCh:
+		return reply, nil
+	case <-timer.C:
+		return Reply{}, ErrFunctionTimeout
+	case <-ctx.Done():
+		return Reply{}, ctx.Err()
+	}
+}
+
+// ResolveRequest delivers a reply only from the connection the request was sent to.
+func (h *Hub) ResolveRequest(from *Subscriber, requestID string, reply Reply) bool {
+	h.mu.RLock()
+	req, ok := h.pendingRequests[requestID]
+	h.mu.RUnlock()
+	if !ok || req.target != from {
+		return false
+	}
+
+	select {
+	case req.reply <- reply:
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *Hub) deviceTargets(deviceID int64) []*Subscriber {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	targets := make([]*Subscriber, 0, len(h.deviceConns[deviceID]))
+	for _, s := range h.deviceConns[deviceID] {
+		targets = append(targets, s)
+	}
+
+	return targets
 }
 
 func (h *Hub) IsDeviceOnline(deviceID int64) bool {

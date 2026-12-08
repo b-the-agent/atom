@@ -15,6 +15,7 @@ import (
 type StoreFleetDeployment struct {
 	ReleaseID  int64 `json:"release_id"`
 	OnlineOnly bool  `json:"online_only"`
+	Force      bool  `json:"force"`
 }
 
 func (f *StoreFleetDeployment) Rules() validation.Rules {
@@ -52,7 +53,7 @@ func Store(r *web.Request) *web.Response {
 	deployments := make([]models.OTADeployment, 0, len(devices))
 	dispatchedCount := 0
 	for _, dev := range devices {
-		dep, dispatched, err := actions.CreateOTADeployment(r, dev, release)
+		dep, dispatched, err := actions.CreateOTADeployment(r, dev, release, form.Force)
 		if err != nil {
 			return web.Fail(err)
 		}

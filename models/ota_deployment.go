@@ -3,7 +3,9 @@ package models
 import "time"
 
 const (
-	OTAStatusPending     = "pending"
+	OTAStatusPending = "pending"
+	// The device has updates disabled and installs once they are enabled again.
+	OTAStatusDeferred    = "deferred"
 	OTAStatusDownloading = "downloading"
 	OTAStatusFlashing    = "flashing"
 	OTAStatusRebooting   = "rebooting"
@@ -19,6 +21,7 @@ type OTADeployment struct {
 	DeviceID     int64      `json:"device_id"`
 	Status       string     `json:"status" db:",default"`
 	Progress     int        `json:"progress" db:",default"`
+	Force        bool       `json:"force" db:",default"`
 	ErrorMessage string     `json:"error_message" db:",default"`
 	StartedAt    *time.Time `json:"started_at"`
 	CompletedAt  *time.Time `json:"completed_at"`
@@ -36,7 +39,7 @@ func (OTADeployment) TableName() string {
 
 func IsValidOTAStatus(status string) bool {
 	switch status {
-	case OTAStatusPending, OTAStatusDownloading, OTAStatusFlashing, OTAStatusRebooting, OTAStatusSucceeded, OTAStatusFailed:
+	case OTAStatusPending, OTAStatusDeferred, OTAStatusDownloading, OTAStatusFlashing, OTAStatusRebooting, OTAStatusSucceeded, OTAStatusFailed:
 		return true
 	default:
 		return false
