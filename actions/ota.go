@@ -224,13 +224,15 @@ func HandleDeviceHelloOTA(ctx context.Context, device *models.Device, firmwareVe
 	}
 
 	if firmwareVersion != "" {
-		rebooting, err := model.Query[models.OTADeployment]().
+		// Any in-flight status counts: an ESP8266 closes its socket to free heap for the download,
+		// so it never gets to report "rebooting".
+		inFlight, err := model.Query[models.OTADeployment]().
 			WhereEq("device_id", device.ID).
-			WhereEq("status", models.OTAStatusRebooting).
+			WhereIn("status", []string{models.OTAStatusDownloading, models.OTAStatusFlashing, models.OTAStatusRebooting}).
 			OrderByDesc("id").
 			Get(ctx)
 		if err == nil {
-			for _, dep := range rebooting {
+			for _, dep := range inFlight {
 				rel, err := model.Find[models.FirmwareRelease](ctx, dep.ReleaseID)
 				if err != nil {
 					continue

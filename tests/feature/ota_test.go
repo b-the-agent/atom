@@ -522,6 +522,51 @@ func TestOTAOfflinePendingPushOnReconnect(t *testing.T) {
 	if int64(updFrame["deployment_id"].(float64)) != deployed.Deployment.ID || updFrame["version"] != "0.4.0" {
 		t.Fatalf("unexpected pending ota.update on reconnect: %+v", updFrame)
 	}
+
+	// Like an ESP8266, the device drops the socket while downloading and next says hello on the
+	// new version, never having reported "rebooting".
+	if err := wsjson.Write(ctx, devConn, map[string]any{
+		"type":          "ota.status",
+		"deployment_id": deployed.Deployment.ID,
+		"status":        "downloading",
+		"progress":      0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitForDeploymentStatus(t, appCtx, deployed.Deployment.ID, models.OTAStatusDownloading)
+	devConn.Close(websocket.StatusNormalClosure, "")
+
+	rebootedConn, _, err := websocket.Dial(ctx, wsURL+"?token="+devCreated.Token, nil)
+	if err != nil {
+		t.Fatalf("device redial: %v", err)
+	}
+	defer rebootedConn.CloseNow()
+	readFrameOfType(t, ctx, rebootedConn, "connected")
+	if err := wsjson.Write(ctx, rebootedConn, map[string]any{
+		"type":             "device.hello",
+		"firmware_version": "0.4.0",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitForDeploymentStatus(t, appCtx, deployed.Deployment.ID, models.OTAStatusSucceeded)
+}
+
+func waitForDeploymentStatus(t *testing.T, ctx context.Context, id int64, status string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		dep, err := model.Find[models.OTADeployment](ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dep.Status == status {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("deployment %d stayed %q, want %q", id, dep.Status, status)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func TestOTAFleetRollout(t *testing.T) {
