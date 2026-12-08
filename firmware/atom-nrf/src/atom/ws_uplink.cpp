@@ -12,14 +12,14 @@
 #include <zephyr/net/tls_credentials.h>
 #include <zephyr/net/websocket.h>
 
-#include "atom.h"
+#include "link.h"
 #include "ca_certs.h"
 
 LOG_MODULE_REGISTER(atom_ws, LOG_LEVEL_INF);
 
 namespace {
 
-class WsUplink : public atom::Uplink {
+class WsUplink : public atom::link::Uplink {
 public:
 	int ws = -1;
 	struct k_mutex tx_lock;
@@ -103,14 +103,8 @@ int open_tcp(const atom::ParsedServerURL &url)
 }
 
 /* One connection, start to finish. Returns when it drops. */
-void run_once(const std::string &server, const std::string &token)
+void run_once(const atom::ParsedServerURL &url)
 {
-	auto url = atom::parseServerUrl(server, token);
-	if (!url.valid) {
-		LOG_ERR("bad server URL: %s", url.error.c_str());
-		k_sleep(K_SECONDS(30));
-		return;
-	}
 	int sock = open_tcp(url);
 	if (sock < 0) {
 		return;
@@ -133,14 +127,14 @@ void run_once(const std::string &server, const std::string &token)
 	k_mutex_lock(&uplink.tx_lock, K_FOREVER);
 	uplink.ws = ws;
 	k_mutex_unlock(&uplink.tx_lock);
-	atom::uplink_up(&uplink);
+	atom::link::uplink_up(&uplink);
 
 	std::string message;
 	for (;;) {
 		uint32_t type = 0;
 		uint64_t remaining = 0;
 		int n = websocket_recv_msg(ws, rx_buf, sizeof(rx_buf), &type, &remaining, 1000);
-		if (atomic_clear(&uplink.restart_requested)) {
+		if (atomic_get(&uplink.restart_requested)) {
 			LOG_INF("reconnecting with the new settings");
 			break;
 		}
@@ -156,12 +150,12 @@ void run_once(const std::string &server, const std::string &token)
 		}
 		message.append((const char *)rx_buf, n);
 		if (remaining == 0 && (type & WEBSOCKET_FLAG_FINAL)) {
-			atom::uplink_frame(message);
+			atom::link::uplink_frame(message);
 			message.clear();
 		}
 	}
 
-	atom::uplink_down(&uplink);
+	atom::link::uplink_down(&uplink);
 	k_mutex_lock(&uplink.tx_lock, K_FOREVER);
 	uplink.ws = -1;
 	k_mutex_unlock(&uplink.tx_lock);
@@ -203,14 +197,21 @@ void ws_thread(void *, void *, void *)
 	uint32_t backoff = 2;
 
 	for (;;) {
-		const auto &cfg = atom::config();
-		if (cfg.url.empty() || cfg.token.empty()) {
-			k_sleep(K_SECONDS(2));
+		/* Cleared before reading the target, so a change made while
+		 * waiting for an address restarts the session. */
+		atomic_clear(&uplink.restart_requested);
+		auto target = atom::link::target();
+		if (!target.url.valid) {
+			k_msleep(250); /* until the sketch calls Atom.begin() */
 			continue;
 		}
 		wait_for_ipv4();
 		int64_t started = k_uptime_get();
-		run_once(cfg.url, cfg.token);
+		run_once(target.url);
+		if (atomic_get(&uplink.restart_requested)) {
+			backoff = 2; /* a new target, not a refusal */
+			continue;
+		}
 		if (k_uptime_get() - started > 60000) {
 			backoff = 2;
 		}

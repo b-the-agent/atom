@@ -13,7 +13,9 @@ On the Argon, the ESP32 keeps Particle's factory NCP firmware and only handles W
 
 Every board also runs OpenThread on the nRF52840 radio. A Xenon has no internet of its own, so it finds a gateway with a UDP probe to `ff03::1` port 4790 and opens a TCP session to it. The gateway attaches each node to the server with the node's own device token over its WebSocket, so every Xenon shows up as its own device, with its own variables, functions, and events (`src/atom/connect_*.cpp`, `handlers/ws` on the server).
 
-The wire protocol is the Arduino SDK's `firmware/sdk/src/AtomProtocol.cpp`, compiled into this firmware unchanged.
+The application is an Arduino sketch on the Atom SDK (`firmware/sdk`), the same library the ESP32 and ESP8266 boards run, so functions, variables, components, `State`, telemetry, `scope()`, device info and the serial commands behave the same. `src/arduino/` supplies the Arduino API on Zephyr (pins in Particle's numbering, `Serial`, `WiFi`, `Adafruit_NeoPixel`) and a `WebSocketsClient` that hands the SDK's connection to the board's uplink: the WebSocket on the Argon, the gateway session on the Xenon. The sketch runs on the main thread below the network threads; the status LED is the onboard RGB LED.
+
+The default sketch is `sketch/sketch.cpp`, a switch named `led` on the blue D7 LED. Build your own with `-- -DATOM_SKETCH=/path/to/sketch.cpp`.
 
 ## Build
 
@@ -48,15 +50,15 @@ The image goes where Device OS keeps its system firmware (0x30000–0xE4000), wi
 The board shows up as a USB serial port named "Atom" with a shell (`atom>`).
 
 ```text
-wifi cred add -s "<ssid>" -k 1 -p "<password>"     # Argon: saved and joined at every boot
-wifi connect -s "<ssid>" -k 1 -p "<password>"      # Argon: join now
-atom cloud set https://atom.raygen.dev <device token> # server URL and this device's token
-atom cloud status
-atom nodes                                         # Argon: Xenons it relays
-ot state                                           # Thread role
+wifi set "<ssid>" <password>                  # Argon: saved and joined at every boot
+cloud set https://atom.raygen.dev <token>     # server URL and this device's token
+status
+atom nodes                                    # Argon: Xenons it relays
+atom mem                                      # heap and per-thread stack use
+ot state                                      # Thread role
 ```
 
-A Xenon only needs `atom cloud set <any url> <its device token>`; it uses the token through the gateway and ignores the URL.
+These are the SDK's serial commands, so `atom serial provision` works too. A Xenon only needs `cloud set <any url> <its device token>`; it uses the token through the gateway and ignores the URL.
 
 ## Thread network
 
@@ -74,4 +76,4 @@ Treat the key like a password. Anyone who has it can answer gateway discovery an
 ## Limits
 
 - `https://` and `wss://` servers must chain to ISRG Root X2 (Let's Encrypt's ECDSA root, `src/atom/ca_certs.h`). Certificate dates are not checked, since the board has no clock.
-- Over-the-air updates are not implemented for these boards; the server is told so.
+- Over-the-air updates, fleet provisioning keys and `System.sleep()` are not implemented for these boards yet; the SDK reports them unsupported.

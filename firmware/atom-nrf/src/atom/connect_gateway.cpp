@@ -9,7 +9,7 @@
 #include <zephyr/shell/shell.h>
 
 #include "AtomJson.h"
-#include "atom.h"
+#include "link.h"
 #include "connect.h"
 
 LOG_MODULE_REGISTER(atom_gateway, LOG_LEVEL_INF);
@@ -83,7 +83,7 @@ void close_session(Session &s, bool tell_server)
 	/* Also when node.attached has not come back yet: the server attaches
 	 * anyway, and ignores a detach for a node it does not know. */
 	if (tell_server && !s.id.empty() && uplink_ready) {
-		atom::gateway_send(wrap("node.detach", s.id, nullptr, ""));
+		atom::link::gateway_send(wrap("node.detach", s.id, nullptr, ""));
 	}
 	if (!s.id.empty()) {
 		LOG_INF("node %s left", s.id.c_str());
@@ -139,7 +139,7 @@ void on_node_line(Session &s, const std::string &line)
 		s.id = id;
 		s.token = token;
 		LOG_INF("node %s joined, attaching", id);
-		atom::gateway_send(wrap("node.attach", s.id, "token", token));
+		atom::link::gateway_send(wrap("node.attach", s.id, "token", token));
 		return;
 	}
 	if (!s.attached || strncmp(type, "node.", 5) == 0) {
@@ -153,7 +153,7 @@ void on_node_line(Session &s, const std::string &line)
 	out["node"] = s.id;
 	out["frame"] = doc.as<JsonObject>();
 	const std::string text = atom::toJson(out);
-	atom::gateway_send(text);
+	atom::link::gateway_send(text);
 }
 
 void on_readable(Session &s)
@@ -305,7 +305,7 @@ K_THREAD_DEFINE(atom_gateway_thread, 4096, gateway_thread, nullptr, nullptr, nul
 
 } // namespace
 
-namespace atom {
+namespace atom::link {
 
 /* Server -> node: node.attached, node.frame, and node-scoped errors. */
 void gateway_frame(const std::string &text)
@@ -362,12 +362,12 @@ void gateway_uplink_changed(bool up)
 		s.attached = false;
 		if (up) {
 			LOG_INF("node %s re-attaching on the new uplink", s.id.c_str());
-			atom::gateway_send(wrap("node.attach", s.id, "token", s.token));
+			atom::link::gateway_send(wrap("node.attach", s.id, "token", s.token));
 		}
 	}
 }
 
-} // namespace atom
+} // namespace atom::link
 
 static int cmd_nodes(const struct shell *sh, size_t argc, char **argv)
 {

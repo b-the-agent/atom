@@ -22,15 +22,38 @@ if(NOT arduinojson_POPULATED)
   FetchContent_Populate(ArduinoJson)
 endif()
 
-# The wire protocol is shared with the Arduino SDK.
+# String, Print and Stream for the Arduino API (src/arduino supplies the rest).
+FetchContent_Declare(ArduinoCoreAPI
+  GIT_REPOSITORY https://github.com/arduino/ArduinoCore-API.git
+  GIT_TAG 0f4e57ea193a00163ae59f0f0ff478feae7eb5db
+)
+FetchContent_GetProperties(ArduinoCoreAPI)
+if(NOT arduinocoreapi_POPULATED)
+  FetchContent_Populate(ArduinoCoreAPI)
+endif()
+
+# The Atom SDK, the same library the ESP32 and ESP8266 build, and the sketch
+# that uses it.
 set(ATOM_SDK ${CMAKE_CURRENT_LIST_DIR}/../sdk/src)
+set(ATOM_SKETCH ${CMAKE_CURRENT_LIST_DIR}/sketch/sketch.cpp CACHE FILEPATH "The sketch to build")
+file(GLOB ATOM_SDK_SOURCES ${ATOM_SDK}/*.cpp)
 
 target_sources(app PRIVATE
-  src/main.cpp
+  ${ATOM_SKETCH}
+  ${ATOM_SDK_SOURCES}
+  src/arduino/wiring.cpp
+  src/arduino/WebSocketsClient.cpp
+  src/arduino/Adafruit_NeoPixel.cpp
+  src/arduino/console.cpp
+  src/arduino/WiFi.cpp
+  ${arduinocoreapi_SOURCE_DIR}/api/String.cpp
+  ${arduinocoreapi_SOURCE_DIR}/api/Print.cpp
+  ${arduinocoreapi_SOURCE_DIR}/api/Stream.cpp
+  ${arduinocoreapi_SOURCE_DIR}/api/IPAddress.cpp
+  ${arduinocoreapi_SOURCE_DIR}/api/Common.cpp
+  src/board.cpp
   src/shell.c
-  src/atom/atom.cpp
   src/atom/mesh.cpp
-  ${ATOM_SDK}/AtomProtocol.cpp
   src/particle/module_info.c
   src/particle/bootloader.c
 )
@@ -38,7 +61,11 @@ target_sources_ifdef(CONFIG_ATOM_ESP32_NCP app PRIVATE src/ncp/esp32_ncp.c src/n
 target_sources_ifdef(CONFIG_ATOM_WS_UPLINK app PRIVATE src/atom/ws_uplink.cpp)
 target_sources_ifdef(CONFIG_ATOM_CONNECT_GATEWAY app PRIVATE src/atom/connect_gateway.cpp)
 target_sources_ifdef(CONFIG_ATOM_CONNECT_NODE app PRIVATE src/atom/connect_node.cpp)
-target_include_directories(app PRIVATE src src/particle src/atom ${ATOM_SDK} ${arduinojson_SOURCE_DIR}/src)
+target_include_directories(app PRIVATE src src/arduino src/particle src/atom ${ATOM_SDK}
+  ${arduinojson_SOURCE_DIR}/src ${arduinocoreapi_SOURCE_DIR})
+string(REPLACE "particle_" "" ATOM_PLATFORM ${BOARD})
+target_compile_definitions(app PRIVATE FIRMWARE_VERSION="${CONFIG_ATOM_FIRMWARE_VERSION}"
+  ATOM_PLATFORM="${ATOM_PLATFORM}" ARDUINO=10819)
 
 zephyr_linker_sources(ROM_START SORT_KEY 0x1particle src/particle/module_info.ld)
 

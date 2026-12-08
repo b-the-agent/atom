@@ -12,14 +12,14 @@
 #include <zephyr/net/socket.h>
 
 #include "AtomJson.h"
-#include "atom.h"
+#include "link.h"
 #include "connect.h"
 
 LOG_MODULE_REGISTER(atom_node, LOG_LEVEL_INF);
 
 namespace {
 
-class NodeUplink : public atom::Uplink {
+class NodeUplink : public atom::link::Uplink {
 public:
 	int fd = -1;
 	struct k_mutex tx_lock;
@@ -42,14 +42,18 @@ public:
 
 	const char *name() const override { return "Thread gateway"; }
 
+	/* A session still being set up sees the flag once it stores its fd. */
 	void restart() override
 	{
 		k_mutex_lock(&tx_lock, K_FOREVER);
+		atomic_set(&restart_requested, 1);
 		if (fd >= 0) {
 			zsock_shutdown(fd, ZSOCK_SHUT_RDWR);
 		}
 		k_mutex_unlock(&tx_lock);
 	}
+
+	atomic_t restart_requested = ATOMIC_INIT(0);
 };
 
 NodeUplink uplink;
@@ -110,6 +114,9 @@ void run_once(const std::string &token)
 
 	k_mutex_lock(&uplink.tx_lock, K_FOREVER);
 	uplink.fd = fd;
+	if (atomic_get(&uplink.restart_requested)) {
+		zsock_shutdown(fd, ZSOCK_SHUT_RDWR);
+	}
 	k_mutex_unlock(&uplink.tx_lock);
 
 	{
@@ -123,16 +130,30 @@ void run_once(const std::string &token)
 	bool up = false;
 	std::string rx;
 	char buf[256];
+	int64_t last_rx = k_uptime_get();
 	for (;;) {
+		/* Polled in 1 s slices: shutdown() from restart() does not wake a
+		 * poll on another thread. */
 		struct zsock_pollfd pfd = {fd, ZSOCK_POLLIN, 0};
-		int rc = zsock_poll(&pfd, 1, up ? 90000 : 15000);
-		if (rc == 0 && !up) {
-			LOG_WRN("gateway did not attach us");
+		int rc = zsock_poll(&pfd, 1, 1000);
+		if (atomic_get(&uplink.restart_requested)) {
+			LOG_INF("reconnecting with the new settings");
 			break;
 		}
-		if (rc <= 0) {
-			break; /* pings every 25 s keep a live session busy */
+		if (rc == 0) {
+			/* Pings every 25 s keep a live session busy. */
+			if (k_uptime_get() - last_rx < (up ? 90000 : 15000)) {
+				continue;
+			}
+			if (!up) {
+				LOG_WRN("gateway did not attach us");
+			}
+			break;
 		}
+		if (rc < 0) {
+			break;
+		}
+		last_rx = k_uptime_get();
 		ssize_t n = zsock_recv(fd, buf, sizeof(buf), 0);
 		if (n <= 0) {
 			break;
@@ -142,21 +163,20 @@ void run_once(const std::string &token)
 		while ((nl = rx.find('\n')) != std::string::npos) {
 			std::string line = rx.substr(0, nl);
 			rx.erase(0, nl + 1);
-			if (up && line.find("\"type\":\"connected\"") != std::string::npos) {
+			bool connected = line.find("\"type\":\"connected\"") != std::string::npos;
+			if (up && connected) {
 				/* The gateway re-attached us on a new uplink: a new
-				 * server session, so say hello again. */
-				atom::uplink_up(&uplink);
-				continue;
-			}
-			if (!up) {
-				if (line.find("\"connected\"") == std::string::npos) {
+				 * server session, which the SDK greets again. */
+				atom::link::uplink_down(&uplink);
+				atom::link::uplink_up(&uplink);
+			} else if (!up) {
+				if (!connected) {
 					continue;
 				}
 				up = true;
-				atom::uplink_up(&uplink);
-				continue;
+				atom::link::uplink_up(&uplink);
 			}
-			atom::uplink_frame(line);
+			atom::link::uplink_frame(line);
 		}
 		if (rx.size() > ATOM_CONNECT_MAX_LINE) {
 			break;
@@ -164,7 +184,7 @@ void run_once(const std::string &token)
 	}
 
 	if (up) {
-		atom::uplink_down(&uplink);
+		atom::link::uplink_down(&uplink);
 	}
 	k_mutex_lock(&uplink.tx_lock, K_FOREVER);
 	uplink.fd = -1;
@@ -187,13 +207,19 @@ void node_thread(void *, void *, void *)
 
 	uint32_t backoff = 2;
 	for (;;) {
-		const auto &cfg = atom::config();
-		if (cfg.token.empty()) {
-			k_sleep(K_SECONDS(2));
+		/* The URL is the gateway's business; a node only needs its token. */
+		atomic_clear(&uplink.restart_requested);
+		auto target = atom::link::target();
+		if (target.token.empty()) {
+			k_msleep(250);
 			continue;
 		}
 		int64_t started = k_uptime_get();
-		run_once(cfg.token);
+		run_once(target.token);
+		if (atomic_get(&uplink.restart_requested)) {
+			backoff = 2; /* a new target, not a refusal */
+			continue;
+		}
 		if (k_uptime_get() - started > 60000) {
 			backoff = 2;
 		}

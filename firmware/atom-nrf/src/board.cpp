@@ -1,5 +1,9 @@
-#include <zephyr/drivers/gpio.h>
+#include <string.h>
+
 #include <zephyr/drivers/hwinfo.h>
+#include <zephyr/fatal.h>
+#include <zephyr/linker/section_tags.h>
+#include <zephyr/sys/reboot.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/settings/settings.h>
@@ -12,18 +16,14 @@
 #include <zephyr/net/wifi_mgmt.h>
 #endif
 
-#include "atom.h"
 
 extern "C" {
 #include "particle.h"
 }
 
-LOG_MODULE_REGISTER(atom, LOG_LEVEL_INF);
+#include "AtomSystem.h"
 
-static const struct gpio_dt_spec user_led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
-static const struct gpio_dt_spec status_red = GPIO_DT_SPEC_GET(DT_ALIAS(led1), gpios);
-static const struct gpio_dt_spec status_green = GPIO_DT_SPEC_GET(DT_ALIAS(led2), gpios);
-static const struct gpio_dt_spec status_blue = GPIO_DT_SPEC_GET(DT_ALIAS(led3), gpios);
+LOG_MODULE_REGISTER(atom, LOG_LEVEL_INF);
 
 #if defined(CONFIG_WIFI)
 static struct net_mgmt_event_callback wifi_cb;
@@ -76,21 +76,41 @@ static int cmd_atom_dfu(const struct shell *sh, size_t argc, char **argv)
 SHELL_SUBCMD_ADD((atom), dfu, NULL, "Reboot into the Particle bootloader's USB DFU mode",
 		 cmd_atom_dfu, 0, 0);
 
-static void set_status(bool r, bool g, bool b)
+/* A fault restarts the board instead of halting it with interrupts off,
+ * which would leave it dead to USB and the cloud until power-cycled. The
+ * next boot logs what happened and reports reset reason "panic". */
+struct FaultRecord {
+	uint32_t magic;
+	uint32_t reason;
+	uint32_t pc;
+	char thread[16];
+};
+static __noinit FaultRecord last_fault;
+static constexpr uint32_t kFaultMagic = 0xFA017ED1;
+
+extern "C" void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 {
-	gpio_pin_set_dt(&status_red, r);
-	gpio_pin_set_dt(&status_green, g);
-	gpio_pin_set_dt(&status_blue, b);
+	const char *name = k_thread_name_get(k_current_get());
+	last_fault = {kFaultMagic, reason, esf ? esf->basic.pc : 0, {}};
+	strncpy(last_fault.thread, name ? name : "?", sizeof(last_fault.thread) - 1);
+	atom::retainForNextBoot(atom::particle::RESET_REASON_PANIC, reason, false);
+	sys_reboot(SYS_REBOOT_COLD);
 }
 
-int main(void)
+/* Runs before the sketch's setup(): settings, Wi-Fi events, the banner. */
+extern "C" void atom_board_init(void)
 {
 	uint8_t id[8] = {0};
 
 	hwinfo_get_device_id(id, sizeof(id));
-	LOG_INF("Atom %s on Particle %s, id %02x%02x%02x%02x%02x%02x%02x%02x",
-		CONFIG_ATOM_FIRMWARE_VERSION, PARTICLE_PLATFORM_NAME, id[0], id[1], id[2], id[3],
-		id[4], id[5], id[6], id[7]);
+	LOG_INF("Atom on Particle %s, id %02x%02x%02x%02x%02x%02x%02x%02x",
+		PARTICLE_PLATFORM_NAME, id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7]);
+
+	if (last_fault.magic == kFaultMagic) {
+		LOG_ERR("restarted after a fault: reason %u in thread %s at pc 0x%08x",
+			last_fault.reason, last_fault.thread, last_fault.pc);
+		last_fault.magic = 0;
+	}
 
 	settings_subsys_init();
 	settings_load();
@@ -98,35 +118,4 @@ int main(void)
 #if defined(CONFIG_WIFI)
 	wifi_events_init();
 #endif
-
-	gpio_pin_configure_dt(&user_led, GPIO_OUTPUT_INACTIVE);
-	gpio_pin_configure_dt(&status_red, GPIO_OUTPUT_INACTIVE);
-	gpio_pin_configure_dt(&status_green, GPIO_OUTPUT_INACTIVE);
-	gpio_pin_configure_dt(&status_blue, GPIO_OUTPUT_INACTIVE);
-
-	/* Minute steps: a per-second value would send a frame every second,
-	 * which adds up for every node relayed over Thread. */
-	atom::variable("uptime", [] { return atom::Value((int64_t)k_uptime_seconds() / 60 * 60); });
-	atom::set_variable("platform", PARTICLE_PLATFORM_NAME);
-	/* Reading back an nRF output pin returns 0, so keep the state here. */
-	static bool led_on;
-	atom::variable("led", [] { return atom::Value(led_on); });
-	atom::function("led", [](const std::string &arg) {
-		led_on = arg == "on" || arg == "1" || arg == "true";
-		gpio_pin_set_dt(&user_led, led_on);
-		return int(led_on);
-	});
-
-	/* Particle-style status: blinking green while connecting, breathing
-	 * cyan (here: slow cyan blink) once the cloud is connected. */
-	for (uint32_t tick = 0;; tick++) {
-		if (atom::connected()) {
-			bool on = (tick / 10) % 2 == 0;
-			set_status(false, on, on);
-		} else {
-			set_status(false, tick % 2 == 0, false);
-		}
-		k_msleep(100);
-	}
-	return 0;
 }
