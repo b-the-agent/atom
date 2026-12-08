@@ -8,15 +8,20 @@
 #include <functional>
 #include <initializer_list>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "AtomAutomation.h"
+#include "AtomComponents.h"
 #include "AtomConfig.h"
+#include "AtomInputs.h"
 #include "AtomLed.h"
 #include "AtomOTA.h"
 #include "AtomProtocol.h"
 #include "AtomScope.h"
 #include "AtomSystem.h"
+#include "AtomState.h"
 #include "AtomTelemetry.h"
 #include "AtomWiFi.h"
 
@@ -66,8 +71,12 @@ struct AtomOptions {
   uint32_t variableSyncIntervalMs = 5000;
   // Ping interval until the server's keepalive_s arrives; Particle.keepAlive() overrides both.
   uint32_t heartbeatIntervalMs = 25000;
+  // A changed State is sent on the next loop() pass, but at most this often per state.
+  uint32_t stateSyncMinIntervalMs = 100;
   const char* nvsNamespace = "atom";
   Stream* cliStream = &Serial;
+  // begin() starts Serial at this rate unless the sketch already did; 0 leaves Serial alone.
+  uint32_t serialBaud = 115200;
 
   // Spans, logs and sensor records, buffered in RAM and flushed over the WebSocket.
   bool enableTelemetry = true;
@@ -86,6 +95,7 @@ struct AtomOptions {
 };
 
 using FunctionHandler = std::function<int(const String&)>;
+
 using EventCallback = std::function<void(const DeviceEvent&)>;
 // Particle handler forms: (name, data) and (name, data, size, type); binary data is decoded.
 using SimpleEventHandler = std::function<void(const char* name, const char* data)>;
@@ -130,21 +140,68 @@ class Ledger {
   std::string name_;
 };
 
-class AtomClient {
+// Chainable settings: device.config().server("https://atom.raygen.dev").syncInterval(1000).
+// Each sets one AtomOptions field; call them before begin().
+class AtomSettings {
  public:
-  AtomClient();
+  explicit AtomSettings(AtomOptions& options) : o_(options) {}
+
+  AtomSettings& firmwareVersion(const String& v) { return apply(o_.firmwareVersion, v); }
+  AtomSettings& name(const String& v) { return apply(o_.defaultDeviceName, v); }
+  AtomSettings& server(const String& v) { return apply(o_.defaultServerUrl, v); }
+  AtomSettings& token(const String& v) { return apply(o_.defaultDeviceToken, v); }
+  AtomSettings& fleet(const String& v) { return apply(o_.defaultFleet, v); }
+  AtomSettings& wifi(const String& ssid, const String& pass) {
+    o_.defaultWifiSsid = ssid;
+    return apply(o_.defaultWifiPass, pass);
+  }
+  // Opens the setup portal at boot when there are no Wi-Fi credentials.
+  AtomSettings& setupPortal(bool v) { return apply(o_.autoStartPortalIfUnconfigured, v); }
+  AtomSettings& serialCli(bool v) { return apply(o_.enableSerialCli, v); }
+  AtomSettings& serialBaud(uint32_t v) { return apply(o_.serialBaud, v); }
+  AtomSettings& log(Stream& v) { return apply(o_.cliStream, &v); }
+  AtomSettings& ota(bool v) { return apply(o_.enableOta, v); }
+  // How often variable() pointers and getters are polled.
+  AtomSettings& syncInterval(uint32_t ms) { return apply(o_.variableSyncIntervalMs, ms); }
+  // The least time between two syncs of one State; raise it on an ESP8266, whose every send
+  // waits a round trip.
+  AtomSettings& stateSyncInterval(uint32_t ms) { return apply(o_.stateSyncMinIntervalMs, ms); }
+  AtomSettings& heartbeatInterval(uint32_t ms) { return apply(o_.heartbeatIntervalMs, ms); }
+  AtomSettings& telemetry(bool v) { return apply(o_.enableTelemetry, v); }
+  AtomSettings& telemetryFlushInterval(uint32_t ms) { return apply(o_.telemetryFlushMs, ms); }
+  AtomSettings& telemetrySampleInterval(uint32_t ms) { return apply(o_.telemetrySampleMs, ms); }
+
+ private:
+  template <typename T, typename V>
+  AtomSettings& apply(T& field, const V& value) {
+    field = value;
+    return *this;
+  }
+
+  AtomOptions& o_;
+};
+
+class AtomClient : public ComponentHost {
+ public:
+  // `name` is the device name used until Atom or the serial CLI sets another.
+  explicit AtomClient(const char* name = nullptr);
   ~AtomClient();
 
   // The first client constructed; Atom.h maps `Particle` and `System` to it.
   static AtomClient& instance();
 
+  AtomSettings config() { return AtomSettings(options_); }
+  const AtomOptions& options() const { return options_; }
+
   // Every device has a status LED: pass the display it lives on, such as
   // StatusNeoPixel(pin, index) or StatusMonoLed(pin). It must outlive the client.
+  // Without options, the device uses config(), which defaults to ATOM_SERVER_URL and
+  // FIRMWARE_VERSION and takes Wi-Fi and its token from the setup portal or
+  // `atom serial provision`. The second form replaces config() with `options`.
   // In safe mode (after enterSafeMode() or the `safe_mode` command) begin() never returns: it
   // runs only the cloud loop (OTA, commands) so the application's setup() and loop() stay off.
-  // Without options, the device uses ATOM_SERVER_URL and FIRMWARE_VERSION and takes Wi-Fi and its
-  // token from the setup portal or `atom serial provision`.
-  void begin(StatusDisplay& statusDisplay, const AtomOptions& options = AtomOptions());
+  void begin(StatusDisplay& statusDisplay);
+  void begin(StatusDisplay& statusDisplay, const AtomOptions& options);
   template <typename Missing = void>
   void begin(const AtomOptions& = AtomOptions()) {
     static_assert(
@@ -214,6 +271,59 @@ class AtomClient {
 
   // Particle-style remote function registration.
   bool function(const String& name, FunctionHandler handler);
+  // A remote function whose argument arrives as T. An argument that does not convert is refused
+  // with an error the caller sees, so the handler only ever gets a valid value:
+  //   device.function<bool>("power", [](bool on) { relay.set(on); return on ? 1 : 0; });
+  template <typename T>
+  bool function(const String& name, std::function<int(detail::Exactly<T>)> handler) {
+    if (!handler || name.length() == 0) return false;
+    const std::string fn(name.c_str());
+    command(fn, [fn, handler](const std::string& arg) -> FunctionResult {
+      using V = typename std::decay<T>::type;
+      V value{};
+      if (!detail::fromText<V>(arg).to(value)) {
+        return FunctionResult::fail(
+            fn + ": expected " + detail::expected<typename std::decay<T>::type>() + ", got '" +
+            arg + "'");
+      }
+      return handler(value);
+    });
+    return true;
+  }
+
+  // Reactive state and components (see AtomState.h and AtomComponents.h).
+  // expose() makes a State a cloud variable; add() attaches a component's states and function.
+  void expose(StateBase& state) override;
+  template <typename T>
+  State<T>& expose(State<T>& state) {
+    expose(static_cast<StateBase&>(state));
+    return state;
+  }
+  AtomClient& add(Component& component);
+
+  // Timers, run from loop() (see AtomAutomation.h).
+  TimerId every(uint32_t ms, std::function<void()> fn) { return scheduler_.every(ms, std::move(fn)); }
+  TimerId after(uint32_t ms, std::function<void()> fn) { return scheduler_.after(ms, std::move(fn)); }
+  void cancel(TimerId id) { scheduler_.cancel(id); }
+  std::function<void()> debounce(uint32_t ms, std::function<void()> fn) {
+    return scheduler_.debounce(ms, std::move(fn));
+  }
+  std::function<void()> throttle(uint32_t ms, std::function<void()> fn) {
+    return scheduler_.throttle(ms, std::move(fn));
+  }
+  Scheduler& scheduler() { return scheduler_; }
+
+  // A trigger on `state`, owned and run by the device:
+  //   device.when(temperature).above(30).forAtLeast(60000).then([] { fan.on(); });
+  // Name it to make its active state a cloud variable, or declare a Trigger and add() it.
+  Trigger& when(StateBase& state, const char* name = "");
+  template <typename T>
+  Trigger& when(Sensor<T>& sensor, const char* name = "") {
+    return when(sensor.value, name);
+  }
+
+  // What the device announces in device.hello: its components and writable states.
+  std::vector<ComponentInfo> describeComponents() const;
 
   // Global Event Bus publish / subscribe. Every publish returns false when disconnected, when
   // the name or data breaks the server limits, or when the 4-burst / 1-per-second rate limit
@@ -258,6 +368,57 @@ class AtomClient {
   bool subscribe(const String& prefix, EventCallback callback, const String& fleet = "");
   bool subscribe(const String& prefix, SimpleEventHandler handler, const String& fleet = "");
   bool subscribe(const String& prefix, TypedEventHandler handler, const String& fleet = "");
+  // Publishes a JSON object built from fields: device.publish("switch/state", {{"state", "on"}}).
+  bool publish(
+      const String& name,
+      const Fields& fields,
+      const String& fleet = "",
+      bool isPrivate = false) {
+    return publish(name, String(buildJsonObject(fields).c_str()), fleet, isPrivate);
+  }
+  // Calls `callback` with one field of each event, converted to T. Events without the field, or
+  // with a value that does not convert, are logged and skipped. An empty field reads the whole
+  // payload. These add to a prefix's callbacks instead of replacing them.
+  //   device.subscribe<bool>("switch/state", "state", [](bool on) { relay.set(on); });
+  template <typename T>
+  bool subscribe(
+      const String& prefix,
+      const String& field,
+      std::function<void(detail::Exactly<T>)> callback) {
+    if (!callback) return false;
+    const std::string f(field.c_str());
+    listen(prefix.c_str(), [this, f, callback](const DeviceEvent& event) {
+      using V = typename std::decay<T>::type;
+      V value{};
+      const bool ok = f.empty() ? detail::fromText<V>(event.data).to(value) : event.read(f, value);
+      if (!ok) {
+        warn(event.name + ": expected '" + f + "' to be " +
+             detail::expected<V>() + ", got '" + event.data + "'");
+        return;
+      }
+      callback(value);
+    });
+    return true;
+  }
+  template <typename T>
+  bool subscribe(const String& prefix, std::function<void(detail::Exactly<T>)> callback) {
+    return subscribe<T>(prefix, "", std::move(callback));
+  }
+  // Sets `state` from one field of each event: device.subscribe("switch/state", "state", power).
+  template <typename T>
+  bool subscribe(const String& prefix, const String& field, State<T>& state) {
+    const std::string f(field.c_str());
+    StateBase* target = &state;
+    listen(prefix.c_str(), [this, f, target](const DeviceEvent& event) {
+      DeviceValue v;
+      std::string error = "no '" + f + "' field";
+      const bool ok = f.empty() ? target->assignText(event.data, &error)
+                                : readJsonField(event.data, f, v) && target->assign(v, &error);
+      if (!ok) warn(event.name + ": " + error);
+    });
+    return true;
+  }
+  // Removes every callback for the prefix.
   bool unsubscribe(const String& prefix);
 
   // ---- System (System.*) ----
@@ -352,6 +513,13 @@ class AtomClient {
   AtomClient& scope(std::initializer_list<uint8_t> pins);
   Telemetry& telemetry() { return telemetry_; }
 
+  // ComponentHost, for states and components.
+  void command(const std::string& name, CommandHandler handler) override;
+  void listen(const std::string& prefix, std::function<void(const DeviceEvent&)> cb) override;
+  bool emit(const std::string& name, const std::string& data) override;
+  void warn(const std::string& text) override;
+  void record(const std::string& channel, const std::string& field, double value) override;
+
  private:
   friend class Ledger;
 
@@ -400,6 +568,26 @@ class AtomClient {
     WatchFn fn;
   };
 
+  struct Listener {
+    std::string prefix;
+    std::function<void(const DeviceEvent&)> callback;
+  };
+
+  struct ExposedState {
+    StateBase* state;
+    uint32_t seenRevision = 0;
+    uint32_t savedRevision = 0;
+    uint32_t changedAtMs = 0;
+    uint32_t unsavedSinceMs = 0;
+    bool syncPending = false;
+    bool publishPending = false;
+    bool sent = false;
+    DeviceValue lastSent;
+    uint32_t lastSentMs = 0;
+    bool published = false;
+    DeviceValue lastPublished;
+  };
+
   void startWebSocketIfReady();
   void stopWebSocket();
   void handleWebSocketEvent(WStype_t type, uint8_t* payload, size_t length);
@@ -445,6 +633,9 @@ class AtomClient {
   bool ledgerSet(const std::string& name, const String& json, Ledger::SetMode mode,
                  Ledger::AckCallback onAck);
   void flushLedger(const std::string& name, LedgerState& state);
+  void loadPersisted(size_t index);
+  void flushStates(uint32_t now);
+  bool prefixSubscribed(const std::string& prefix, size_t exceptListener) const;
   void beginTelemetry();
   void trackWiFiTelemetry();
   void startCloudConnectSpan();
@@ -483,8 +674,14 @@ class AtomClient {
 
   std::map<std::string, VariableBinding> variables_;
   std::map<std::string, DeviceValue> directVariables_;
-  std::map<std::string, FunctionHandler> functions_;
+  std::map<std::string, CommandHandler> functions_;
   std::vector<Subscription> subscriptions_;
+  std::vector<Listener> listeners_;
+  std::vector<ExposedState> states_;
+  std::vector<Component*> components_;
+  std::vector<std::unique_ptr<Trigger>> ownedTriggers_;
+  Scheduler scheduler_;
+  bool begun_ = false;
 
   Telemetry telemetry_;
   std::vector<Watch> watches_;

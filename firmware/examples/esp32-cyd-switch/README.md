@@ -9,12 +9,12 @@ A full-screen tap-on / tap-off Light Switch firmware for the **ESP32-2432S028R (
   - **OFF**: Deep charcoal screen with outlined dark card, `"LIGHT OFF"` / `"TAP TO TURN ON"`.
   - **Cloud Status Dot**: Corner indicator (green = connected, amber = Wi-Fi connected, blue = setup portal active, red = offline).
   - **On-Screen OTA Progress Bar**: Displays version, status, and percentage while flashing an OTA update.
-- **Tap-to-Toggle**: Tap anywhere on the XPT2046 resistive touchscreen (350 ms release/debounce) or short-press the `BOOT` button (GPIO 0).
+- **Tap-to-Toggle**: Tap anywhere on the XPT2046 resistive touchscreen or short-press the `BOOT` button (GPIO 0), both debounced by the SDK's `Button`.
 - **Wi-Fi Setup Portal**: Hold `BOOT` for 3 seconds to launch the captive portal.
 - **Cloud Variables**: `state` (`"on"` / `"off"`), `is_on` (`bool`), `rssi`, `uptime_s`.
 - **Remote Functions**:
   - `toggle` — toggles the switch and returns `1` (ON) or `0` (OFF).
-  - `set` — accepts `"on"`/`"1"`/`"true"`, `"off"`/`"0"`/`"false"`, or `"toggle"`.
+  - `set` — accepts `"on"`/`"1"`/`"true"`, `"off"`/`"0"`/`"false"`, `"toggle"`, or JSON `{"state":"on"}`; anything else returns an error.
   - `reboot` — reboots the device.
 - **Event Bus**:
   - Publishes `switch/state` with `{"state":"on"|"off","source":"touch"|"button"|"remote"|"event"|"boot"}`.

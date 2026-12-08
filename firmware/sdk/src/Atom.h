@@ -1,12 +1,17 @@
 #ifndef ATOM_H
 #define ATOM_H
 
+#include "AtomAutomation.h"
 #include "AtomClient.h"
+#include "AtomComponents.h"
 #include "AtomConfig.h"
+#include "AtomHardware.h"
+#include "AtomInputs.h"
 #include "AtomLed.h"
 #include "AtomOTA.h"
 #include "AtomProtocol.h"
 #include "AtomScope.h"
+#include "AtomState.h"
 #include "AtomStatusDisplays.h"
 #include "AtomSystem.h"
 #include "AtomTelemetry.h"
@@ -40,6 +45,7 @@ using atom::Ledger;
 #define System (::atom::AtomClient::instance())
 #endif
 #endif
+using AtomResult = atom::FunctionResult;
 
 // The status LED, with Particle's names.
 using atom::LEDStatus;
@@ -48,5 +54,47 @@ using atom::RGB;
 using atom::StatusDisplay;
 using atom::StatusMonoLed;
 using atom::StatusNeoPixel;
+
+// Short names for states, components, hardware and LED constants. Define ATOM_NO_GLOBAL_NAMES
+// when the sketch or another library already uses one (State, Button and Color are common) and
+// write atom::Button, atom::Color::Red and so on instead.
+#ifndef ATOM_NO_GLOBAL_NAMES
+namespace Color = atom::Color;
+namespace Pattern = atom::Pattern;
+namespace Speed = atom::Speed;
+namespace Priority = atom::Priority;
+using Event = atom::DeviceEvent;
+using Fields = atom::Fields;
+using atom::Battery;
+using atom::BinarySensor;
+using atom::Button;
+using atom::Buzzer;
+using atom::Choice;
+using atom::Component;
+using atom::Counter;
+using atom::Cover;
+using atom::DigitalOutput;
+using atom::DimmableLed;
+using atom::Encoder;
+using atom::Fan;
+using atom::LedStrip;
+using atom::Light;
+using atom::NeoPixelStrip;
+using atom::Output;
+using atom::PixelOutput;
+using atom::Polarity;
+using atom::PwmOutput;
+using atom::Relay;
+using atom::Sensor;
+using atom::ServoMotor;
+using atom::ServoOutput;
+using atom::State;
+using atom::Switch;
+using atom::Thermostat;
+using atom::TimerId;
+using atom::ToneOutput;
+using atom::Trigger;
+using atom::Valve;
+#endif
 
 #endif  // ATOM_H

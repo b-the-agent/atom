@@ -60,6 +60,45 @@ enum LEDSignal {
 
 namespace atom {
 
+// Readable names for the constants above: LEDStatus light(Color::White, Pattern::Solid).
+namespace Color {
+constexpr uint32_t rgb(uint8_t r, uint8_t g, uint8_t b) {
+  return (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | b;
+}
+constexpr uint32_t Black = RGB_COLOR_BLACK;
+constexpr uint32_t White = RGB_COLOR_WHITE;
+constexpr uint32_t Gray = RGB_COLOR_GRAY;
+constexpr uint32_t Red = RGB_COLOR_RED;
+constexpr uint32_t Orange = RGB_COLOR_ORANGE;
+constexpr uint32_t Yellow = RGB_COLOR_YELLOW;
+constexpr uint32_t Green = RGB_COLOR_GREEN;
+constexpr uint32_t Cyan = RGB_COLOR_CYAN;
+constexpr uint32_t Blue = RGB_COLOR_BLUE;
+constexpr uint32_t Magenta = RGB_COLOR_MAGENTA;
+constexpr uint32_t WarmWhite = 0x00ffb46bu;
+}  // namespace Color
+
+namespace Pattern {
+constexpr LEDPattern Solid = LED_PATTERN_SOLID;
+constexpr LEDPattern Blink = LED_PATTERN_BLINK;
+constexpr LEDPattern Breathe = LED_PATTERN_FADE;
+constexpr LEDPattern Fade = LED_PATTERN_FADE;
+constexpr LEDPattern Custom = LED_PATTERN_CUSTOM;
+}  // namespace Pattern
+
+namespace Speed {
+constexpr LEDSpeed Slow = LED_SPEED_SLOW;
+constexpr LEDSpeed Normal = LED_SPEED_NORMAL;
+constexpr LEDSpeed Fast = LED_SPEED_FAST;
+}  // namespace Speed
+
+namespace Priority {
+constexpr LEDPriority Background = LED_PRIORITY_BACKGROUND;
+constexpr LEDPriority Normal = LED_PRIORITY_NORMAL;
+constexpr LEDPriority Important = LED_PRIORITY_IMPORTANT;
+constexpr LEDPriority Critical = LED_PRIORITY_CRITICAL;
+}  // namespace Priority
+
 // The hardware behind the status LED. show() receives the final color, after the pattern and
 // RGB.brightness() are applied; a single-color display shows the brightest channel.
 class StatusDisplay {
@@ -109,14 +148,47 @@ class LEDStatus {
   void setPriority(LEDPriority priority) { priority_ = priority; }
   LEDPriority priority() const { return priority_; }
 
+  // Chainable forms of the setters: status.color(Color::Red).pattern(Pattern::Blink). Set the
+  // pattern before the speed, since a speed's period depends on the pattern.
+  LEDStatus& color(uint32_t color) {
+    color_ = color;
+    return *this;
+  }
+  // Keeps the current period, or takes the pattern's normal one when there is none (solid).
+  LEDStatus& pattern(LEDPattern pattern) {
+    pattern_ = pattern;
+    if (period_ == 0) period_ = ledPatternPeriod(pattern, LED_SPEED_NORMAL);
+    return *this;
+  }
+  LEDStatus& speed(LEDSpeed speed) {
+    setSpeed(speed);
+    return *this;
+  }
+  LEDStatus& period(uint16_t period) {
+    period_ = period;
+    return *this;
+  }
+  LEDStatus& priority(LEDPriority priority) {
+    priority_ = priority;
+    return *this;
+  }
+
   void on() { off_ = false; }
   void off() { off_ = true; }
+  void set(bool on) { off_ = !on; }
   void toggle() { off_ = !off_; }
   bool isOn() const { return !off_; }
   bool isOff() const { return off_; }
 
   void setActive(bool active = true);
+  void activate() { setActive(true); }
+  void deactivate() { setActive(false); }
   bool isActive() const { return active_; }
+
+  // Shows this status only while connected to Atom; otherwise the connection signal shows through.
+  // Activates the status, so it needs no setActive() of its own.
+  LEDStatus& whenConnected(bool only = true);
+  bool showsOnlyWhenConnected() const { return whenConnected_; }
 
  protected:
   // LED_PATTERN_CUSTOM: called with the milliseconds since the previous update while this status
@@ -133,6 +205,7 @@ class LEDStatus {
   bool off_ = false;
   bool active_ = false;
   bool system_ = false;
+  bool whenConnected_ = false;
 };
 
 // Customizes how the system signals look. apply() lasts until reboot; it is not saved.
@@ -202,6 +275,7 @@ class LEDService {
   friend class RGBClass;
 
   LEDService();
+  LEDStatus* top() const;
   void activate(LEDStatus* status);
   void deactivate(LEDStatus* status);
   void setTheme(const LEDSystemTheme::Signal* signals);

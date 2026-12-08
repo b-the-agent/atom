@@ -16,14 +16,14 @@ Ready-to-flash PlatformIO project demonstrating the **Atom C++ firmware SDK** on
 
 The `rgb` remote function (and `cyd/rgb` / `cyd/led` events) accepts:
 
-- **Named colors**: `red`, `green`, `blue`, `cyan`, `magenta`, `yellow`, `white`, `orange`, `purple`, `pink`, `off`, `black`
+- **Named colors**: `red`, `green`, `blue`, `cyan`, `magenta`, `yellow`, `white`, `warm`, `orange`, `purple`, `pink`, `off`, `black`, plus `on` for white
 - **Hex colors**: `#rrggbb` or `rrggbb` (e.g. `#22d3ee`, `ff6600`)
 - **Comma-separated RGB**: `r,g,b` in `0–255` (e.g. `255,128,0`); binary `0`/`1` triples like `1,0,1` automatically scale `1` to `255`
 
 ## Exposed Variables & Functions
 
 - **Variables**: `light`, `led_state`, `display_color`, `rssi`, `free_heap`, `uptime_s`
-- **Functions**: `rgb`, `blink`, `reboot`
+- **Functions**: `rgb` (an unknown color returns an error), `blink`, `reboot`
 - **Subscribed Events**: `cyd/` (`cyd/led` and `cyd/rgb` update the TFT display and LED color)
 - **Published Events**: `cyd/online`, `cyd/button`, `cyd/telemetry`
 

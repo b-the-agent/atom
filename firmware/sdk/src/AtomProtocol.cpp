@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -103,6 +104,229 @@ bool DeviceValue::operator==(const DeviceValue& other) const {
       return stringVal == other.stringVal;
   }
   return false;
+}
+
+namespace {
+
+DeviceValue fromJson(JsonVariantConst v) {
+  if (v.isNull()) return DeviceValue();
+  if (v.is<bool>()) return DeviceValue(v.as<bool>());
+  if (v.is<long long>()) return DeviceValue(v.as<long long>());
+  if (v.is<double>()) return DeviceValue(v.as<double>());
+  if (v.is<const char*>()) return DeviceValue(v.as<const char*>());
+  std::string text;
+  serializeJson(v, text);
+  return DeviceValue(text);
+}
+
+// Whole-string numbers only, so "12abc" and "" are not numbers.
+bool parseWholeInteger(const std::string& text, long long& out) {
+  if (text.empty()) return false;
+  char* end = nullptr;
+  errno = 0;
+  const long long v = std::strtoll(text.c_str(), &end, 10);
+  if (errno != 0 || end == text.c_str() || *end != '\0') return false;
+  out = v;
+  return true;
+}
+
+bool parseWholeDouble(const std::string& text, double& out) {
+  if (text.empty()) return false;
+  char* end = nullptr;
+  const double v = std::strtod(text.c_str(), &end);
+  if (end == text.c_str() || *end != '\0' || !std::isfinite(v)) return false;
+  out = v;
+  return true;
+}
+
+}  // namespace
+
+DeviceValue DeviceValue::parse(const std::string& text) {
+  const std::string t = trimWhitespace(text);
+  if (t == "true") return DeviceValue(true);
+  if (t == "false") return DeviceValue(false);
+  if (t == "null") return DeviceValue();
+  long long i = 0;
+  if (parseWholeInteger(t, i)) return DeviceValue(i);
+  double d = 0;
+  if (parseWholeDouble(t, d)) return DeviceValue(d);
+  if (t.size() >= 2 && t.front() == '"' && t.back() == '"') {
+    JsonDocument doc;
+    if (!deserializeJson(doc, t) && doc.is<const char*>()) {
+      return DeviceValue(doc.as<const char*>());
+    }
+  }
+  return DeviceValue(text);
+}
+
+DeviceValue DeviceValue::text(const std::string& raw) {
+  const std::string t = trimWhitespace(raw);
+  if (t.size() >= 2 && t.front() == '"' && t.back() == '"') return parse(t);
+  return DeviceValue(raw);
+}
+
+bool DeviceValue::toBool(bool& out) const {
+  switch (type) {
+    case ValueType::Bool:
+      out = boolVal;
+      return true;
+    case ValueType::Int:
+      if (intVal != 0 && intVal != 1) return false;
+      out = intVal == 1;
+      return true;
+    case ValueType::Double:
+      if (doubleVal != 0.0 && doubleVal != 1.0) return false;
+      out = doubleVal == 1.0;
+      return true;
+    case ValueType::String: {
+      const std::string s = toLowerAscii(trimWhitespace(stringVal));
+      if (s == "on" || s == "true" || s == "1" || s == "yes" || s == "high") {
+        out = true;
+        return true;
+      }
+      if (s == "off" || s == "false" || s == "0" || s == "no" || s == "low") {
+        out = false;
+        return true;
+      }
+      return false;
+    }
+    case ValueType::Null:
+      break;
+  }
+  return false;
+}
+
+bool DeviceValue::toInteger(long long& out) const {
+  switch (type) {
+    case ValueType::Int:
+      out = intVal;
+      return true;
+    case ValueType::Bool:
+      out = boolVal ? 1 : 0;
+      return true;
+    case ValueType::Double:
+      if (!std::isfinite(doubleVal) || doubleVal != std::trunc(doubleVal) ||
+          std::fabs(doubleVal) > 9.0e18) {
+        return false;
+      }
+      out = static_cast<long long>(doubleVal);
+      return true;
+    case ValueType::String: {
+      const std::string s = trimWhitespace(stringVal);
+      if (parseWholeInteger(s, out)) return true;
+      double d = 0;
+      return parseWholeDouble(s, d) && DeviceValue(d).toInteger(out);
+    }
+    case ValueType::Null:
+      break;
+  }
+  return false;
+}
+
+bool DeviceValue::toDouble(double& out) const {
+  switch (type) {
+    case ValueType::Int:
+      out = static_cast<double>(intVal);
+      return true;
+    case ValueType::Double:
+      out = doubleVal;
+      return true;
+    case ValueType::Bool:
+      out = boolVal ? 1.0 : 0.0;
+      return true;
+    case ValueType::String:
+      return parseWholeDouble(trimWhitespace(stringVal), out);
+    case ValueType::Null:
+      break;
+  }
+  return false;
+}
+
+std::string DeviceValue::toText() const {
+  char buf[32];
+  switch (type) {
+    case ValueType::Null:
+      return "";
+    case ValueType::Int:
+      std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(intVal));
+      return buf;
+    case ValueType::Double:
+      std::snprintf(buf, sizeof(buf), "%.9g", doubleVal);
+      return buf;
+    case ValueType::Bool:
+      return boolVal ? "true" : "false";
+    case ValueType::String:
+      return stringVal;
+  }
+  return "";
+}
+
+std::string DeviceValue::toJson() const {
+  JsonDocument doc;
+  writeDeviceValue<JsonDocument&>(doc, *this);
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+std::string buildJsonObject(const Fields& fields) {
+  JsonDocument doc;
+  doc.to<JsonObject>();
+  for (const auto& field : fields) {
+    writeDeviceValue(doc[field.first], field.second);
+  }
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+bool readJsonField(const std::string& json, const std::string& path, DeviceValue& out) {
+  if (path.empty()) {
+    if (trimWhitespace(json).empty()) return false;
+    out = DeviceValue::parse(json);
+    return true;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, json)) return false;
+  JsonVariantConst cur = doc.as<JsonVariantConst>();
+  // A key that itself contains dots wins over the nested reading.
+  if (cur.is<JsonObjectConst>() && cur[path.c_str()].is<JsonVariantConst>()) {
+    out = fromJson(cur[path.c_str()]);
+    return true;
+  }
+  size_t start = 0;
+  while (start <= path.size()) {
+    const size_t dot = path.find('.', start);
+    const std::string part = path.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+    if (cur.is<JsonObjectConst>()) {
+      JsonObjectConst obj = cur.as<JsonObjectConst>();
+      if (!obj[part.c_str()].is<JsonVariantConst>()) return false;
+      cur = obj[part.c_str()];
+    } else if (cur.is<JsonArrayConst>()) {
+      long long index = 0;
+      JsonArrayConst arr = cur.as<JsonArrayConst>();
+      if (!parseWholeInteger(part, index) || index < 0 || static_cast<size_t>(index) >= arr.size()) {
+        return false;
+      }
+      cur = arr[static_cast<size_t>(index)];
+    } else {
+      return false;
+    }
+    if (dot == std::string::npos) break;
+    start = dot + 1;
+  }
+  out = fromJson(cur);
+  return true;
+}
+
+DeviceValue DeviceEvent::operator[](const std::string& path) const {
+  DeviceValue v;
+  return readJsonField(data, path, v) ? v : DeviceValue();
+}
+
+bool DeviceEvent::has(const std::string& path) const {
+  DeviceValue v;
+  return readJsonField(data, path, v);
 }
 
 ParsedServerURL parseServerUrl(const std::string& serverUrl, const std::string& token) {
@@ -277,12 +501,14 @@ std::string buildHelloFrame(
     const std::map<std::string, DeviceValue>& variables,
     const std::vector<std::string>& functions,
     const std::string& firmwareVersion,
-    const std::map<std::string, DeviceValue>& info) {
+    const std::map<std::string, DeviceValue>& info,
+    const std::vector<ComponentInfo>& components) {
   HelloFrame hello;
   hello.variables = variables;
   hello.functions = functions;
   hello.firmwareVersion = firmwareVersion;
   hello.info = info;
+  hello.components = components;
   return buildHelloFrame(hello);
 }
 
@@ -329,6 +555,23 @@ std::string buildHelloFrame(const HelloFrame& hello) {
   }
   if (hello.safeMode) {
     doc["safe_mode"] = true;
+  }
+
+  if (!hello.components.empty()) {
+    JsonArray list = doc["components"].to<JsonArray>();
+    for (const ComponentInfo& c : hello.components) {
+      JsonObject obj = list.add<JsonObject>();
+      obj["name"] = c.name;
+      obj["type"] = c.type;
+      if (!c.function.empty()) obj["function"] = c.function;
+      JsonObject states = obj["states"].to<JsonObject>();
+      for (const auto& s : c.states) states[s.first] = s.second;
+      for (const auto& a : c.attrs) writeDeviceValue(obj[a.first], a.second);
+      if (!c.options.empty()) {
+        JsonArray options = obj["options"].to<JsonArray>();
+        for (const auto& o : c.options) options.add(o);
+      }
+    }
   }
 
   std::string out;

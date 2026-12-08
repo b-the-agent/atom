@@ -5,6 +5,9 @@ A Particle-inspired C++ firmware SDK for **PlatformIO**, **ESP32**, and **Arduin
 ## Features
 
 - **Single umbrella header**: `#include <Atom.h>`
+- **Components**: `Light`, `Switch`, `Fan`, `Sensor<T>`, `Button`, `Thermostat` and `Cover`, each with standard cloud variables and a remote function, bound to pins with `bind()` and to other devices' events with `follow()`.
+- **Reactive state**: `State<T>` holds a typed value, runs listeners and bound outputs when it changes, and syncs, publishes and saves itself from `device.loop()` without blocking.
+- **Typed events and functions**: read payload fields with `event["state"].as<bool>()`, subscribe to one converted field, and register functions whose argument arrives as a `bool`, `int`, `float` or `String`. Malformed values are refused instead of read as `false` or `0`.
 - **Cloud Variables**: Bind `int*`, `float*`, `double*`, `bool*`, `String*`, or C++ lambdas via `device.variable(...)`, or push ad-hoc updates with `device.setVariable(...)`. Automatically synced on `device.hello` and periodic intervals.
 - **Remote Functions**: Register `device.function("rgb", [](const String& arg) -> int { ... })` — declared in `device.hello` and invoked remotely in real time.
 - **Global Event Bus**: `device.publish(name, data)` and `device.subscribe(prefix, cb)` with automatic resubscription after reconnects.
@@ -29,31 +32,288 @@ Copy or symlink `firmware/sdk/` into your Arduino `libraries/Atom/` folder and i
 
 ## Quick Start
 
+An ESP8266 whose built-in LED mirrors a light switch elsewhere in the fleet, and that the console can switch, dim and query:
+
 ```cpp
-#include <Arduino.h>
 #include <Atom.h>
 
+Atom device("desk-lamp");
+StatusMonoLed statusLed(LED_BUILTIN, Polarity::ActiveLow);
+LEDStatus lamp(Color::White, Pattern::Solid, Priority::Important);
+Light light("light");
+
+void setup() {
+  lamp.whenConnected();                         // offline, the LED shows the connection instead
+  light.bind(lamp).follow("switch/state");      // {"state":"on"} from the switch turns it on
+  device.add(light);                            // variables light, light.brightness, light.color
+  device.begin(statusLed);                      // function light: on, off, toggle, 40%, red
+}
+
+void loop() {
+  device.loop();
+}
+```
+
+The firmware version and server URL come from the build flags `-DFIRMWARE_VERSION=\"1.2.0\"` and `-DATOM_SERVER_URL=\"https://atom.raygen.dev\"`, Serial starts at 115200 baud, and the SDK logs its own connection events, so a sketch needs none of that code. [`examples/room-controller`](../examples/room-controller) uses every component and API below.
+
+The SDK has three layers, and a sketch can mix them:
+
+| Layer | What it gives you |
+| --- | --- |
+| Components | `Light`, `LedStrip`, `Switch`, `Fan`, `Thermostat`, `Cover`, `Valve`, `ServoMotor`, `Buzzer`, and the inputs `Sensor<T>`, `BinarySensor`, `Battery`, `Counter`, `Encoder`, `Button` |
+| Automation | `device.every()`, `after()`, `debounce()`, `throttle()` and `device.when(...)` triggers |
+| Reactive | `State<T>`, `Choice`, `derive()`, typed events, typed functions, `bind()` and `follow()` |
+| Core | `variable()`, `function()`, `publish()`, `subscribe()`, OTA, Wi-Fi, telemetry, the status LED |
+
+## State
+
+A `State<T>` holds one value of `bool`, any integer type, `float`, `double`, `std::string` or `String`. Assigning it stores the value and runs its listeners and bindings at once; the next `device.loop()` sends it to Atom, publishes it and saves it. An assignment never waits on the network, so it is safe in an event handler or a tight loop.
+
+```cpp
+State<int> brightness("brightness", 50);
+
+brightness.range(0, 100)                  // clamps every value
+          .writable()                     // `atom call lamp brightness 40` sets it
+          .persistent()                   // saved a second after it changes, restored at boot
+          .onChange([](int b) { Serial.println(b); });
+device.expose(brightness);                // makes it the cloud variable "brightness"
+
+brightness = 80;                          // listeners run now; Atom hears about it next loop()
+if (brightness > 50) { /* reads like an int */ }
+```
+
+| Method | Does |
+| --- | --- |
+| `onChange(fn)` | Runs `fn(value)` on every change (not for the current value). |
+| `bind(target)` | Calls `target.set(value)` now and on every change: an `Output`, `Relay`, `LEDStatus` or another `State`. A number bound to an `Output` is written as its level from 0 to 1, so scale it with `bind(target, transform)`, which uses `transform(value)`. |
+| `follow(state)`, `follow(state, transform)` | Takes this state's value from another state, now and on every change. |
+| `follow("event/prefix", "field")` | Takes the value from a field of matching events. An empty field reads the whole payload, such as `on`. A missing or malformed field is logged and ignored. |
+| `publish("event", "field")` | Publishes `{"field": value}` (or the bare value) on every change while connected. A change that came from `follow()` is not published back, so following and publishing the same event does not loop. |
+| `writable()` | Registers a remote function named after the key; its argument becomes the new value, and a value that does not convert is refused with an error the caller sees. |
+| `persistent()` | Saves to NVS (ESP32) or LittleFS (ESP8266) and restores at `begin()`. |
+| `range(min, max)` | Clamps numbers. |
+| `accept(fn)` | Refuses values `fn` returns false for, such as a mode outside a list. |
+| `minChange(delta)` | Sends a number only once it moves by `delta` from the last value sent. |
+| `derive(fn, a, b, ...)` | Computes the value from other states with `fn(a, b, ...)`, now and whenever one of them changes. |
+| `toggle()` | For `State<bool>`. |
+
+A `Choice` is a text state limited to a list. It refuses anything else, and the console shows it as a dropdown when it is writable:
+
+```cpp
+Choice mode("mode", {"eco", "comfort", "boost"}, "comfort");
+mode.writable().persistent();
+if (mode.is("boost")) { ... }
+mode.next();                              // cycles: a button can step through the modes
+State<bool> tooHot("too-hot");
+tooHot.derive([](float t, float target) { return t > target + 2; }, temperature.value, target);
+```
+
+The rule for direction: `bind()` drives something else from this state, and `follow()` sets this state from something else.
+
+A changed state is sent at most every `stateSyncMinIntervalMs` (100 ms; `config().stateSyncInterval()`) and only when its value differs from the one Atom last got; a failed send is retried. Expose states and add components before `begin()`, so their functions are in the list the device announces when it connects. `follow("event")` needs the state exposed (or its component added) so the SDK can subscribe for it; to feed a local state from an event, use `device.subscribe("event", "field", state)`.
+
+## Events, publishing and functions
+
+Every event carries its payload as text. Read fields from it instead of parsing JSON:
+
+```cpp
+device.subscribe("switch/", [](const Event& event) {
+  bool on;
+  if (event.read("state", on)) lamp.set(on);       // only when present and on/off/true/false/1/0
+  float c = event["reading.celsius"].as<float>();   // nested fields and array items by index
+  String raw = event.value().toText();             // the whole payload, JSON or plain text
+});
+
+// One field, converted; bad events are logged and skipped. Adds to a prefix's callbacks.
+device.subscribe<bool>("switch/state", "state", [](bool on) { relay.set(on); });
+device.subscribe<float>("weather/", "temp", [](float t) { outside = t; });
+device.subscribe("switch/state", "state", power);   // straight into a State
+
+// Publish an object without building JSON by hand.
+device.publish("switch/state", {{"state", "on"}, {"source", "touch"}});
+
+// Functions whose argument arrives typed; a bad argument returns an error to the caller.
+device.function<int>("blink", [](int times) { blink(times); return times; });
+device.function<bool>("power", [](bool on) { relay.set(on); return on ? 1 : 0; });
+
+// Or return your own error.
+device.command("mode", [](const std::string& arg) -> AtomResult {
+  if (arg != "eco" && arg != "boost") return AtomResult::fail("mode: expected eco or boost");
+  mode = arg.c_str();
+  return 1;
+});
+```
+
+Values convert the way people write them. A `bool` takes `true`/`false`, `on`/`off`, `yes`/`no`, `high`/`low` and `1`/`0`, in any case. A number takes `42`, `"42"` and `42.0`, but not `42.5` for an integer, `12abc`, or a value out of the type's range. Text takes anything, exactly as sent: a `String` function argument of `007` stays `007`, and only a JSON string such as `"on"` loses its quotes. When a value does not convert, `read()` and `to()` return false and leave the variable alone, and `as<T>(fallback)` returns the fallback.
+
+## Components
+
+A component declares what a part of the device is. It brings its own cloud variables and one remote function named after it, and its states are public members, so everything in [State](#state) works on them (`lamp.brightness.persistent()`). Add each one with `device.add()`.
+
+| Component | Variables | Function argument |
+| --- | --- | --- |
+| `Switch pump("pump")` | `pump` (bool) | `on`, `off`, `toggle` (empty toggles) |
+| `Light lamp("lamp")` | `lamp`, `lamp.brightness` (0-100), `lamp.color` (`#rrggbb`) | any of `on`, `off`, `toggle`, `40%`, `#ff8800`, `red`, `warm`; returns the brightness while on |
+| `Fan fan("fan")` | `fan`, `fan.speed` (0-100) | any of `on`, `off`, `toggle`, `40%`, `low`, `medium`, `high` |
+| `Sensor<float> t("temperature", "°C")` | `temperature` (null until the first reading); the unit goes to the console with the component | none |
+| `BinarySensor door("door", 14)` | `door` (bool, true while active) | none |
+| `Battery battery` | `battery` (percent, null until read), `battery.voltage`, `battery.low`, `battery.charging` | none |
+| `Counter rain("rain", "mm")` | `rain` (total), `rain.rate` | `reset`, or a number to set the total |
+| `Encoder dial("dial", 32, 33)` | none; `bind()` it to a state, or expose `dial.position` | none |
+| `Thermostat th("thermostat")` | `thermostat` (`idle`, `heating`, `cooling`, `off`), `.temperature`, `.target`, `.mode` | `heat`, `cool`, `auto`, `off`, a target such as `21.5`, or both |
+| `Cover blinds("blinds")`, `Valve water("water")` | `blinds` (position 0-100, 0 closed), `blinds.motion` | `open`, `close`, `stop`, a position such as `40` |
+| `ServoMotor vent("vent", 0, 90)` | `vent` (angle) | an angle, `+10`, `-10`, `min`, `max`, `center` |
+| `Buzzer buzzer("buzzer", piezo)` | `buzzer` (true while sounding) | `beep`, `double`, `triple`, `long`, `chirp`, `alarm`, a count such as `3`, `off` |
+| `LedStrip lights("lights", pixels)` | as a `Light`, plus `lights.effect` | as a `Light`, plus `solid`, `rainbow`, `chase`, `pulse`, `sparkle` |
+| `Button b("boot", 0)` | none | none; `publish("event")` sends its gestures |
+
+For a `Light` or `Fan`, a level above 0 also turns it on, and `0` turns it off but keeps the level for next time. A color turns a `Light` on.
+
+```cpp
+Light lamp("lamp");
+lamp.bind(pwmPin);                     // an Output: off, or the brightness while on
+lamp.bind(statusLedStatus);            // an LEDStatus: the color at the brightness
+lamp.bind(redPin, greenPin, bluePin);  // an RGB LED, one Output per channel
+lamp.follow("switch/state");           // power from {"state": ...}; field defaults to "state"
+lamp.publish("lamp/state");            // {"state": true} on every change
+lamp.onChange([](bool on) { ... });    // power changes; onUpdate([] { ... }) for any change
+
+Sensor<float> soil("soil", "%");
+soil.read([] { return analogRead(A0); })           // runs from device.loop()
+    .every(30000)                                  // first reading at once, then every 30 s
+    .calibrate(2900, 0, 1200, 100)                 // raw 2900 is 0 %, raw 1200 is 100 %
+    .median(5)                                     // drop spikes: the median of the last 5
+    .smooth(0.3)                                   // then an exponential moving average
+    .minChange(0.5)                                // ignore jitter
+    .record();                                     // also chart it on the Telemetry tab
+soil = 42.0f;                                      // or report a reading yourself
+
+BinarySensor door("shed-door", 14);                // to ground: closed contacts read low
+door.kind("door")                                  // the console says Open/Closed
+    .debounce(50).onActivate(fn).onDeactivate(fn).publish("shed/door");
+
+Battery battery;                                   // "battery"; a one-cell Li-ion curve
+battery.read([] { return analogReadMilliVolts(35) * 2 / 1000.0f; })
+       .cells(1).lowAt(20).smooth(0.2)             // low below 20 %, clear again above 25 %
+       .readCharging([] { return digitalRead(CHG_PIN) == LOW; });
+
+Counter rain("rain", "mm");
+rain.countPin(27)                                  // counts edges in an interrupt
+    .perPulse(0.2794).ratePer(3600000)             // the rate is mm/h
+    .persistent();                                 // the total survives reboots
+
+Encoder dial("dial", 32, 33);
+dial.bind(lamp.brightness, 5);                     // each detent is 5 % brighter or dimmer
+dial.onTurn([](int detents) { ... }).stepsPerDetent(4).reverse();
+
+ServoMotor vent("vent", 0, 90);
+vent.bind(ventServo).speed(30).persistent();       // a ServoOutput; 30° a second, not a jump
+vent.moveTo(45);
+
+Buzzer buzzer("buzzer", piezo);                    // a ToneOutput, or any Output for a buzzer
+buzzer.play("double");                             // or beep(), beeps(3), alarm(), silence()
+
+LedStrip lights("lights", pixels);                 // a NeoPixelStrip, or any PixelOutput
+lights.effect = "rainbow";                         // a Choice; color and brightness as a Light
+
+Thermostat th("thermostat", 21.0f);
+th.temperature.follow(roomTemperature.value);      // from a Sensor
+th.heating.bind(heaterRelay);                      // heating and cooling are local State<bool>s
+th.hysteresis(0.6f).persistent();                  // target and mode survive a reboot
+
+Cover blinds("blinds");
+blinds.bind(upRelay, downRelay).travelTime(18000); // estimates the position from time
+blinds.onMove([](int direction) { ... });          // or drive a motor yourself: 1, -1, 0
+blinds.position = encoderPercent();                // without travelTime(), report the position
+
+Button button("button", 14);                       // to ground: active-low with the pull-up
+Button touch("touch", [] { return ts.touched(); }); // anything that can be pressed
+button.onClick(fn).onDoubleClick(fn).onHold(3000, fn).onPress(fn).onRelease(fn)
+      .debounce(30).doubleClickMs(300).publish("button/gesture");  // {"action":"click"}
+```
+
+With `onDoubleClick()` set, a single click waits `doubleClickMs()` for a second one before firing. The release after a hold is not a click.
+
+To write your own component, subclass `Component`, expose its states and register its function in `attach(ComponentHost&)`, do periodic work in `loop(nowMs)`, and stop anything that moves in `halt()`, which runs before an OTA download blocks `loop()`.
+
+### Outputs
+
+| Type | Drives |
+| --- | --- |
+| `DigitalOutput pin(12)`, `Relay relay(12)` | On or off. |
+| `PwmOutput pin(12)`, `DimmableLed led(12)` | A level from 0 to 1 with `analogWrite`. |
+| `ToneOutput piezo(19, 2700)` | A passive piezo at a frequency while on. |
+| `ServoOutput servo(18, 500, 2500)` | A hobby servo: 0 to 1 is the pulse from 500 to 2500 µs. |
+| `NeoPixelStrip pixels(5, 30)` | A `PixelOutput` for WS2812 strips, for `LedStrip`. |
+
+Each takes `Polarity::ActiveLow` for hardware that is on when the pin is low, sets the pin mode on first use, and has `set(bool)`, `on()`, `off()` and `write(level)`. Subclass `Output` and implement `write(float level)` for anything else, such as a motor driver or a pixel on a strip.
+
+### What the console shows
+
+When the device connects it tells Atom what each component is: its type, the variables that hold its state, its function, and attributes such as a unit, a range or a list of options. Atom shows a Controls panel on the device page with a control for each one: a switch and a brightness slider with colors and effects for a light, a position slider with Open, Stop and Close for a cover or valve, a target and mode for a thermostat, patterns for a buzzer, and readings for sensors, batteries and counters. A writable `State` gets a control by its type: a switch for a `bool`, a slider for a number with a `range()`, a dropdown for a `Choice`, and a text box otherwise. The device page updates the controls live as the states change.
+
+## Timers and triggers
+
+Timers run from `device.loop()`, so their callbacks may touch states and components freely. A late loop runs a repeating timer once instead of catching up.
+
+```cpp
+device.every(900000, [] { device.publish("garden/report", {{"soil", soil.get()}}); });
+TimerId off = device.after(300000, [] { water.close(); });
+device.cancel(off);
+
+auto save = device.debounce(2000, [] { ... });  // runs 2 s after the last save() call
+auto note = device.throttle(1000, [] { ... });  // at most once a second
+```
+
+`device.when(state)` watches a state or a sensor and runs code when a condition starts or stops holding:
+
+```cpp
+device.when(temperature).above(30, 1).forAtLeast(60000).then([] { fan.on(); })
+      .otherwise([] { fan.off(); });           // off again below 29: 1 degree of hysteresis
+device.when(door.active).isTrue().forAtLeast(300000).then([] { buzzer.play("double"); });
+device.when(battery.percent).below(10).publish("battery/critical");  // {"active":true,"value":9}
+device.when(soil, "dry-soil").below(25).bind(pumpRelay);             // named: shown in Atom
+```
+
+Conditions are `above()`, `below()`, `between()`, `equals()`, `isTrue()`, `isFalse()` and `matches(fn)`. A trigger with a name is exposed as a `bool` variable of that name.
+
+## Configuration
+
+Name the device when you declare it, set anything else through `config()` before `begin()`, and pass the status LED to `begin()`:
+
+```cpp
+Atom device("greenhouse-1");
+
+device.config()
+    .server("https://atom.raygen.dev")    // defaults to -DATOM_SERVER_URL
+    .firmwareVersion("1.2.0")             // defaults to -DFIRMWARE_VERSION, else 1.0.0
+    .fleet("greenhouse")
+    .setupPortal(false)                   // don't open the portal when unconfigured
+    .syncInterval(1000);                  // how often variable() pointers are polled
+device.begin(statusLed);
+```
+
+`config()` also has `token`, `wifi(ssid, pass)`, `serialCli`, `serialBaud` (0 leaves Serial alone), `log(stream)`, `ota`, `stateSyncInterval`, `heartbeatInterval`, `telemetry`, `telemetryFlushInterval` and `telemetrySampleInterval`. The version and server defaults come from build flags; a `#define FIRMWARE_VERSION` in the sketch does not reach the SDK, so in the Arduino IDE set it with `firmwareVersion()`. A `AtomOptions` struct still works: `device.begin(statusLed, opts)` replaces the whole configuration with it.
+
+If the sketch or another library already defines one of the short names (`State`, `Button` and `Color` are common), add `-DATOM_NO_GLOBAL_NAMES` and write `atom::Button`, `atom::State`, `atom::Color::Red` and so on.
+
+## Core API
+
+The layers above are built on these calls, which stay available:
+
+```cpp
 Atom device;
-StatusNeoPixel statusLed(48);  // the status LED: the NeoPixel on GPIO48
+StatusNeoPixel statusLed(48);
 int lightLevel = 0;
 
 void setup() {
-  Serial.begin(115200);
-
-  device.variable("light", &lightLevel);
-  device.function("ping_led", [](const String& arg) -> int {
-    Serial.println("Remote call: " + arg);
-    return 1;
-  });
+  device.variable("light", &lightLevel);                   // polled every variableSyncIntervalMs
+  device.function("ping_led", [](const String& arg) -> int { return 1; });
   device.subscribe("demo/", [](const AtomEvent& ev) {
     Serial.printf("Event %s = %s\n", ev.name.c_str(), ev.data.c_str());
   });
 
   device.begin(statusLed);  // connects to https://atom.raygen.dev; -DATOM_SERVER_URL=... overrides it
-}
-
-void loop() {
-  device.loop();
 }
 ```
 
@@ -77,7 +337,7 @@ Pick the display when you set up the SDK:
 StatusNeoPixel statusLed(48);                   // its own NeoPixel on GPIO48
 StatusNeoPixel statusLed(16, 3, 8);             // pixel 3 of an 8-pixel strip on GPIO16
 StatusNeoPixel statusLed(strip, 0);             // pixel 0 of an Adafruit_NeoPixel the sketch also drives
-StatusMonoLed statusLed(LED_BUILTIN, true);     // a single-color LED, dimmed with PWM; true = active-low
+StatusMonoLed statusLed(LED_BUILTIN, Polarity::ActiveLow);  // a single-color LED, dimmed with PWM
 
 device.begin(statusLed, opts);
 ```
@@ -99,6 +359,15 @@ RGB.control(false);
 LEDSystemTheme theme;    // recolor a system signal
 theme.setColor(LED_SIGNAL_CLOUD_CONNECTED, RGB_COLOR_GREEN);
 theme.apply();
+```
+
+The constants have readable names: `Color::Red`, `Color::rgb(255, 128, 0)`, `Pattern::Blink`, `Pattern::Breathe`, `Speed::Fast` and `Priority::Important`. The setters chain, and a status can wait for the cloud:
+
+```cpp
+LEDStatus light(Color::White, Pattern::Solid, Priority::Important);
+light.whenConnected();   // shows only while connected to Atom; activates the status
+light.set(on);           // on() / off() / toggle()
+alarm.color(Color::Red).pattern(Pattern::Blink).speed(Speed::Fast).activate();  // pattern first
 ```
 
 `LEDStatus` also supports `setColor`, `setPattern`, `setSpeed`, `setPeriod`, `on`/`off`/`toggle`, and `LED_PATTERN_CUSTOM` through a subclass that overrides `update(ticks)`. `LEDSystemTheme::apply()` lasts until reboot instead of being saved.
@@ -269,6 +538,7 @@ curl -sL -o /tmp/ArduinoJson.h https://github.com/bblanchon/ArduinoJson/releases
 g++ -std=c++17 -Wall -Wextra -I/tmp -Isrc test/test_protocol.cpp src/AtomProtocol.cpp -o /tmp/test_protocol && /tmp/test_protocol
 g++ -std=c++17 -Wall -Wextra -I/tmp -Isrc test/test_telemetry.cpp src/AtomTelemetry.cpp src/AtomProtocol.cpp -o /tmp/test_telemetry && /tmp/test_telemetry
 g++ -std=c++17 -Wall -Wextra -Isrc test/test_led.cpp src/AtomLed.cpp -o /tmp/test_led && /tmp/test_led
+g++ -std=c++17 -Wall -Wextra -I/tmp -Isrc test/test_state.cpp src/AtomState.cpp src/AtomComponents.cpp src/AtomInputs.cpp src/AtomAutomation.cpp src/AtomProtocol.cpp src/AtomLed.cpp -o /tmp/test_state && /tmp/test_state
 ```
 
 ## Credits

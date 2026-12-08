@@ -1,14 +1,9 @@
 #include <Arduino.h>
-#include <ArduinoJson.h>
 #include <Atom.h>
 #include <SPI.h>
 #include <TFT_eSPI.h>
 #include <XPT2046_Touchscreen.h>
 #include <cmath>
-
-#ifndef FIRMWARE_VERSION
-#define FIRMWARE_VERSION "0.3.3"
-#endif
 
 namespace {
 
@@ -28,19 +23,22 @@ constexpr uint8_t kPinTouchIrq = 36;
 
 constexpr uint32_t kLongPressMs = 3000;
 constexpr uint32_t kButtonDebounceMs = 40;
-constexpr uint32_t kTouchDebounceMs = 350;
 constexpr int16_t kTouchMinPressure = 200;
 
 constexpr int16_t kScreenW = 320;
 constexpr int16_t kScreenH = 240;
 
-Atom device;
+Atom device("esp32-cyd-switch");
 TFT_eSPI tft;
 SPIClass touchSpi(VSPI);
 XPT2046_Touchscreen ts(kPinTouchCs, kPinTouchIrq);
 
-bool isOn = false;
-String stateStr = "off";
+// The switch. The web-lightbulb example and the ESP8266 mirror read `state` ("on"/"off") and
+// `is_on`, so it keeps both.
+State<bool> isOn("is_on", false);
+State<String> stateText("state", "off");
+Sensor<int> rssi("rssi", "dBm");
+Sensor<uint32_t> uptime("uptime_s");
 bool hasConnectedOnce = false;
 bool otaScreenActive = false;
 uint32_t pendingRebootAtMs = 0;
@@ -88,15 +86,6 @@ uint8_t bootPulseStep = 0;
 int8_t lastBootPhase = -1;
 int8_t lastDrawnDots = -1;
 
-// Touchscreen state machine (tap-and-release with debounce).
-bool touchWasDown = false;
-uint32_t lastTouchToggleMs = 0;
-
-// BOOT button state machine.
-bool buttonPressed = false;
-bool longPressHandled = false;
-uint32_t buttonDownAtMs = 0;
-uint32_t lastButtonChangeMs = 0;
 
 // The CYD's RGB LED is active-LOW on three PWM pins (255 = off), so it gets its own display.
 class CydRgbLed : public StatusDisplay {
@@ -423,114 +412,45 @@ void drawOtaProgressScreen(const AtomOtaProgress& p) {
 }
 
 void setSwitchState(bool nextOn, const char* source) {
-  isOn = nextOn;
-  stateStr = isOn ? "on" : "off";
-
   // Publish before the slow full-screen redraw so subscribers react immediately.
-  String payload = "{\"state\":\"" + stateStr + "\",\"source\":\"" + String(source) + "\"}";
-  device.publish("switch/state", payload);
-
-  if (hasConnectedOnce && !otaScreenActive) {
-    drawSwitchScreen();
-  }
-
-  device.setVariable("state", stateStr);
-  device.setVariable("is_on", isOn);
-  Serial.printf("[CYD-SWITCH] state=%s source=%s\n", stateStr.c_str(), source);
+  device.publish("switch/state", {{"state", nextOn ? "on" : "off"}, {"source", source}});
+  isOn = nextOn;
+  Serial.printf("[CYD-SWITCH] state=%s source=%s\n", stateText.get().c_str(), source);
 }
 
-// Parses "on"/"1"/"true", "off"/"0"/"false", or "toggle" (plain text or JSON {"state":...}).
-// Returns 1 -> ON, 0 -> OFF, 2 -> TOGGLE, -1 -> invalid.
-int parseSwitchCommand(const String& raw) {
-  String s = raw;
-  s.trim();
-
-  if (s.startsWith("{")) {
-    JsonDocument doc;
-    if (deserializeJson(doc, s) == DeserializationError::Ok) {
-      if (doc["state"].is<const char*>()) {
-        s = String(doc["state"].as<const char*>());
-        s.trim();
-      } else if (doc["state"].is<bool>()) {
-        return doc["state"].as<bool>() ? 1 : 0;
-      } else if (doc["is_on"].is<bool>()) {
-        return doc["is_on"].as<bool>() ? 1 : 0;
-      }
-    }
+// Reads "on", "off", "toggle", true/false, or JSON such as {"state":"on"} or {"is_on":true}.
+bool readSwitchCommand(const std::string& text, bool& next) {
+  AtomValue v;
+  if (!atom::readJsonField(text, "state", v) && !atom::readJsonField(text, "is_on", v)) {
+    v = AtomValue::parse(text);
   }
-
-  s.toLowerCase();
-  if (s == "on" || s == "1" || s == "true") {
-    return 1;
+  if (v.toText() == "toggle") {
+    next = !isOn;
+    return true;
   }
-  if (s == "off" || s == "0" || s == "false") {
-    return 0;
-  }
-  if (s == "toggle") {
-    return 2;
-  }
-  return -1;
+  return v.to(next);
 }
 
-void updateTouchscreen() {
-  if (!hasConnectedOnce || otaScreenActive) {
-    touchWasDown = false;
-    return;
+// A tap anywhere on the switch screen.
+bool screenTouched() {
+  if (!hasConnectedOnce || otaScreenActive || !ts.touched()) {
+    return false;
   }
-
-  const uint32_t now = millis();
-  const bool touched = ts.touched();
-
-  if (!touched) {
-    touchWasDown = false;
-    return;
-  }
-
-  const TS_Point p = ts.getPoint();
-  if (p.z < kTouchMinPressure) {
-    return;
-  }
-
-  if (!touchWasDown && (now - lastTouchToggleMs) >= kTouchDebounceMs) {
-    touchWasDown = true;
-    lastTouchToggleMs = now;
-    setSwitchState(!isOn, "touch");
-  }
+  return ts.getPoint().z >= kTouchMinPressure;
 }
 
-void updateBootButton() {
-  const uint32_t now = millis();
-  const bool isDown = (digitalRead(kPinBootButton) == LOW);
-
-  if (isDown != buttonPressed && (now - lastButtonChangeMs) >= kButtonDebounceMs) {
-    lastButtonChangeMs = now;
-    buttonPressed = isDown;
-
-    if (buttonPressed) {
-      buttonDownAtMs = now;
-      longPressHandled = false;
-    } else if (!longPressHandled && hasConnectedOnce && !otaScreenActive) {
-      setSwitchState(!isOn, "button");
-    }
-  }
-
-  if (buttonPressed && !longPressHandled && (now - buttonDownAtMs) >= kLongPressMs) {
-    longPressHandled = true;
-    Serial.println(F("[CYD-SWITCH] BOOT long-press (3s) -> launching Wi-Fi Captive Portal"));
-    device.startSetupPortal();
-    drawStatusDot();
-  }
-}
+Button touch("touch", screenTouched);
+Button bootButton("boot", kPinBootButton);
 
 }  // namespace
 
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println(F("\n[CYD-SWITCH] Booting ESP32-2432S028R Light Switch v" FIRMWARE_VERSION "..."));
+  Serial.printf("\n[CYD-SWITCH] Booting ESP32-2432S028R Light Switch v%s...\n",
+                device.options().firmwareVersion.c_str());
 
   pinMode(kPinTftBacklight, OUTPUT);
-  pinMode(kPinBootButton, INPUT_PULLUP);
   digitalWrite(kPinTftBacklight, HIGH);
 
   tft.init();
@@ -542,47 +462,60 @@ void setup() {
 
   initBootScreen();
 
-  // Live cloud variables.
-  device.variable("state", &stateStr);
-  device.variable("is_on", &isOn);
-  device.variable("rssi", []() -> AtomValue {
-    return AtomValue(static_cast<int>(device.wifi().rssi()));
+  // Cloud variables. They reach Atom from the next device.loop() after they change.
+  isOn.onChange([](bool) {
+    if (hasConnectedOnce && !otaScreenActive) {
+      drawSwitchScreen();
+    }
   });
-  device.variable("uptime_s", []() -> AtomValue {
-    return AtomValue(static_cast<uint32_t>(millis() / 1000));
-  });
+  stateText.follow(isOn, [](bool on) { return String(on ? "on" : "off"); });
+  device.expose(isOn);
+  device.expose(stateText);
+  rssi.read([] { return static_cast<int>(device.wifi().rssi()); }).every(5000).minChange(3);
+  uptime.read([] { return static_cast<uint32_t>(millis() / 1000); }).every(5000);
+  device.add(rssi).add(uptime);
 
-  // Remote functions callable from Atom console / CLI / API.
-  device.function("toggle", [](const String& arg) -> int {
-    (void)arg;
+  // The screen toggles on touch; the BOOT button toggles on click and opens the setup portal
+  // when held for 3 s.
+  touch.debounce(kButtonDebounceMs).onPress([] { setSwitchState(!isOn, "touch"); });
+  bootButton.debounce(kButtonDebounceMs)
+      .onClick([] {
+        if (hasConnectedOnce && !otaScreenActive) {
+          setSwitchState(!isOn, "button");
+        }
+      })
+      .onHold(kLongPressMs, [] {
+        Serial.println(F("[CYD-SWITCH] BOOT long-press (3s) -> launching Wi-Fi Captive Portal"));
+        device.startSetupPortal();
+        drawStatusDot();
+      });
+  device.add(touch).add(bootButton);
+
+  // Remote functions callable from the console, CLI, API and MCP.
+  device.function("toggle", [](const String&) {
     setSwitchState(!isOn, "remote");
     return isOn ? 1 : 0;
   });
-
-  device.function("set", [](const String& arg) -> int {
-    const int parsed = parseSwitchCommand(arg);
-    if (parsed < 0) {
-      return -1;
+  device.command("set", [](const std::string& arg) -> AtomResult {
+    bool next = false;
+    if (!readSwitchCommand(arg, next)) {
+      return AtomResult::fail("set: expected on, off or toggle, got '" + arg + "'");
     }
-    const bool nextOn = (parsed == 2) ? !isOn : (parsed == 1);
-    setSwitchState(nextOn, "remote");
+    setSwitchState(next, "remote");
     return isOn ? 1 : 0;
   });
-
-  device.function("reboot", [](const String& arg) -> int {
-    (void)arg;
+  device.function("reboot", [](const String&) {
     Serial.println(F("[CYD-SWITCH] fn reboot() scheduled in 500ms"));
     pendingRebootAtMs = millis() + 500;
     return 1;
   });
 
-  // Event Bus subscription so other devices, CLI, or UI can control the switch.
+  // Other devices, the CLI and apps can set the switch with a switch/set event.
   device.subscribe("switch/set", [](const AtomEvent& ev) {
     Serial.printf("[CYD-SWITCH] Event %s: %s\n", ev.name.c_str(), ev.data.c_str());
-    const int parsed = parseSwitchCommand(String(ev.data.c_str()));
-    if (parsed >= 0) {
-      const bool nextOn = (parsed == 2) ? !isOn : (parsed == 1);
-      setSwitchState(nextOn, "event");
+    bool next = false;
+    if (readSwitchCommand(ev.data, next)) {
+      setSwitchState(next, "event");
     }
   });
 
@@ -596,8 +529,7 @@ void setup() {
     } else {
       drawStatusDot();
     }
-    String payload = "{\"state\":\"" + stateStr + "\",\"source\":\"boot\"}";
-    device.publish("switch/state", payload);
+    device.publish("switch/state", {{"state", stateText.get()}, {"source", "boot"}});
   });
 
   device.onDisconnected([]() {
@@ -616,15 +548,8 @@ void setup() {
     drawOtaProgressScreen(p);
   });
 
-  AtomOptions opts;
-  opts.firmwareVersion = FIRMWARE_VERSION;
-  opts.defaultDeviceName = "esp32-cyd-switch";
-  opts.autoStartPortalIfUnconfigured = true;
-  opts.enableSerialCli = true;
-  opts.enableOta = true;
-  opts.variableSyncIntervalMs = 5000;
   device.scope();  // stream every GPIO this sketch uses (backlight, SPI, touch) on "io"
-  device.begin(statusLed, opts);
+  device.begin(statusLed);
 
   drawStatusDot();
 }
@@ -634,8 +559,6 @@ void loop() {
   if (!hasConnectedOnce && !otaScreenActive) {
     updateBootAnimation();
   }
-  updateTouchscreen();
-  updateBootButton();
 
   if (pendingRebootAtMs != 0 && static_cast<int32_t>(millis() - pendingRebootAtMs) >= 0) {
     device.wifi().reboot();

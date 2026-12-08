@@ -81,10 +81,12 @@ void startLedThread(const StatusDisplay& display) {
 
 AtomClient* AtomClient::instance_ = nullptr;
 
-AtomClient::AtomClient() {
+AtomClient::AtomClient(const char* name) {
   if (!instance_) {
     instance_ = this;
   }
+  if (name) options_.defaultDeviceName = name;
+  scheduler_.setClock([]() { return static_cast<uint32_t>(millis()); });
 }
 
 AtomClient::~AtomClient() {
@@ -100,8 +102,47 @@ AtomClient& AtomClient::instance() {
   return *instance_;
 }
 
+Trigger& AtomClient::when(StateBase& state, const char* name) {
+  ownedTriggers_.push_back(std::unique_ptr<Trigger>(new Trigger(state, name)));
+  Trigger& trigger = *ownedTriggers_.back();
+  add(trigger);
+  return trigger;
+}
+
+std::vector<ComponentInfo> AtomClient::describeComponents() const {
+  std::vector<ComponentInfo> out;
+  std::vector<std::string> covered;
+  for (const Component* component : components_) {
+    ComponentInfo info;
+    info.name = component->name();
+    component->describe(info);
+    if (info.type.empty()) continue;
+    for (const auto& s : info.states) covered.push_back(s.second);
+    out.push_back(std::move(info));
+  }
+  // Writable states of their own become simple controls; one a component shows is left to it.
+  for (const ExposedState& entry : states_) {
+    const StateBase& state = *entry.state;
+    if (!state.isWritable() ||
+        std::find(covered.begin(), covered.end(), state.key()) != covered.end()) {
+      continue;
+    }
+    ComponentInfo info;
+    state.describe(info);
+    out.push_back(std::move(info));
+  }
+  return out;
+}
+
 void AtomClient::begin(StatusDisplay& statusDisplay, const AtomOptions& options) {
   options_ = options;
+  begin(statusDisplay);
+}
+
+void AtomClient::begin(StatusDisplay& statusDisplay) {
+  if (options_.serialBaud > 0 && options_.cliStream == &Serial && !Serial) {
+    Serial.begin(options_.serialBaud);
+  }
   LEDService::instance().begin(statusDisplay);
   startLedThread(statusDisplay);
 
@@ -157,6 +198,9 @@ void AtomClient::begin(StatusDisplay& statusDisplay, const AtomOptions& options)
       options_.enableSerialCli,
       options_.cliStream);
   trackWiFiTelemetry();
+
+  begun_ = true;
+  for (size_t i = 0; i < states_.size(); ++i) loadPersisted(i);
   showStatus();
 
   if (safeMode_) {
@@ -197,6 +241,11 @@ void AtomClient::loop() {
     lastScopeMs_ = loopStartMs;
     scope_.tick(telemetry_, loopStartMs, options_.scopeTickMs);
   }
+
+  scheduler_.tick(loopStartMs);
+  // By index: a component may add another from its loop().
+  for (size_t i = 0; i < components_.size(); ++i) components_[i]->loop(loopStartMs);
+  flushStates(loopStartMs);
 
   wifi_->loop();
   trackWiFiTelemetry();
@@ -498,8 +547,144 @@ bool AtomClient::setVariable(const String& key, const DeviceValue& value) {
 
 bool AtomClient::function(const String& name, FunctionHandler handler) {
   if (!handler || !nameFits(name, limits_.maxFunctionName)) return false;
-  functions_[std::string(name.c_str())] = std::move(handler);
+  command(name.c_str(), [handler](const std::string& arg) -> FunctionResult {
+    return handler(String(arg.c_str()));
+  });
   return true;
+}
+
+void AtomClient::command(const std::string& name, CommandHandler handler) {
+  if (!handler || name.empty()) return;
+  functions_[name] = std::move(handler);
+}
+
+void AtomClient::expose(StateBase& state) {
+  if (state.key().empty()) {
+    warn(std::string("expose() needs a state with a key"));
+    return;
+  }
+  for (const ExposedState& entry : states_) {
+    if (entry.state == &state) return;
+  }
+  states_.push_back(ExposedState{&state});
+  const size_t index = states_.size() - 1;
+  states_[index].seenRevision = states_[index].savedRevision = state.revision();
+  if (begun_) loadPersisted(index);
+  // Sent on the next pass when exposed after connecting; the hello sends it otherwise.
+  states_[index].syncPending = true;
+  state.attach(*this);
+}
+
+AtomClient& AtomClient::add(Component& component) {
+  for (Component* existing : components_) {
+    if (existing == &component) return *this;
+  }
+  components_.push_back(&component);
+  component.attach(*this);
+  return *this;
+}
+
+// By index, since a listener the restored value runs may expose another state.
+void AtomClient::loadPersisted(size_t index) {
+  StateBase& state = *states_[index].state;
+  std::string json;
+  if (!state.isPersistent() || !AtomConfig::loadState(state.key(), json)) return;
+  std::string error;
+  if (!state.assign(DeviceValue::parse(json), &error)) {
+    warn("saved " + state.key() + " not restored: " + error);
+  }
+  // A restored value is not a change to publish or save again.
+  states_[index].seenRevision = states_[index].savedRevision = state.revision();
+}
+
+// Sends each changed state on the next pass, at most every stateSyncMinIntervalMs, publishes it
+// when it has a publish() event, and saves a persistent one once it has been still for a second.
+void AtomClient::flushStates(uint32_t now) {
+  for (ExposedState& entry : states_) {
+    StateBase& state = *entry.state;
+    const uint32_t revision = state.revision();
+    if (revision != entry.seenRevision) {
+      if (entry.seenRevision == entry.savedRevision) entry.unsavedSinceMs = now;
+      entry.seenRevision = revision;
+      entry.changedAtMs = now;
+      entry.syncPending = true;
+      // A value that came from follow() is not published back, so a state that follows and
+      // publishes the same event does not echo its own events forever.
+      entry.publishPending = !state.publishEvent().empty() && revision != state.followedRevision();
+    }
+
+    if (entry.syncPending && wsConnected_ &&
+        (!entry.sent || now - entry.lastSentMs >= options_.stateSyncMinIntervalMs)) {
+      const DeviceValue v = state.value();
+      if (entry.sent && !state.differs(entry.lastSent, v)) {
+        entry.syncPending = false;
+      } else if (sendRawFrame(buildVariableSetFrame(state.key(), v))) {
+        entry.syncPending = false;
+        entry.sent = true;
+        entry.lastSent = v;
+        entry.lastSentMs = now;
+      }
+    }
+
+    if (entry.publishPending) {
+      entry.publishPending = false;
+      const DeviceValue v = state.value();
+      if (wsConnected_ && (!entry.published || state.differs(entry.lastPublished, v))) {
+        const std::string& field = state.publishField();
+        const std::string data = field.empty() ? v.toJson() : buildJsonObject({{field, v}});
+        if (emit(state.publishEvent(), data)) {
+          entry.published = true;
+          entry.lastPublished = v;
+        }
+      }
+    }
+
+    // Saved once it has been still for a second, and at least once a minute while it keeps
+    // changing (a running meter), so flash is not written on every change.
+    if (state.isPersistent() && revision != entry.savedRevision &&
+        (now - entry.changedAtMs >= 1000 || now - entry.unsavedSinceMs >= 60000)) {
+      entry.savedRevision = revision;
+      if (!AtomConfig::saveState(state.key(), state.value().toJson())) {
+        warn("could not save " + state.key());
+      }
+    }
+  }
+}
+
+void AtomClient::listen(
+    const std::string& prefix,
+    std::function<void(const DeviceEvent&)> callback) {
+  if (!callback) return;
+  listeners_.push_back(Listener{prefix, std::move(callback)});
+  if (wsConnected_ && !prefixSubscribed(prefix, listeners_.size() - 1)) {
+    sendRawFrame(buildSubscribeFrame(prefix));
+  }
+}
+
+bool AtomClient::prefixSubscribed(const std::string& prefix, size_t exceptListener) const {
+  for (const auto& sub : subscriptions_) {
+    if (sub.prefix == prefix && sub.fleet.empty()) return true;
+  }
+  for (size_t i = 0; i < listeners_.size(); ++i) {
+    if (i != exceptListener && listeners_[i].prefix == prefix) return true;
+  }
+  return false;
+}
+
+bool AtomClient::emit(const std::string& name, const std::string& data) {
+  return publish(String(name.c_str()), String(data.c_str()));
+}
+
+void AtomClient::warn(const std::string& text) {
+  telemetry_.log(LogLevel::Warn, text);
+  if (options_.cliStream) {
+    options_.cliStream->print(F("[Atom] "));
+    options_.cliStream->println(text.c_str());
+  }
+}
+
+void AtomClient::record(const std::string& channel, const std::string& field, double value) {
+  telemetry_.record(channel.c_str()).set(field.c_str(), value);
 }
 
 bool AtomClient::nameFits(const String& name, int limit) const {
@@ -708,9 +893,12 @@ bool AtomClient::subscribe(const String& prefix, EventCallback callback, const S
   }
 
   if (wsConnected_) {
-    return sendRawFrame(buildSubscribeFrame(
-        std::string(prefix.c_str()),
-        std::string(fleet.c_str())));
+    // The server keeps one fleet per prefix. A follow() on the same prefix needs every fleet, so
+    // it stays unscoped and this callback filters by fleet on the device.
+    const std::string target(prefix.c_str());
+    bool followed = false;
+    for (const Listener& l : listeners_) followed = followed || l.prefix == target;
+    return sendRawFrame(buildSubscribeFrame(target, followed ? "" : std::string(fleet.c_str())));
   }
   return true;
 }
@@ -723,6 +911,12 @@ bool AtomClient::unsubscribe(const String& prefix) {
           subscriptions_.end(),
           [&target](const Subscription& s) { return s.prefix == target; }),
       subscriptions_.end());
+  listeners_.erase(
+      std::remove_if(
+          listeners_.begin(),
+          listeners_.end(),
+          [&target](const Listener& l) { return l.prefix == target; }),
+      listeners_.end());
 
   if (wsConnected_) {
     return sendRawFrame(buildUnsubscribeFrame(target));
@@ -956,12 +1150,21 @@ void AtomClient::handleIncomingText(const std::string& text) {
       break;
 
     case IncomingFrameType::Event:
-      for (const auto& sub : subscriptions_) {
+      // Callbacks run from copies: one may subscribe or unsubscribe, which would otherwise
+      // destroy or move the callback while it runs.
+      for (size_t i = 0; i < subscriptions_.size(); ++i) {
+        const Subscription sub = subscriptions_[i];
         if (!sub.fleet.empty() && frame.event.fleet != sub.fleet) {
           continue;
         }
         if (matchEventPrefix(sub.prefix, frame.event.name)) {
           sub.callback(frame.event);
+        }
+      }
+      for (size_t i = 0; i < listeners_.size(); ++i) {
+        if (matchEventPrefix(listeners_[i].prefix, frame.event.name)) {
+          const auto callback = listeners_[i].callback;
+          callback(frame.event);
         }
       }
       break;
@@ -977,9 +1180,15 @@ void AtomClient::handleIncomingText(const std::string& text) {
         sendRawFrame(buildFunctionResultFrame(frame.functionCall.callId, -1, error));
         return;
       }
-      const int rc = it->second(String(frame.functionCall.arg.c_str()));
-      span.set("function.return_value", rc).ok();
-      sendRawFrame(buildFunctionResultFrame(frame.functionCall.callId, rc));
+      const CommandHandler handler = it->second;  // it may re-register itself
+      const FunctionResult result = handler(frame.functionCall.arg);
+      span.set("function.return_value", result.value);
+      if (result.error.empty()) {
+        span.ok();
+      } else {
+        span.fail(result.error);
+      }
+      sendRawFrame(buildFunctionResultFrame(frame.functionCall.callId, result.value, result.error));
       break;
     }
 
@@ -1283,6 +1492,9 @@ void AtomClient::runPendingOta(const OtaUpdate& ota) {
   stopWebSocket();
 #endif
 
+  // The download blocks loop() for a while: stop anything that moves first.
+  for (size_t i = 0; i < components_.size(); ++i) components_[i]->halt();
+
   // The ESP8266 copies the new image over the running sketch at reboot, so it installs at once:
   // there is no staging, update policy or fallback.
   const AtomOTA::Result res = AtomOTA::performUpdate(
@@ -1569,6 +1781,16 @@ void AtomClient::sendHelloAndResubscribe() {
     kv.second.hasLastSent = true;
     hello.variables[kv.first] = current;
   }
+  const uint32_t now = millis();
+  for (ExposedState& entry : states_) {
+    const DeviceValue current = entry.state->value();
+    entry.seenRevision = entry.state->revision();
+    entry.syncPending = false;
+    entry.sent = true;
+    entry.lastSent = current;
+    entry.lastSentMs = now;
+    hello.variables[entry.state->key()] = current;
+  }
 
   hello.functions.reserve(functions_.size());
   for (const auto& kv : functions_) {
@@ -1585,6 +1807,7 @@ void AtomClient::sendHelloAndResubscribe() {
     hello.resetReasonData = bootInfo().data;
   }
   hello.safeMode = safeMode_;
+  hello.components = describeComponents();
   if (sendRawFrame(buildHelloFrame(hello))) {
     helloSentSinceBoot_ = true;
   }
@@ -1603,6 +1826,16 @@ void AtomClient::sendHelloAndResubscribe() {
   }
 
   sendVitals();
+  // Unscoped and after the subscriptions, so a follow() hears every fleet on a prefix the sketch
+  // also subscribed to for one fleet.
+  for (size_t i = 0; i < listeners_.size(); ++i) {
+    bool sent = false;
+    for (const auto& sub : subscriptions_) {
+      sent = sent || (sub.prefix == listeners_[i].prefix && sub.fleet.empty());
+    }
+    for (size_t k = 0; k < i; ++k) sent = sent || listeners_[k].prefix == listeners_[i].prefix;
+    if (!sent) sendRawFrame(buildSubscribeFrame(listeners_[i].prefix));
+  }
 }
 
 std::map<std::string, DeviceValue> AtomClient::collectInfo(bool withVitals) {

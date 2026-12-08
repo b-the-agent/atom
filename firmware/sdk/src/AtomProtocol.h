@@ -2,8 +2,11 @@
 #define ATOM_PROTOCOL_H
 
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace atom {
@@ -34,9 +37,109 @@ struct DeviceValue {
   DeviceValue(bool v) : type(ValueType::Bool), boolVal(v) {}
   DeviceValue(const char* v) : type(ValueType::String), stringVal(v ? v : "") {}
   DeviceValue(std::string v) : type(ValueType::String), stringVal(std::move(v)) {}
+  // Arduino String and anything else with c_str().
+  template <
+      typename S,
+      typename = decltype(std::declval<const S&>().c_str()),
+      typename = typename std::enable_if<!std::is_same<S, std::string>::value>::type>
+  DeviceValue(const S& v) : type(ValueType::String), stringVal(v.c_str()) {}
+
+  // Reads text as a JSON scalar (true, 42, 1.5, "quoted", null). Anything else, such as on, a
+  // bare word, or a JSON object, becomes a string holding the text.
+  static DeviceValue parse(const std::string& text);
+  // Reads text meant as text, such as a name or a PIN: kept exactly as written ("007" stays
+  // "007"), except that a JSON string ("quoted") loses its quotes.
+  static DeviceValue text(const std::string& raw);
+
+  bool isNull() const { return type == ValueType::Null; }
+
+  // Converts to T, accepting the spellings people send: a bool takes true/false, on/off, yes/no,
+  // high/low and 1/0; a number takes "42" or 42.0. Returns false and leaves `out` alone when the
+  // value does not convert, so a missing or malformed value never reads as false or 0.
+  template <typename T>
+  bool to(T& out) const {
+    if constexpr (std::is_same<T, bool>::value) {
+      return toBool(out);
+    } else if constexpr (std::is_integral<T>::value) {
+      long long v = 0;
+      if (!toInteger(v)) return false;
+      if constexpr (std::is_unsigned<T>::value) {
+        if (v < 0 || static_cast<unsigned long long>(v) > std::numeric_limits<T>::max()) {
+          return false;
+        }
+      } else {
+        if (v < static_cast<long long>(std::numeric_limits<T>::min()) ||
+            v > static_cast<long long>(std::numeric_limits<T>::max())) {
+          return false;
+        }
+      }
+      out = static_cast<T>(v);
+      return true;
+    } else if constexpr (std::is_floating_point<T>::value) {
+      double v = 0;
+      if (!toDouble(v)) return false;
+      out = static_cast<T>(v);
+      return true;
+    } else {
+      if (type == ValueType::Null) return false;
+      out = T(toText().c_str());
+      return true;
+    }
+  }
+
+  // The value as T, or `fallback` when it does not convert.
+  template <typename T>
+  T as(T fallback = T()) const {
+    to(fallback);
+    return fallback;
+  }
+
+  // As a person would write it: on stays on, true is true, 1.5 is 1.5. Null is empty.
+  std::string toText() const;
+  // As JSON: strings are quoted, so parse(toJson()) gives the same value back.
+  std::string toJson() const;
 
   bool operator==(const DeviceValue& other) const;
   bool operator!=(const DeviceValue& other) const { return !(*this == other); }
+
+ private:
+  bool toBool(bool& out) const;
+  bool toInteger(long long& out) const;
+  bool toDouble(double& out) const;
+};
+
+// The fields of a JSON object payload, in order: {{"state", "on"}, {"source", "touch"}}.
+using Fields = std::vector<std::pair<std::string, DeviceValue>>;
+
+// {"state":"on","source":"touch"}
+std::string buildJsonObject(const Fields& fields);
+
+// Reads one field of a JSON payload. `path` names nested fields with dots and array items by
+// index ("reading.values.0"); an empty path reads the whole payload, which may also be plain text
+// such as "on". Objects and arrays come back as their JSON text. False when the field is missing.
+bool readJsonField(const std::string& json, const std::string& path, DeviceValue& out);
+
+// What a component is, sent in device.hello so Atom can show the right controls for it:
+//   {"name":"lamp","type":"light","function":"lamp",
+//    "states":{"power":"lamp","brightness":"lamp.brightness","color":"lamp.color"},"max":100}
+// `states` maps each role to the cloud variable that holds it; `attrs` (unit, min, max, step,
+// kind, device class) and `options` are added at the top level.
+struct ComponentInfo {
+  std::string name;
+  std::string type;
+  std::string function;
+  std::vector<std::pair<std::string, std::string>> states;
+  Fields attrs;
+  std::vector<std::string> options;
+
+  ComponentInfo& state(const std::string& role, const std::string& key) {
+    states.emplace_back(role, key);
+    return *this;
+  }
+  ComponentInfo& attr(const std::string& key, const DeviceValue& value) {
+    attrs.emplace_back(key, value);
+    return *this;
+  }
 };
 
 struct ParsedServerURL {
@@ -125,6 +228,18 @@ struct DeviceEvent {
   int ttlSeconds = 0;
   bool isPrivate = false;
   std::string publishedAt;
+
+  // One field of the payload, read as described for readJsonField(); null when missing.
+  //   event["state"].as<bool>()      event["reading.celsius"].as<float>()
+  DeviceValue operator[](const std::string& path) const;
+  // The whole payload: a JSON scalar or the plain text published, such as "on".
+  DeviceValue value() const { return (*this)[""]; }
+  bool has(const std::string& path) const;
+  // Sets `out` and returns true only when the field exists and converts to T.
+  template <typename T>
+  bool read(const std::string& path, T& out) const {
+    return (*this)[path].to(out);
+  }
 };
 
 struct FunctionCallFrame {
@@ -196,6 +311,8 @@ struct HelloFrame {
   std::string resetReason;  // empty: omitted (only the first hello after boot carries it)
   uint32_t resetReasonData = 0;
   bool safeMode = false;
+  // What the device is made of, so the console can show a control for each part.
+  std::vector<ComponentInfo> components;
 };
 
 // Optional power source and battery, filled by an application callback.
@@ -271,7 +388,8 @@ std::string buildHelloFrame(
     const std::map<std::string, DeviceValue>& variables,
     const std::vector<std::string>& functions,
     const std::string& firmwareVersion,
-    const std::map<std::string, DeviceValue>& info = {});
+    const std::map<std::string, DeviceValue>& info = {},
+    const std::vector<ComponentInfo>& components = {});
 
 // Answers a device.info.request with what the console shows under Device info.
 std::string buildDeviceInfoFrame(const std::map<std::string, DeviceValue>& info);

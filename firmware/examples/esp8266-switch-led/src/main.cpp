@@ -1,76 +1,28 @@
 #include <Arduino.h>
-#include <ArduinoJson.h>
 #include <Atom.h>
 
-#ifndef FIRMWARE_VERSION
-#define FIRMWARE_VERSION "0.2.0"
-#endif
+// An ESP8266 that mirrors the CYD light switch on its built-in LED. Offline, the LED shows the
+// connection status instead of the light.
 
-namespace {
+Atom device("esp8266-switch-led");
 
-// The ESP-12 built-in LED on GPIO2 is wired active-LOW. It is the status LED, and while
+// The ESP-12's built-in LED on GPIO2 is wired active-low. It is the status LED, and while
 // connected the light's state takes it over.
-StatusMonoLed statusLed(LED_BUILTIN, true);
-LEDStatus light(RGB_COLOR_WHITE, LED_PATTERN_SOLID, LED_PRIORITY_IMPORTANT);
+StatusMonoLed statusLed(LED_BUILTIN, Polarity::ActiveLow);
+LEDStatus lamp(Color::White, Pattern::Solid, Priority::Important);
 
-Atom device;
-String stateStr = "off";
-
-// Every TLS write on the ESP8266 blocks until the server ACKs it (~1 RTT), so the
-// event path only touches the LED; `state` reaches the cloud via the change-only sync.
-void setLight(bool on) {
-  if (on) {
-    light.on();
-  } else {
-    light.off();
-  }
-  stateStr = on ? "on" : "off";
-}
-
-// switch/state payloads look like {"state":"on","source":"touch"}.
-void handleSwitchState(const AtomEvent& ev) {
-  JsonDocument doc;
-  if (deserializeJson(doc, ev.data.c_str()) != DeserializationError::Ok) {
-    return;
-  }
-  const char* state = doc["state"] | "";
-  if (strcmp(state, "on") == 0) {
-    setLight(true);
-  } else if (strcmp(state, "off") == 0) {
-    setLight(false);
-  }
-}
-
-}  // namespace
+// Variable `light`, and a `light` function that takes on, off, toggle or 40%.
+Light light("light");
 
 void setup() {
-  Serial.begin(115200);
-  delay(200);
-  Serial.println(F("\n[SWITCH-LED] Booting ESP8266 switch mirror v" FIRMWARE_VERSION "..."));
+  lamp.whenConnected();
+  // The switch publishes switch/state as {"state":"on","source":"touch"}.
+  light.bind(lamp).follow("switch/state");
 
-  setLight(false);
-
-  device.variable("state", &stateStr);
-  device.subscribe("switch/state", handleSwitchState);
-
-  // Offline, the LED shows the connection status instead of the light.
-  device.onConnected([]() {
-    Serial.println(F("[SWITCH-LED] Connected to Atom."));
-    light.setActive(true);
-  });
-  device.onDisconnected([]() {
-    Serial.println(F("[SWITCH-LED] Disconnected from Atom."));
-    light.setActive(false);
-  });
-
-  AtomOptions opts;
-  opts.firmwareVersion = FIRMWARE_VERSION;
-  opts.defaultDeviceName = "esp8266-switch-led";
-  opts.autoStartPortalIfUnconfigured = false;
-  opts.enableSerialCli = true;
-  opts.enableOta = true;
-  opts.variableSyncIntervalMs = 1000;
-  device.begin(statusLed, opts);
+  device.add(light);
+  // Each send on the ESP8266 waits a round trip, so report the light at most once a second.
+  device.config().setupPortal(false).stateSyncInterval(1000);
+  device.begin(statusLed);
 }
 
 void loop() {

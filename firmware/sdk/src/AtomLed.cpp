@@ -97,6 +97,12 @@ void LEDStatus::setActive(bool active) {
   }
 }
 
+LEDStatus& LEDStatus::whenConnected(bool only) {
+  whenConnected_ = only;
+  setActive(true);
+  return *this;
+}
+
 LEDSystemTheme::LEDSystemTheme() { LEDService::instance().getTheme(signals_); }
 
 void LEDSystemTheme::setColor(LEDSignal signal, uint32_t color) { signals_[signal].color = color; }
@@ -188,8 +194,8 @@ void LEDService::update(uint32_t nowMs) {
   uint32_t color = 0;
   if (controlled_) {
     color = rgbColor_;
-  } else if (!active_.empty()) {
-    LEDStatus& top = *active_.front();
+  } else if (LEDStatus* shown = top()) {
+    LEDStatus& top = *shown;
     if (top.pattern_ != shownPattern_ || top.period_ != shownPeriod_) {
       shownPattern_ = top.pattern_;
       shownPeriod_ = top.period_;
@@ -215,6 +221,16 @@ void LEDService::update(uint32_t nowMs) {
   lastShown_ = out;
   display_->show(r, g, b);
   if (onChange_) onChange_(r, g, b);
+}
+
+// The highest-ranked active status that may show now: one that shows only while connected waits
+// for the cloud-connected signal.
+LEDStatus* LEDService::top() const {
+  const bool connected = signals_[LED_SIGNAL_CLOUD_CONNECTED].active_;
+  for (LEDStatus* status : active_) {
+    if (!status->whenConnected_ || connected) return status;
+  }
+  return nullptr;
 }
 
 void LEDService::startSignal(LEDSignal signal) { signals_[signal].setActive(true); }

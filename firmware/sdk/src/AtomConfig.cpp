@@ -1,5 +1,7 @@
 #include "AtomConfig.h"
 
+#include <map>
+
 #if defined(ESP32)
 #include <Preferences.h>
 #elif defined(ESP8266)
@@ -223,6 +225,72 @@ bool AtomConfig::hasWiFiCredentials(const AtomConfigData& data) {
 
 bool AtomConfig::hasCloudCredentials(const AtomConfigData& data) {
   return data.serverUrl.length() > 0 && data.deviceToken.length() > 0;
+}
+
+namespace {
+
+// NVS keys are at most 15 characters, so states are stored under a hash of their key.
+String stateSlot(const std::string& key) {
+  uint32_t hash = 2166136261u;
+  for (unsigned char c : key) {
+    hash = (hash ^ c) * 16777619u;
+  }
+  char slot[12];
+  snprintf(slot, sizeof(slot), "s%08lx", static_cast<unsigned long>(hash));
+  return String(slot);
+}
+
+#if !defined(ESP32) && !defined(ESP8266)
+std::map<std::string, std::string>& memoryStates() {
+  static std::map<std::string, std::string> states;
+  return states;
+}
+#endif
+
+}  // namespace
+
+bool AtomConfig::loadState(const std::string& key, std::string& json) {
+#if defined(ESP32)
+  Preferences prefs;
+  if (!prefs.begin("atom-state", true)) return false;
+  const String slot = stateSlot(key);
+  const bool found = prefs.isKey(slot.c_str());
+  if (found) json = prefs.getString(slot.c_str(), "").c_str();
+  prefs.end();
+  return found;
+#elif defined(ESP8266)
+  if (!LittleFS.begin()) return false;
+  File file = LittleFS.open("/atom-state/" + stateSlot(key), "r");
+  if (!file) return false;
+  json = file.readString().c_str();
+  file.close();
+  return true;
+#else
+  const auto it = memoryStates().find(key);
+  if (it == memoryStates().end()) return false;
+  json = it->second;
+  return true;
+#endif
+}
+
+bool AtomConfig::saveState(const std::string& key, const std::string& json) {
+#if defined(ESP32)
+  Preferences prefs;
+  if (!prefs.begin("atom-state", false)) return false;
+  const bool ok = prefs.putString(stateSlot(key).c_str(), json.c_str()) > 0;
+  prefs.end();
+  return ok;
+#elif defined(ESP8266)
+  if (!LittleFS.begin()) return false;
+  File file = LittleFS.open("/atom-state/" + stateSlot(key), "w");
+  if (!file) return false;
+  const size_t written = file.print(json.c_str());
+  file.close();
+  return written == json.size();
+#else
+  memoryStates()[key] = json;
+  return true;
+#endif
 }
 
 }  // namespace atom

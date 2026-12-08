@@ -855,6 +855,73 @@ void testMatchEventPrefix() {
 
 }  // namespace
 
+void testDeviceValueConversions() {
+  bool b = true;
+  assert(DeviceValue("off").to(b) && !b);
+  assert(DeviceValue(" ON ").to(b) && b);
+  b = true;
+  assert(!DeviceValue("blue").to(b) && b);  // refused, left alone
+  assert(!DeviceValue(2).to(b) && !DeviceValue().to(b));
+
+  int i = 7;
+  assert(DeviceValue("42").to(i) && i == 42);
+  assert(DeviceValue(42.0).to(i) && i == 42);
+  assert(!DeviceValue("42.5").to(i) && !DeviceValue("12abc").to(i) && i == 42);
+  uint8_t small = 1;
+  assert(!DeviceValue(300).to(small) && !DeviceValue(-1).to(small) && small == 1);
+  double d = 0;
+  assert(DeviceValue("1e3").to(d) && d == 1000.0);
+  std::string text;
+  assert(DeviceValue(1.5).to(text) && text == "1.5");
+  assert(DeviceValue(true).as<std::string>() == "true");
+  assert(DeviceValue("x").as<int>(-1) == -1);
+
+  assert(DeviceValue::parse("true").type == ValueType::Bool);
+  assert(DeviceValue::parse("-12").intVal == -12);
+  assert(DeviceValue::parse("2.5").type == ValueType::Double);
+  assert(DeviceValue::parse("\"on\"").stringVal == "on");
+  assert(DeviceValue::parse("on").stringVal == "on");
+  assert(DeviceValue::parse("12abc").stringVal == "12abc");
+  assert(DeviceValue::parse("null").isNull());
+
+  const DeviceValue quoted("say \"hi\"");
+  assert(DeviceValue::parse(quoted.toJson()) == quoted);
+  ++testsPassed;
+  std::cout << "  [PASS] testDeviceValueConversions\n";
+}
+
+void testJsonFields() {
+  const std::string json =
+      R"({"state":"on","reading":{"values":[1.5,2],"ok":true},"gone":null,"a.b":3})";
+  DeviceValue v;
+  assert(readJsonField(json, "state", v) && v.stringVal == "on");
+  assert(readJsonField(json, "reading.values.1", v) && v.intVal == 2);
+  assert(readJsonField(json, "reading.ok", v) && v.boolVal);
+  assert(readJsonField(json, "reading", v) && v.stringVal == R"({"values":[1.5,2],"ok":true})");
+  assert(readJsonField(json, "gone", v) && v.isNull());
+  assert(readJsonField(json, "a.b", v) && v.intVal == 3);
+  assert(!readJsonField(json, "missing", v));
+  assert(!readJsonField(json, "reading.values.5", v));
+  assert(!readJsonField("on", "state", v));
+  assert(readJsonField("on", "", v) && v.stringVal == "on");
+  assert(!readJsonField("", "", v));
+
+  DeviceEvent event;
+  event.data = R"({"state":"off","level":40})";
+  bool on = true;
+  int level = 0;
+  assert(event.read("state", on) && !on);
+  assert(event.read("level", level) && level == 40);
+  assert(event["level"].as<float>() == 40.0f);
+  assert(!event.has("source") && event["source"].isNull());
+
+  assert(buildJsonObject({{"state", "on"}, {"level", 40}, {"ok", true}}) ==
+         R"({"state":"on","level":40,"ok":true})");
+  assert(buildJsonObject({}) == "{}");
+  ++testsPassed;
+  std::cout << "  [PASS] testJsonFields\n";
+}
+
 int main() {
   std::cout << "Running Atom protocol unit tests...\n";
   testParseServerUrl();
@@ -875,6 +942,8 @@ int main() {
   testBuildRequestFrames();
   testHelpers();
   testTokenBucket();
+  testDeviceValueConversions();
+  testJsonFields();
   std::cout << "All " << testsPassed << " test suites passed!\n";
   return 0;
 }

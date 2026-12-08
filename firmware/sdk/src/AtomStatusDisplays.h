@@ -4,6 +4,7 @@
 #include <Adafruit_NeoPixel.h>
 #include <Arduino.h>
 
+#include "AtomHardware.h"
 #include "AtomLed.h"
 
 namespace atom {
@@ -36,6 +37,8 @@ class StatusNeoPixel : public StatusDisplay {
 class StatusMonoLed : public StatusDisplay {
  public:
   explicit StatusMonoLed(uint8_t pin, bool activeLow = false);
+  StatusMonoLed(uint8_t pin, Polarity polarity)
+      : StatusMonoLed(pin, polarity == Polarity::ActiveLow) {}
 
   void begin() override;
   void show(uint8_t r, uint8_t g, uint8_t b) override;
@@ -43,6 +46,30 @@ class StatusMonoLed : public StatusDisplay {
  private:
   uint8_t pin_;
   bool activeLow_;
+};
+
+// A NeoPixel strip as the pixels of a LedStrip.
+class NeoPixelStrip : public PixelOutput {
+ public:
+  NeoPixelStrip(int16_t pin, uint16_t count, neoPixelType type = NEO_GRB + NEO_KHZ800)
+      : own_(count, pin, type), strip_(own_) {}
+  // A strip the sketch also drives.
+  explicit NeoPixelStrip(Adafruit_NeoPixel& strip) : strip_(strip) {}
+
+  uint16_t count() const override { return strip_.numPixels(); }
+  void setPixel(uint16_t index, uint32_t rgb) override {
+    if (!begun_) {
+      strip_.begin();
+      begun_ = true;
+    }
+    strip_.setPixelColor(index, rgb);
+  }
+  void show() override { strip_.show(); }
+
+ private:
+  Adafruit_NeoPixel own_;
+  Adafruit_NeoPixel& strip_;
+  bool begun_ = false;
 };
 
 }  // namespace atom

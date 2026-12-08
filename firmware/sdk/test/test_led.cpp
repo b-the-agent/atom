@@ -163,6 +163,40 @@ void testDisplayOnlyRedrawsOnChange() {
   pass("the display redraws only when the color changes, at most every 10 ms");
 }
 
+void testWhenConnectedWaitsForTheCloud() {
+  reset();
+  led.startSignal(LED_SIGNAL_CLOUD_CONNECTING);
+  LEDStatus light(Color::White, Pattern::Solid, Priority::Important);
+  light.whenConnected();
+  assert(light.isActive());
+  assert(advance(20) == 0x00ffff);  // blinking cyan shows through, not the light
+
+  led.stopSignal(LED_SIGNAL_CLOUD_CONNECTING);
+  led.startSignal(LED_SIGNAL_CLOUD_CONNECTED);
+  assert(advance(20) == 0xffffff);
+  light.set(false);
+  assert(advance(20) == 0);  // off while connected darkens the LED, as an active status does
+
+  led.stopSignal(LED_SIGNAL_CLOUD_CONNECTED);
+  led.startSignal(LED_SIGNAL_NETWORK_CONNECTING);
+  assert(advance(20) == 0x00ff00);
+  light.setActive(false);
+  led.stopSignal(LED_SIGNAL_NETWORK_CONNECTING);
+  pass("a whenConnected() status shows only while the cloud-connected signal is on");
+}
+
+void testChainedPatternKeepsItsSpeed() {
+  LEDStatus status(Color::Red);
+  status.pattern(Pattern::Blink).speed(Speed::Fast);
+  assert(status.period() == 100);
+  status.pattern(Pattern::Breathe);
+  assert(status.period() == 100);
+  LEDStatus solid(Color::Red);
+  solid.pattern(Pattern::Blink);
+  assert(solid.period() == 200);
+  pass("pattern() keeps a speed already set and gives a solid status a normal period");
+}
+
 }  // namespace
 
 int main() {
@@ -175,6 +209,8 @@ int main() {
   testRgbControlOverridesAndOffDarkens();
   testThemeRecolorsSystemSignals();
   testDisplayOnlyRedrawsOnChange();
+  testWhenConnectedWaitsForTheCloud();
+  testChainedPatternKeepsItsSpeed();
   std::cout << testsPassed << " passed\n";
   return 0;
 }

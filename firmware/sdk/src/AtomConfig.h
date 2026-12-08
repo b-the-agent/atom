@@ -3,6 +3,8 @@
 
 #include <Arduino.h>
 
+#include <string>
+
 namespace atom {
 
 struct AtomConfigData {
@@ -29,6 +31,11 @@ class AtomConfig {
 
   static bool hasWiFiCredentials(const AtomConfigData& data);
   static bool hasCloudCredentials(const AtomConfigData& data);
+
+  // Saved values of persistent() states, as JSON, kept apart from the credentials so clearing
+  // either leaves the other.
+  static bool loadState(const std::string& key, std::string& json);
+  static bool saveState(const std::string& key, const std::string& json);
 
  private:
 #if defined(ESP32)
