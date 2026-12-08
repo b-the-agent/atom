@@ -143,6 +143,12 @@ void run_once(const std::string &token)
 		while ((nl = rx.find('\n')) != std::string::npos) {
 			std::string line = rx.substr(0, nl);
 			rx.erase(0, nl + 1);
+			if (up && line.find("\"type\":\"connected\"") != std::string::npos) {
+				/* The gateway re-attached us on a new uplink: a new
+				 * server session, so say hello again. */
+				atom::uplink_up(&uplink);
+				continue;
+			}
 			if (!up) {
 				if (line.find("\"connected\"") == std::string::npos) {
 					continue;

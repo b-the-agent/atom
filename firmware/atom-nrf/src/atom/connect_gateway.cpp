@@ -356,13 +356,17 @@ void gateway_uplink_changed(bool up)
 {
 	Locked l;
 	uplink_ready = up;
-	if (!up) {
-		/* Nodes reconnect, and re-attach, once the uplink is back. */
-		for (auto &s : sessions) {
-			if (s.fd >= 0) {
-				s.closing = true;
-				s.notify = false;
-			}
+	/* Node sessions outlive an uplink reconnect: they are attached again
+	 * on the new connection, so a node only drops when its own link does.
+	 * Until then their frames are dropped, as before node.attached. */
+	for (auto &s : sessions) {
+		if (s.fd < 0 || s.closing || s.id.empty()) {
+			continue;
+		}
+		s.attached = false;
+		if (up) {
+			LOG_INF("node %s re-attaching on the new uplink", s.id.c_str());
+			atom::gateway_send(wrap("node.attach", s.id, "token", s.token));
 		}
 	}
 }
