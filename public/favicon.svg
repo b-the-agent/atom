@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+    <style>
+        .ring { stroke: #0c0c0c; }
+        @media (prefers-color-scheme: dark) { .ring { stroke: #f3f3f3; } }
+    </style>
+    <ellipse class="ring" cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-35 12 12)" stroke-width="1.5" />
+    <ellipse class="ring" cx="12" cy="12" rx="10" ry="4.2" transform="rotate(35 12 12)" stroke-width="1.5" />
+    <circle cx="12" cy="12" r="2.4" fill="#5ee38b" />
+</svg>
