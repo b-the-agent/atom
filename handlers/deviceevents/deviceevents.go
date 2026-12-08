@@ -80,6 +80,9 @@ func Store(r *web.Request) *web.Response {
 
 	caller := middleware.CallerFrom(r)
 	fleet := form.Fleet
+	if caller.Fleet != "" {
+		fleet = caller.Fleet
+	}
 	sourceName := caller.Name()
 	var sourceDeviceID *int64
 

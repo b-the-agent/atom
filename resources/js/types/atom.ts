@@ -446,14 +446,17 @@ export type ApiToken = {
     name: string;
     scope: TokenScope;
     device_id: number | null;
+    fleet_id: number | null;
     last_used_at: string | null;
     created_at: string;
     device?: { id: number; name: string };
+    fleet?: { id: number; name: string };
 };
 
 export type CreateTokenInput = {
     name: string;
     scope: TokenScope;
+    fleet_id?: number;
 };
 
 export type CreateTokenResponse = {
@@ -466,6 +469,7 @@ export type SettingsProps = {
     canManage: boolean;
     invitations?: TeamInvitation[];
     tokens?: ApiToken[];
+    fleets?: Fleet[];
 };
 
 export type RolloutStatus = 'running' | 'waiting' | 'halted' | 'completed' | 'aborted';

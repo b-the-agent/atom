@@ -3,6 +3,7 @@ package fleets
 import (
 	"errors"
 	"net/http"
+	"slices"
 
 	"go.laravel.com/db"
 	"go.laravel.com/model"
@@ -46,15 +47,23 @@ func (f *UpdateFleet) Rules() validation.Rules {
 }
 
 func Index(r *web.Request) *web.Response {
-	fleets, err := actions.LoadFleets(r, middleware.CallerFrom(r).Team.ID)
+	caller := middleware.CallerFrom(r)
+	fleets, err := actions.LoadFleets(r, caller.Team.ID)
 	if err != nil {
 		return web.Fail(err)
+	}
+	if caller.Fleet != "" {
+		fleets = slices.DeleteFunc(fleets, func(f models.Fleet) bool { return f.Name != caller.Fleet })
 	}
 
 	return web.JSON(map[string]any{"fleets": fleets})
 }
 
 func Store(r *web.Request) *web.Response {
+	if middleware.CallerFrom(r).Fleet != "" {
+		return web.Abortf(http.StatusForbidden, "A fleet token can't create fleets.")
+	}
+
 	form, err := r.Validate[StoreFleet]()
 	if err != nil {
 		return web.Fail(err)
@@ -98,6 +107,9 @@ func Update(r *web.Request) *web.Response {
 	}
 
 	if name, ok := form.Name.Get(); ok && name != fleet.Name {
+		if middleware.CallerFrom(r).Fleet != "" {
+			return web.Abortf(http.StatusForbidden, "A fleet token can't rename its fleet.")
+		}
 		if resp := rejectTakenName(r, name); resp != nil {
 			return resp
 		}
@@ -126,6 +138,10 @@ func Update(r *web.Request) *web.Response {
 }
 
 func Destroy(r *web.Request) *web.Response {
+	if middleware.CallerFrom(r).Fleet != "" {
+		return web.Abortf(http.StatusForbidden, "A fleet token can't delete fleets.")
+	}
+
 	fleet, err := Find(r)
 	if err != nil {
 		return web.Fail(err)

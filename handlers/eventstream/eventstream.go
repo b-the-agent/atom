@@ -22,7 +22,7 @@ func Show(r *web.Request) *web.Response {
 
 	caller := middleware.CallerFrom(r)
 	bus := services.From(r).Bus
-	sub := bus.Register(caller.Team.ID, nil, "")
+	sub := bus.Register(caller.Team.ID, caller.Fleet, nil, "")
 	bus.Subscribe(sub, query.Prefix, query.Fleet)
 
 	events := func(yield func(web.Event) bool) {

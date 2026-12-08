@@ -362,11 +362,12 @@ var tools = []tool{
 	{
 		Name: "create_api_token", Title: "Create an API token", Ability: middleware.Manage,
 		Method: http.MethodPost, Path: "/tokens",
-		Description: "Create an API token. Returns its plaintext once. Admin tokens manage the team, fleet tokens operate devices, and device tokens let one device connect.",
+		Description: "Create an API token. Returns its plaintext once. Admin tokens manage the team, fleet tokens operate devices, and device tokens let one device connect. A fleet token bound to a fleet, like a Particle product token, sees and changes only that fleet's devices, releases, rollouts, and events.",
 		Params: []param{
 			{Name: "name", Type: "string", Description: "What the token is for.", Required: true},
 			{Name: "scope", Type: "string", Description: "Defaults to admin.", Enum: []any{"admin", "fleet", "device"}},
 			{Name: "device_id", Type: "integer", Description: "The device a device token belongs to. Required for device tokens only."},
+			{Name: "fleet_id", Type: "integer", Description: "Bind a fleet token to this fleet, from list_fleets. Without it a fleet token reaches every fleet."},
 		},
 	},
 	{

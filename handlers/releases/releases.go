@@ -101,7 +101,12 @@ func Store(r *web.Request) *web.Response {
 	if platform == "" {
 		platform = "esp32"
 	}
-	fleet, err := actions.EnsureFleet(r, middleware.CallerFrom(r).Team.ID, form.Fleet)
+	caller := middleware.CallerFrom(r)
+	fleetName, ok := caller.InFleet(form.Fleet)
+	if !ok {
+		return web.Abortf(http.StatusForbidden, "This token can only upload releases to fleet %s.", caller.Fleet)
+	}
+	fleet, err := actions.EnsureFleet(r, caller.Team.ID, fleetName)
 	if err != nil {
 		_ = disk.Delete(r, storagePath)
 		return web.Fail(err)

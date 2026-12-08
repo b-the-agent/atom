@@ -34,9 +34,14 @@ func Show(r *web.Request) *web.Response {
 	}
 
 	props["tokens"], err = middleware.Scoped[models.APIToken](r).
-		With("device").
+		With("device", "fleet").
 		OrderByDesc("id").
 		Get(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	props["fleets"], err = middleware.Scoped[models.Fleet](r).OrderBy("name").Get(r)
 	if err != nil {
 		return web.Fail(err)
 	}

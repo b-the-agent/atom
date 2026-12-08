@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"go.laravel.com/db"
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
@@ -29,6 +30,9 @@ type Caller struct {
 	Role      string
 	Token     *models.APIToken
 	SessionID string
+	// Fleet confines a fleet-bound token to one fleet's devices, releases,
+	// rollouts, and events. Empty means the whole team.
+	Fleet string
 }
 
 func (c Caller) Can(ability Ability) bool {
@@ -54,6 +58,16 @@ func (c Caller) reach() Ability {
 	return Operate
 }
 
+// InFleet resolves the fleet a caller acts in: a fleet-bound token's own, or
+// name. It reports false when a fleet-bound token names another fleet.
+func (c Caller) InFleet(name string) (string, bool) {
+	if c.Fleet == "" {
+		return name, true
+	}
+
+	return c.Fleet, name == "" || name == c.Fleet
+}
+
 func (c Caller) Name() string {
 	if c.Token != nil {
 		return c.Token.Name
@@ -77,6 +91,10 @@ func (c Caller) Grantor() *int64 {
 func (c Caller) StillAuthorized(ctx context.Context) bool {
 	if c.Token != nil {
 		exists, err := model.Query[models.APIToken]().WhereEq("id", c.Token.ID).Exists(ctx)
+		if exists && err == nil && c.Token.FleetID != nil {
+			// A renamed fleet ends the stream, so it reconnects under the new name.
+			exists, err = model.Query[models.Fleet]().WhereEq("id", *c.Token.FleetID).WhereEq("name", c.Fleet).Exists(ctx)
+		}
 
 		return exists && err == nil
 	}
@@ -105,9 +123,30 @@ func CallerFrom(ctx context.Context) Caller {
 	return caller
 }
 
-// Scoped starts a query that only sees the caller's team's rows.
+// Scoped starts a query that only sees the caller's team's rows, and for a
+// fleet-bound token only its fleet's.
 func Scoped[T any](ctx context.Context) *model.Builder[T] {
-	return model.Query[T]().WhereEq("team_id", CallerFrom(ctx).Team.ID)
+	caller := CallerFrom(ctx)
+	q := model.Query[T]().WhereEq("team_id", caller.Team.ID)
+	if caller.Fleet == "" {
+		return q
+	}
+
+	switch any(*new(T)).(type) {
+	case models.Device, models.FirmwareRelease, models.Rollout, models.DeviceEvent:
+		return q.WhereEq("fleet", caller.Fleet)
+	case models.Fleet:
+		return q.WhereEq("name", caller.Fleet)
+	case models.OTADeployment, models.DeviceCommand, models.DeviceVital:
+		return q.WhereIn("device_id", db.Table("devices").Select("id").
+			WhereEq("team_id", caller.Team.ID).
+			WhereEq("fleet", caller.Fleet))
+	case models.Ledger, models.LedgerInstance:
+		return q
+	default:
+		// Members, invitations, and tokens belong to the whole team.
+		return q.WhereRaw("1 = 0")
+	}
 }
 
 // Require rejects callers whose role or token scope doesn't reach Ability.

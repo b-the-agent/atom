@@ -15,6 +15,7 @@ type StoreToken struct {
 	Name     string `json:"name"`
 	Scope    string `json:"scope"`
 	DeviceID *int64 `json:"device_id"`
+	FleetID  *int64 `json:"fleet_id"`
 }
 
 func (f *StoreToken) Rules() validation.Rules {
@@ -25,7 +26,7 @@ func (f *StoreToken) Rules() validation.Rules {
 }
 
 func Index(r *web.Request) *web.Response {
-	items, err := middleware.Scoped[models.APIToken](r).OrderByDesc("id").Get(r)
+	items, err := middleware.Scoped[models.APIToken](r).With("fleet").OrderByDesc("id").Get(r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -57,9 +58,29 @@ func Store(r *web.Request) *web.Response {
 		}
 	}
 
+	if form.FleetID != nil {
+		if scope != models.TokenScopeFleet {
+			return web.Invalid("fleet_id", "Only a fleet token can be bound to a fleet.")
+		}
+		owned, err := middleware.Scoped[models.Fleet](r).WhereEq("id", *form.FleetID).Exists(r)
+		if err != nil {
+			return web.Fail(err)
+		}
+		if !owned {
+			return web.Invalid("fleet_id", "The selected fleet is invalid.")
+		}
+	}
+
 	caller := middleware.CallerFrom(r)
 
-	token, plaintext, err := actions.CreateToken(r, caller.Team.ID, form.Name, scope, form.DeviceID, caller.Grantor())
+	token, plaintext, err := actions.IssueToken(r, models.APIToken{
+		TeamID:    caller.Team.ID,
+		Name:      form.Name,
+		Scope:     scope,
+		DeviceID:  form.DeviceID,
+		FleetID:   form.FleetID,
+		CreatedBy: caller.Grantor(),
+	})
 	if err != nil {
 		return web.Fail(err)
 	}

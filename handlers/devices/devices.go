@@ -2,6 +2,7 @@ package devices
 
 import (
 	"encoding/json"
+	"net/http"
 	"slices"
 
 	"go.laravel.com/db"
@@ -98,9 +99,14 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	team := middleware.CallerFrom(r).Team
+	caller := middleware.CallerFrom(r)
+	team := caller.Team
+	fleetName, ok := caller.InFleet(form.Fleet)
+	if !ok {
+		return web.Abortf(http.StatusForbidden, "This token can only add devices to fleet %s.", caller.Fleet)
+	}
 
-	fleet, err := actions.EnsureFleet(r, team.ID, form.Fleet)
+	fleet, err := actions.EnsureFleet(r, team.ID, fleetName)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -140,7 +146,12 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	_, plaintext, err := actions.CreateToken(r, team.ID, device.Name+" device token", models.TokenScopeDevice, &device.ID, nil)
+	// A fleet-bound caller's devices stay in its fleet, or their tokens would reach the whole team.
+	token := models.APIToken{TeamID: team.ID, Name: device.Name + " device token", Scope: models.TokenScopeDevice, DeviceID: &device.ID}
+	if caller.Fleet != "" {
+		token.FleetID = &fleet.ID
+	}
+	_, plaintext, err := actions.IssueToken(r, token)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -187,8 +198,15 @@ func Update(r *web.Request) *web.Response {
 
 	fleet, moving := form.Fleet.Get()
 	moving = moving && fleet != device.Fleet
+	if moving && middleware.CallerFrom(r).Fleet != "" {
+		return web.Abortf(http.StatusForbidden, "This token can't move devices out of fleet %s.", device.Fleet)
+	}
 	if moving {
-		if _, err := actions.EnsureFleet(r, device.TeamID, fleet); err != nil {
+		target, err := actions.EnsureFleet(r, device.TeamID, fleet)
+		if err != nil {
+			return web.Fail(err)
+		}
+		if err := actions.MoveDeviceTokens(r, device.ID, target.ID); err != nil {
 			return web.Fail(err)
 		}
 		// A lock belongs to the fleet the device leaves...

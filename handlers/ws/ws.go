@@ -132,7 +132,7 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bus := services.From(ctx).Bus
-	sub := bus.Register(caller.Team.ID, deviceID, deviceUID)
+	sub := bus.Register(caller.Team.ID, caller.Fleet, deviceID, deviceUID)
 	appCtx := context.WithoutCancel(ctx)
 
 	if device != nil {
@@ -465,7 +465,7 @@ func (g *gateway) attach(connCtx, appCtx context.Context, bus *eventbus.Hub, fra
 	n := &node{
 		caller: caller,
 		device: &device,
-		sub:    bus.Register(caller.Team.ID, &device.ID, device.UID),
+		sub:    bus.Register(caller.Team.ID, caller.Fleet, &device.ID, device.UID),
 		send:   func(inner any) { send(wrap(inner)) },
 		cancel: cancel,
 	}
@@ -684,6 +684,7 @@ func (c *connection) handle(ctx context.Context, frame clientFrame) {
 			functions = []string{}
 		}
 		c.bus.BroadcastDeviceUpdate(eventbus.DeviceUpdate{
+			Fleet:      device.Fleet,
 			TeamID:     device.TeamID,
 			DeviceID:   device.ID,
 			Variables:  frame.Variables,
@@ -692,6 +693,7 @@ func (c *connection) handle(ctx context.Context, frame clientFrame) {
 		})
 
 		c.bus.BroadcastPresence(eventbus.PresenceEvent{
+			Fleet:    device.Fleet,
 			TeamID:   device.TeamID,
 			DeviceID: device.ID,
 			UID:      device.UID,
@@ -743,6 +745,7 @@ func (c *connection) handle(ctx context.Context, frame clientFrame) {
 			return
 		}
 		c.bus.BroadcastDeviceUpdate(eventbus.DeviceUpdate{
+			Fleet:     device.Fleet,
 			TeamID:    device.TeamID,
 			DeviceID:  device.ID,
 			Variables: map[string]any{frame.Key: frame.Value},
@@ -813,6 +816,9 @@ func (c *connection) publish(ctx context.Context, frame clientFrame) {
 	}
 
 	fleet := frame.Fleet
+	if c.caller.Fleet != "" {
+		fleet = c.caller.Fleet
+	}
 	sourceName := c.caller.Name()
 	var sourceDeviceID *int64
 	if c.device != nil {
@@ -945,6 +951,7 @@ func markDeviceOnline(ctx context.Context, bus *eventbus.Hub, device *models.Dev
 		actions.PublishSystemEvent(ctx, *device, "status", status)
 	}
 	bus.BroadcastPresence(eventbus.PresenceEvent{
+		Fleet:    device.Fleet,
 		TeamID:   device.TeamID,
 		DeviceID: device.ID,
 		UID:      device.UID,

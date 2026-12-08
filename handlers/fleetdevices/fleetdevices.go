@@ -48,6 +48,9 @@ func Store(r *web.Request) *web.Response {
 		if err := actions.WithdrawTargetFirmware(r, devices[i]); err != nil {
 			return web.Fail(err)
 		}
+		if err := actions.MoveDeviceTokens(r, devices[i].ID, fleet.ID); err != nil {
+			return web.Fail(err)
+		}
 		if err := model.Update(r, &devices[i], db.Values{"fleet": fleet.Name, "locked_release_id": (*int64)(nil)}); err != nil {
 			return web.Fail(err)
 		}

@@ -219,6 +219,7 @@ func UpdateOTADeploymentStatus(
 	})
 
 	services.From(ctx).Bus.BroadcastOTAStatus(eventbus.OTAStatusEvent{
+		Fleet:        fleet,
 		TeamID:       dep.TeamID,
 		DeploymentID: dep.ID,
 		DeviceID:     dep.DeviceID,

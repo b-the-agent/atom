@@ -15,6 +15,7 @@ import (
 	"go.laravel.com/model"
 
 	"app/actions"
+	"app/eventbus"
 	"app/models"
 	"app/tests"
 )
@@ -407,5 +408,131 @@ func TestLockingADeviceToARelease(t *testing.T) {
 	authed.PatchJSON("/api/v1/fleets/home", map[string]any{"name": "house"}).AssertOK()
 	if renamed, _ := model.Find[models.Rollout](ctx, rollout.ID); renamed.Fleet != "house" {
 		t.Fatalf("expected the rollout renamed with its fleet, got %q", renamed.Fleet)
+	}
+}
+
+func TestFleetBoundTokensReachOnlyTheirFleet(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	team, _ := newTeam(t, ctx)
+	other, _ := newTeam(t, ctx)
+	admin := client.WithToken(newToken(t, ctx, team, models.TokenScopeAdmin))
+
+	lab := admin.PostJSON("/api/v1/fleets", map[string]any{"name": "lab"}).AssertCreated().JSON[fleetResp]().Fleet
+	admin.PostJSON("/api/v1/fleets", map[string]any{"name": "field"}).AssertCreated()
+	theirs := client.WithToken(newToken(t, ctx, other, models.TokenScopeAdmin)).
+		PostJSON("/api/v1/fleets", map[string]any{"name": "lab"}).AssertCreated().JSON[fleetResp]().Fleet
+	labDevice := admin.PostJSON("/api/v1/devices", map[string]any{"name": "bench", "fleet": "lab"}).
+		AssertCreated().JSON[deviceCreateResp]().Device
+	fieldDevice := admin.PostJSON("/api/v1/devices", map[string]any{"name": "pole", "fleet": "field"}).
+		AssertCreated().JSON[deviceCreateResp]().Device
+	labRelease := newRelease(t, ctx, team, "1.0.0", "lab")
+	fieldRelease := newRelease(t, ctx, team, "1.0.0", "field")
+
+	admin.PostJSON("/api/v1/tokens", map[string]any{"name": "x", "scope": "fleet", "fleet_id": theirs.ID}).
+		AssertStatus(http.StatusUnprocessableEntity)
+	admin.PostJSON("/api/v1/tokens", map[string]any{"name": "x", "scope": "admin", "fleet_id": lab.ID}).
+		AssertStatus(http.StatusUnprocessableEntity)
+	created := admin.PostJSON("/api/v1/tokens", map[string]any{"name": "lab ci", "scope": "fleet", "fleet_id": lab.ID}).
+		AssertCreated().JSON[struct {
+		Plaintext string `json:"plaintext"`
+	}]()
+	bound := client.WithToken(created.Plaintext)
+
+	devices := bound.Get("/api/v1/devices").AssertOK().JSON[struct {
+		Devices []models.Device `json:"devices"`
+	}]().Devices
+	if len(devices) != 1 || devices[0].ID != labDevice.ID {
+		t.Fatalf("expected only the lab device, got %+v", devices)
+	}
+	bound.Get(fmt.Sprintf("/api/v1/devices/%d", fieldDevice.ID)).AssertNotFound()
+	bound.Get(fmt.Sprintf("/api/v1/releases/%d", fieldRelease.ID)).AssertNotFound()
+	bound.Get(fmt.Sprintf("/api/v1/releases/%d", labRelease.ID)).AssertOK()
+	listed := bound.Get("/api/v1/fleets").AssertOK().JSON[struct {
+		Fleets []models.Fleet `json:"fleets"`
+	}]().Fleets
+	if len(listed) != 1 || listed[0].Name != "lab" {
+		t.Fatalf("expected only the lab fleet listed, got %+v", listed)
+	}
+	bound.Get("/api/v1/fleets/field").AssertNotFound()
+	bound.Get("/api/v1/fleets/lab").AssertOK()
+
+	// It can't leave its fleet or change the team's fleets.
+	bound.PostJSON("/api/v1/devices", map[string]any{"name": "x", "fleet": "field"}).AssertForbidden()
+	addedResp := bound.PostJSON("/api/v1/devices", map[string]any{"name": "new"}).AssertCreated().JSON[deviceCreateResp]()
+	added := addedResp.Device
+	if added.Fleet != "lab" {
+		t.Fatalf("expected a new device in lab, got %q", added.Fleet)
+	}
+
+	// The device token it mints stays in the fleet too.
+	admin.PostJSON("/api/v1/events", map[string]any{"name": "secret", "fleet": "field"}).AssertCreated()
+	minted := client.WithToken(addedResp.Token).Get("/api/v1/events?prefix=secret").AssertOK().JSON[struct {
+		Events []models.DeviceEvent `json:"events"`
+	}]().Events
+	if len(minted) != 0 {
+		t.Fatalf("a device minted by a fleet token read another fleet's events: %+v", minted)
+	}
+	bound.PatchJSON(fmt.Sprintf("/api/v1/devices/%d", labDevice.ID), map[string]any{"fleet": "field"}).AssertForbidden()
+	bound.PostJSON("/api/v1/fleets", map[string]any{"name": "mine"}).AssertForbidden()
+	bound.PatchJSON("/api/v1/fleets/lab", map[string]any{"name": "field2"}).AssertForbidden()
+	bound.DeleteJSON("/api/v1/fleets/lab").AssertForbidden()
+	bound.PostJSON("/api/v1/rollouts", map[string]any{
+		"release_id": labRelease.ID, "fleet": "field", "waves": []map[string]any{{"rest": true}},
+	}).AssertForbidden()
+	bound.PostJSON(fmt.Sprintf("/api/v1/devices/%d/ota", fieldDevice.ID), map[string]any{"release_id": labRelease.ID}).AssertNotFound()
+
+	// Its events land in its fleet, and it reads only its fleet's.
+	bound.PostJSON("/api/v1/events", map[string]any{"name": "note", "fleet": "field"}).AssertCreated()
+	admin.PostJSON("/api/v1/events", map[string]any{"name": "note", "fleet": "field"}).AssertCreated()
+	events := bound.Get("/api/v1/events?prefix=note").AssertOK().JSON[struct {
+		Events []models.DeviceEvent `json:"events"`
+	}]().Events
+	if len(events) != 1 || events[0].Fleet != "lab" {
+		t.Fatalf("expected only its own event, in lab, got %+v", events)
+	}
+
+	// Fleet ledgers: its own instance only.
+	ledger := models.Ledger{TeamID: team.ID, Name: "config", Scope: models.LedgerScopeFleet, Direction: models.LedgerCloudToDevice}
+	if err := model.Create(ctx, &ledger); err != nil {
+		t.Fatal(err)
+	}
+	bound.PutJSON("/api/v1/ledgers/config/instances/field", map[string]any{"data": map[string]any{"a": 1}}).AssertForbidden()
+	bound.PutJSON("/api/v1/ledgers/config/instances/lab", map[string]any{"data": map[string]any{"a": 1}}).AssertOK()
+
+	// Members and invitations belong to the team.
+	members := bound.Get("/api/v1/members").AssertOK().JSON[struct {
+		Members []any `json:"members"`
+	}]().Members
+	if len(members) != 0 {
+		t.Fatalf("expected no members for a fleet token, got %d", len(members))
+	}
+
+	// Deleting the fleet revokes its tokens.
+	admin.DeleteJSON(fmt.Sprintf("/api/v1/devices/%d", labDevice.ID)).AssertNoContent()
+	admin.DeleteJSON(fmt.Sprintf("/api/v1/devices/%d", added.ID)).AssertNoContent()
+	admin.DeleteJSON("/api/v1/fleets/lab").AssertNoContent()
+	bound.Get("/api/v1/devices").AssertUnauthorized()
+}
+
+func TestFleetBoundSubscribersHearOnlyTheirFleet(t *testing.T) {
+	hub := eventbus.New()
+	sub := hub.Register(1, "lab", nil, "")
+	hub.Subscribe(sub, "", "field")
+
+	hub.Publish(models.DeviceEvent{TeamID: 1, Name: "x", Fleet: "field"})
+	hub.BroadcastPresence(eventbus.PresenceEvent{TeamID: 1, Fleet: "field", DeviceID: 2, Online: true})
+	hub.BroadcastOTAStatus(eventbus.OTAStatusEvent{TeamID: 1, Fleet: "field", DeviceID: 2})
+	hub.BroadcastInfo(eventbus.InfoEvent{TeamID: 1, Fleet: "field", DeviceID: 2})
+	hub.BroadcastDeviceUpdate(eventbus.DeviceUpdate{TeamID: 1, Fleet: "field", DeviceID: 2})
+	hub.Publish(models.DeviceEvent{TeamID: 1, Name: "y", Fleet: "lab"})
+	hub.BroadcastPresence(eventbus.PresenceEvent{TeamID: 1, Fleet: "lab", DeviceID: 1, Online: true})
+
+	if len(sub.Events) != 1 || len(sub.Presence) != 1 || len(sub.OTAStatus) != 0 || len(sub.Info) != 0 || len(sub.Updates) != 0 {
+		t.Fatalf("expected only lab traffic, got events=%d presence=%d ota=%d info=%d updates=%d",
+			len(sub.Events), len(sub.Presence), len(sub.OTAStatus), len(sub.Info), len(sub.Updates))
+	}
+	if ev := <-sub.Events; ev.Fleet != "lab" {
+		t.Fatalf("expected the lab event, got %+v", ev)
 	}
 }

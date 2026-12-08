@@ -22,7 +22,12 @@
         TokenScope,
     } from '@/types/atom';
 
-    let { members, canManage, invitations = [], tokens = [] }: SettingsProps = $props();
+    let { members, canManage, invitations = [], tokens = [], fleets = [] }: SettingsProps = $props();
+
+    const fleetChoices = $derived([
+        { value: '', label: 'All fleets' },
+        ...fleets.map((f) => ({ value: String(f.id), label: f.name })),
+    ]);
 
     const auth = $derived(page.props.auth as Auth);
     // The link is flashed once; holding it here keeps it on screen through later partial reloads.
@@ -47,7 +52,7 @@
     const scopeLabel: Record<TokenScope, string> = { admin: 'Admin', fleet: 'Fleet', device: 'Device' };
     const scopeHelp: Record<TokenScope, string> = {
         admin: 'Everything in this team, including creating and revoking tokens.',
-        fleet: 'Devices, firmware and rollouts. Cannot manage tokens or people.',
+        fleet: 'Devices, firmware and rollouts. Cannot manage tokens or people. Bind it to one fleet to keep it there, like a Particle product token.',
         device: 'One device’s socket and events.',
     };
     const creatableScopes = [
@@ -62,6 +67,7 @@
 
     let tokenName = $state('');
     let tokenScope = $state<TokenScope>('admin');
+    let tokenFleet = $state('');
     let creatingToken = $state(false);
     let tokenError = $state<string | null>(null);
     let createdToken = $state<CreateTokenResponse | null>(null);
@@ -137,7 +143,11 @@
         creatingToken = true;
         tokenError = null;
         try {
-            createdToken = await createToken({ name: tokenName.trim(), scope: tokenScope });
+            createdToken = await createToken({
+                name: tokenName.trim(),
+                scope: tokenScope,
+                fleet_id: tokenScope === 'fleet' && tokenFleet ? Number(tokenFleet) : undefined,
+            });
             tokenName = '';
             router.reload({ only: ['tokens'] });
         } catch (err) {
@@ -399,6 +409,25 @@
                             </SelectContent>
                         </Select>
                     </Field>
+                    {#if tokenScope === 'fleet'}
+                        <Field class="w-48">
+                            <FieldLabel>Fleet</FieldLabel>
+                            <Select
+                                items={fleetChoices}
+                                value={tokenFleet}
+                                onValueChange={(value) => (tokenFleet = String(value ?? ''))}
+                            >
+                                <SelectTrigger class="justify-between">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {#each fleetChoices as item (item.value)}
+                                        <SelectItem value={item.value}>{item.label}</SelectItem>
+                                    {/each}
+                                </SelectContent>
+                            </Select>
+                        </Field>
+                    {/if}
                     <Button
                         type="submit"
                         data-variant="solid"
@@ -451,6 +480,10 @@
                                         <td class="text-fg-muted">
                                             {scopeLabel[token.scope]}{#if token.device}
                                                 <span> · {token.device.name}</span>
+                                            {:else if token.fleet}
+                                                <span> · {token.fleet.name}</span>
+                                            {:else if token.scope === 'fleet'}
+                                                <span> · all fleets</span>
                                             {/if}
                                         </td>
                                         <td class="text-fg-muted">

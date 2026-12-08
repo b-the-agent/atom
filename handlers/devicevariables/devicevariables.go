@@ -84,6 +84,7 @@ func Update(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	services.From(r).Bus.BroadcastDeviceUpdate(eventbus.DeviceUpdate{
+		Fleet:     device.Fleet,
 		TeamID:    device.TeamID,
 		DeviceID:  device.ID,
 		Variables: map[string]any{key: val},

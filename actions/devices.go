@@ -136,6 +136,7 @@ func RecordDeviceInfo(ctx context.Context, bus *eventbus.Hub, device *models.Dev
 	device.InfoUpdatedAt = &now
 
 	bus.BroadcastInfo(eventbus.InfoEvent{
+		Fleet:     device.Fleet,
 		TeamID:    device.TeamID,
 		DeviceID:  device.ID,
 		Info:      info,

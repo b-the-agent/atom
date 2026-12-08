@@ -94,7 +94,10 @@ func Store(r *web.Request) *web.Response {
 		}).WithStatus(http.StatusUnprocessableEntity)
 	}
 
-	fleet := form.Fleet
+	fleet, ok := middleware.CallerFrom(r).InFleet(form.Fleet)
+	if !ok {
+		return web.Abortf(http.StatusForbidden, "This token can only roll out to fleet %s.", fleet)
+	}
 	if fleet == "" {
 		fleet = release.Fleet
 	}

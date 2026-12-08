@@ -151,7 +151,16 @@ func TokenCaller(ctx context.Context, raw string) (Caller, error) {
 		return Caller{}, err
 	}
 
-	return Caller{Team: team, Token: &token}, nil
+	caller := Caller{Team: team, Token: &token}
+	if token.FleetID != nil {
+		fleet, err := model.Query[models.Fleet]().WhereEq("team_id", team.ID).Find(ctx, *token.FleetID)
+		if err != nil {
+			return Caller{}, err
+		}
+		caller.Fleet = fleet.Name
+	}
+
+	return caller, nil
 }
 
 func findToken(ctx context.Context, raw string) (models.APIToken, error) {

@@ -3,6 +3,7 @@ package ledgerinstances
 import (
 	"errors"
 	"net/http"
+	"slices"
 
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
@@ -39,6 +40,11 @@ func Index(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	if middleware.CallerFrom(r).Fleet != "" {
+		items = slices.DeleteFunc(items, func(inst models.LedgerInstance) bool {
+			return reach(r, ledger, inst.ScopeValue) != nil
+		})
+	}
 	for i := range items {
 		items[i].Hydrate()
 	}
@@ -52,6 +58,9 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	if err := reach(r, ledger, r.PathValue("scope")); err != nil {
+		return web.Fail(err)
+	}
 	inst, err := actions.FindLedgerInstance(r, ledger, r.PathValue("scope"))
 	if err != nil {
 		return web.Fail(err)
@@ -80,6 +89,9 @@ func Update(r *web.Request) *web.Response {
 	if err := checkScope(r, ledger, scope); err != nil {
 		return web.Fail(err)
 	}
+	if err := reach(r, ledger, scope); err != nil {
+		return web.Fail(err)
+	}
 
 	inst, err := actions.SetLedgerInstance(r, ledger, scope, form.Data, form.SetMode, middleware.CallerFrom(r).Name())
 	if errors.Is(err, actions.ErrLedgerTooLarge) {
@@ -102,6 +114,9 @@ func Destroy(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	if err := reach(r, ledger, r.PathValue("scope")); err != nil {
+		return web.Fail(err)
+	}
 	inst, err := actions.FindLedgerInstance(r, ledger, r.PathValue("scope"))
 	if err != nil {
 		return web.Fail(err)
@@ -133,4 +148,30 @@ func checkScope(r *web.Request, ledger models.Ledger, scope string) error {
 	}
 
 	return nil
+}
+
+// reach keeps a fleet-bound token to its own fleet's instance and its
+// devices' instances.
+func reach(r *web.Request, ledger models.Ledger, scope string) error {
+	caller := middleware.CallerFrom(r)
+	if caller.Fleet == "" {
+		return nil
+	}
+
+	switch ledger.Scope {
+	case models.LedgerScopeDevice:
+		owned, err := middleware.Scoped[models.Device](r).WhereEq("uid", scope).Exists(r)
+		if err != nil {
+			return err
+		}
+		if owned {
+			return nil
+		}
+	case models.LedgerScopeFleet:
+		if scope == caller.Fleet {
+			return nil
+		}
+	}
+
+	return web.Errorf(http.StatusForbidden, "This token can only reach fleet %s.", caller.Fleet)
 }

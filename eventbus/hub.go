@@ -22,6 +22,7 @@ var (
 )
 
 type PresenceEvent struct {
+	Fleet    string `json:"-"`
 	TeamID   int64  `json:"-"`
 	DeviceID int64  `json:"device_id"`
 	UID      string `json:"uid"`
@@ -55,6 +56,7 @@ type OTAUpdate struct {
 }
 
 type OTAStatusEvent struct {
+	Fleet        string `json:"-"`
 	TeamID       int64  `json:"-"`
 	DeploymentID int64  `json:"deployment_id"`
 	DeviceID     int64  `json:"device_id"`
@@ -66,6 +68,7 @@ type OTAStatusEvent struct {
 
 // InfoEvent carries a device's merged info after it reports something new.
 type InfoEvent struct {
+	Fleet     string         `json:"-"`
 	TeamID    int64          `json:"-"`
 	DeviceID  int64          `json:"device_id"`
 	Info      map[string]any `json:"info"`
@@ -82,6 +85,7 @@ type Reply struct {
 // variable values, and after a device.hello its functions and components.
 // Nil fields did not change.
 type DeviceUpdate struct {
+	Fleet      string                   `json:"-"`
 	TeamID     int64                    `json:"-"`
 	DeviceID   int64                    `json:"device_id"`
 	Variables  map[string]any           `json:"variables,omitempty"`
@@ -107,6 +111,8 @@ type Subscriber struct {
 	teamID    int64
 	deviceID  *int64
 	deviceUID string
+	// fleet confines a fleet-bound token's subscriber to one fleet.
+	fleet string
 
 	mu   sync.RWMutex
 	subs map[string]string
@@ -120,12 +126,22 @@ func (s *Subscriber) DeviceUID() string {
 	return s.deviceUID
 }
 
-// observes keeps a device's connection from watching the rest of its team's fleet.
-func (s *Subscriber) observes(deviceID int64) bool {
+// observes keeps a device's connection from watching the rest of its team,
+// and a fleet-bound subscriber from watching other fleets.
+func (s *Subscriber) observes(deviceID int64, fleet string) bool {
+	if s.fleet != "" && s.fleet != fleet {
+		return false
+	}
+
 	return s.deviceID == nil || *s.deviceID == deviceID
 }
 
 func (s *Subscriber) matches(ev models.DeviceEvent) bool {
+	// A fleet-confined device still hears events published to the whole team.
+	if s.fleet != "" && ev.Fleet != s.fleet && (s.deviceID == nil || ev.Fleet != "") {
+		return false
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -176,7 +192,9 @@ func New() *Hub {
 	}
 }
 
-func (h *Hub) Register(teamID int64, deviceID *int64, deviceUID string) *Subscriber {
+// Register adds a subscriber for a team. A non-empty fleet confines it to that
+// fleet, for fleet-bound tokens.
+func (h *Hub) Register(teamID int64, fleet string, deviceID *int64, deviceUID string) *Subscriber {
 	sub := &Subscriber{
 		ID:           randomID("cli_"),
 		Events:       make(chan models.DeviceEvent, 64),
@@ -189,6 +207,7 @@ func (h *Hub) Register(teamID int64, deviceID *int64, deviceUID string) *Subscri
 		InfoRequests: make(chan struct{}, 1),
 		Frames:       make(chan map[string]any, 32),
 		teamID:       teamID,
+		fleet:        fleet,
 		deviceID:     deviceID,
 		deviceUID:    deviceUID,
 		subs:         make(map[string]string),
@@ -224,6 +243,9 @@ func (h *Hub) Unregister(sub *Subscriber) (wentOffline bool) {
 }
 
 func (h *Hub) Subscribe(sub *Subscriber, prefix, fleet string) {
+	if sub.fleet != "" {
+		fleet = sub.fleet
+	}
 	sub.mu.Lock()
 	sub.subs[prefix] = fleet
 	sub.mu.Unlock()
@@ -249,7 +271,7 @@ func (h *Hub) Publish(ev models.DeviceEvent) {
 
 func (h *Hub) BroadcastPresence(p PresenceEvent) {
 	for _, s := range h.teamSubscribers(p.TeamID) {
-		if !s.observes(p.DeviceID) {
+		if !s.observes(p.DeviceID, p.Fleet) {
 			continue
 		}
 		select {
@@ -278,7 +300,7 @@ func (h *Hub) SendOTAApply(deviceID, deploymentID int64) bool {
 
 func (h *Hub) BroadcastOTAStatus(st OTAStatusEvent) {
 	for _, s := range h.teamSubscribers(st.TeamID) {
-		if !s.observes(st.DeviceID) {
+		if !s.observes(st.DeviceID, st.Fleet) {
 			continue
 		}
 		select {
@@ -292,7 +314,7 @@ func (h *Hub) BroadcastOTAStatus(st OTAStatusEvent) {
 // which have no use for their own info echoed back.
 func (h *Hub) BroadcastInfo(ev InfoEvent) {
 	for _, s := range h.teamSubscribers(ev.TeamID) {
-		if s.deviceID != nil {
+		if s.deviceID != nil || (s.fleet != "" && s.fleet != ev.Fleet) {
 			continue
 		}
 		select {
@@ -305,7 +327,7 @@ func (h *Hub) BroadcastInfo(ev InfoEvent) {
 // BroadcastDeviceUpdate reaches people watching the team, like BroadcastInfo.
 func (h *Hub) BroadcastDeviceUpdate(update DeviceUpdate) {
 	for _, s := range h.teamSubscribers(update.TeamID) {
-		if s.deviceID != nil {
+		if s.deviceID != nil || (s.fleet != "" && s.fleet != update.Fleet) {
 			continue
 		}
 		select {
