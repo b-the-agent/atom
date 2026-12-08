@@ -1,0 +1,155 @@
+import { DeviceOSError, type WebSocketConstructor } from '@diy-deviceos/sdk';
+import { getFlag, hasFlag, parseArgs } from './args.js';
+import { runConfigCommand, runLoginCommand } from './commands/config.js';
+import {
+  runCallCommand,
+  runDevicesCommand,
+  runPubCommand,
+  runStatusCommand,
+  runSubCommand,
+  runTokensCommand,
+  runVarsCommand,
+} from './commands/core.js';
+import { runOtaCommand } from './commands/ota.js';
+import {
+  runSerialCommand,
+  runVirtualDeviceCommand,
+} from './commands/serial.js';
+import { resolveConfig } from './config.js';
+import { createClientFromContext, type CommandContext } from './context.js';
+import { createStyle } from './format.js';
+import { CLI_VERSION, formatMainHelp } from './help.js';
+
+export interface RunCliOptions {
+  env?: Record<string, string | undefined>;
+  isTTY?: boolean;
+  stdout?: (text: string) => void;
+  stderr?: (text: string) => void;
+  prompt?: (question: string) => Promise<string>;
+  fetchImpl?: typeof fetch;
+  WebSocketImpl?: WebSocketConstructor;
+  signal?: AbortSignal;
+  spawnImpl?: CommandContext['spawnImpl'];
+  listSerialPortsImpl?: CommandContext['listSerialPortsImpl'];
+}
+
+export async function runCli(
+  argv: string[],
+  opts: RunCliOptions = {},
+): Promise<number> {
+  const args = parseArgs(argv);
+  const env = opts.env ?? process.env;
+  const stdout = opts.stdout ?? ((t: string) => process.stdout.write(t));
+  const stderr = opts.stderr ?? ((t: string) => process.stderr.write(t));
+  const isTTY = opts.isTTY ?? Boolean(process.stdout.isTTY);
+  const json = hasFlag(args, 'json');
+  const colorEnabled =
+    !json &&
+    !hasFlag(args, 'no-color') &&
+    !env.NO_COLOR &&
+    (isTTY || env.FORCE_COLOR === '1');
+  const style = createStyle(colorEnabled);
+
+  const cmd = args.positionals[0];
+
+  if (!cmd && hasFlag(args, 'version')) {
+    if (json) {
+      stdout(`${JSON.stringify({ version: CLI_VERSION })}\n`);
+    } else {
+      stdout(`atom v${CLI_VERSION}\n`);
+    }
+    return 0;
+  }
+
+  if (!cmd || cmd === 'help' || hasFlag(args, 'help')) {
+    stdout(`${formatMainHelp(style)}\n`);
+    return 0;
+  }
+
+  const config = await resolveConfig({
+    flagUrl: getFlag(args, 'url'),
+    flagToken: getFlag(args, 'token'),
+    env,
+  });
+
+  const ctx: CommandContext = {
+    args,
+    config,
+    json,
+    style,
+    isTTY,
+    env,
+    stdout,
+    stderr,
+    prompt: opts.prompt,
+    fetchImpl: opts.fetchImpl,
+    WebSocketImpl: opts.WebSocketImpl,
+    signal: opts.signal,
+    spawnImpl: opts.spawnImpl,
+    listSerialPortsImpl: opts.listSerialPortsImpl,
+    requireClient: () =>
+      createClientFromContext({
+        config,
+        fetchImpl: opts.fetchImpl,
+        WebSocketImpl: opts.WebSocketImpl,
+      }),
+    printJson: (data: unknown) => {
+      stdout(`${JSON.stringify(data, null, 2)}\n`);
+    },
+  };
+
+  try {
+    switch (cmd) {
+      case 'config':
+        return await runConfigCommand(ctx);
+      case 'login':
+        return await runLoginCommand(ctx);
+      case 'status':
+        return await runStatusCommand(ctx);
+      case 'tokens':
+        return await runTokensCommand(ctx);
+      case 'devices':
+      case 'device':
+        return await runDevicesCommand(ctx);
+      case 'vars':
+      case 'var':
+        return await runVarsCommand(ctx);
+      case 'call':
+        return await runCallCommand(ctx);
+      case 'pub':
+      case 'publish':
+        return await runPubCommand(ctx);
+      case 'sub':
+      case 'subscribe':
+        return await runSubCommand(ctx);
+      case 'ota':
+        return await runOtaCommand(ctx);
+      case 'serial':
+        return await runSerialCommand(ctx);
+      case 'virtual-device':
+      case 'vdev':
+        return await runVirtualDeviceCommand(ctx);
+      default:
+        throw new Error(
+          `Unknown command "${cmd}". Run \`atom --help\` to see available commands.`,
+        );
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (json) {
+      const payload: Record<string, unknown> = { error: message };
+      if (err instanceof DeviceOSError) {
+        payload.status = err.status;
+        if (err.code) payload.code = err.code;
+      }
+      stderr(`${JSON.stringify(payload)}\n`);
+    } else if (err instanceof DeviceOSError) {
+      stderr(
+        `${style.red('error')} ${style.dim(`[HTTP ${err.status}]`)} ${message}\n`,
+      );
+    } else {
+      stderr(`${style.red('error')} ${message}\n`);
+    }
+    return 1;
+  }
+}

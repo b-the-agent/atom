@@ -1,0 +1,742 @@
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Server, ServerWebSocket } from 'bun';
+import { parseArgs } from '../src/args.js';
+import { runCli } from '../src/app.js';
+import { parseTypedValue } from '../src/resolve.js';
+
+interface RecordedReq {
+  method: string;
+  pathname: string;
+  search: string;
+  auth: string | null;
+  body: unknown;
+}
+
+const sampleDevice = {
+  id: 1,
+  uid: 'dev_aabbccddeeff0011',
+  name: 'cyd-desk',
+  fleet: 'lab',
+  platform: 'esp32-cyd',
+  firmware_version: '1.0.0',
+  online: true,
+  last_seen_at: '2026-01-01T00:00:00Z',
+  functions: ['rgb', 'reboot'],
+  variables: { temp: 22.5, armed: true },
+  metadata: { room: 'office' },
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:00:00Z',
+};
+
+const sampleRelease = {
+  id: 7,
+  uid: 'rel_1122334455667788',
+  version: '1.2.0',
+  platform: 'esp32-cyd',
+  fleet: 'lab',
+  filename: 'firmware.bin',
+  sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+  size_bytes: 2048,
+  notes: 'Initial CYD OTA',
+  created_at: '2026-01-02T00:00:00Z',
+  updated_at: '2026-01-02T00:00:00Z',
+};
+
+const sampleDeployment = {
+  id: 42,
+  uid: 'ota_1122334455667788',
+  release_id: 7,
+  device_id: 1,
+  status: 'dispatched',
+  progress: 0,
+  error_message: '',
+  started_at: '2026-01-02T00:01:00Z',
+  completed_at: null,
+  created_at: '2026-01-02T00:01:00Z',
+  updated_at: '2026-01-02T00:01:00Z',
+};
+
+let server: Server<unknown>;
+let baseUrl: string;
+let tmpDir: string;
+let configPath: string;
+const recorded: RecordedReq[] = [];
+const wsSockets: ServerWebSocket<unknown>[] = [];
+let onWsOpenHook: ((ws: ServerWebSocket<unknown>) => void) | null = null;
+let onWsMessageHook:
+  | ((ws: ServerWebSocket<unknown>, msg: Record<string, unknown>) => void)
+  | null = null;
+
+async function execCli(
+  argv: string[],
+  extraOpts: Parameters<typeof runCli>[1] = {},
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  let stdout = '';
+  let stderr = '';
+  const code = await runCli(argv, {
+    env: {
+      DEVICEOS_CONFIG: configPath,
+      NO_COLOR: '1',
+      ...extraOpts.env,
+    },
+    isTTY: false,
+    stdout: (t) => {
+      stdout += t;
+    },
+    stderr: (t) => {
+      stderr += t;
+    },
+    ...extraOpts,
+  });
+  return { code, stdout, stderr };
+}
+
+beforeAll(async () => {
+  tmpDir = await mkdtemp(join(tmpdir(), 'deviceos-cli-test-'));
+  configPath = join(tmpDir, 'config.json');
+
+  server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req, srv) {
+      const url = new URL(req.url);
+      if (url.pathname === '/api/v1/ws') {
+        if (srv.upgrade(req, { data: undefined })) {
+          return undefined;
+        }
+        return new Response('Upgrade failed', { status: 400 });
+      }
+
+      let body: unknown = undefined;
+      if (req.method !== 'GET' && req.method !== 'DELETE') {
+        const ct = req.headers.get('content-type') ?? '';
+        if (ct.includes('application/json')) {
+          body = await req.json();
+        } else if (ct.includes('multipart/form-data')) {
+          const form = await req.formData();
+          const entries: Record<string, unknown> = {};
+          form.forEach((v, k) => {
+            entries[k] =
+              typeof v === 'string'
+                ? v
+                : `[file:${(v as File).name}:${(v as File).size}]`;
+          });
+          body = entries;
+        } else {
+          body = await req.text();
+        }
+      }
+
+      recorded.push({
+        method: req.method,
+        pathname: url.pathname,
+        search: url.search,
+        auth: req.headers.get('authorization'),
+        body,
+      });
+
+      if (req.method === 'GET' && url.pathname === '/api/version') {
+        return Response.json({ laravel: '0.1.0-test' });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/tokens') {
+        const b = (body ?? {}) as Record<string, unknown>;
+        return Response.json(
+          {
+            token: {
+              id: 9,
+              name: String(b.name ?? 'cli'),
+              scope: b.scope ?? 'admin',
+              device_id: b.device_id ?? null,
+            },
+            plaintext: 'tok_bootstrap_secret_999',
+          },
+          { status: 201 },
+        );
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/tokens') {
+        return Response.json({
+          tokens: [{ id: 9, name: 'cli', scope: 'admin', device_id: null }],
+        });
+      }
+      if (req.method === 'DELETE' && url.pathname === '/api/v1/tokens/9') {
+        return new Response(null, { status: 204 });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/devices') {
+        return Response.json({ devices: [sampleDevice] });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/devices/1') {
+        return Response.json({ device: sampleDevice });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/devices') {
+        const b = (body ?? {}) as Record<string, unknown>;
+        return Response.json(
+          {
+            device: { ...sampleDevice, id: 2, name: String(b.name ?? 'new') },
+            token: 'dev_tok_created_123',
+          },
+          { status: 201 },
+        );
+      }
+      if (req.method === 'PATCH' && url.pathname === '/api/v1/devices/1') {
+        const b = (body ?? {}) as Record<string, unknown>;
+        return Response.json({ device: { ...sampleDevice, ...b } });
+      }
+      if (req.method === 'DELETE' && url.pathname === '/api/v1/devices/1') {
+        return new Response(null, { status: 204 });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/devices/1/variables') {
+        return Response.json({ variables: { temp: 22.5, armed: true } });
+      }
+      if (
+        req.method === 'PUT' &&
+        url.pathname.startsWith('/api/v1/devices/1/variables/')
+      ) {
+        const key = decodeURIComponent(
+          url.pathname.slice('/api/v1/devices/1/variables/'.length),
+        );
+        const b = (body ?? {}) as { value: unknown };
+        return Response.json({ key, value: b.value });
+      }
+      if (
+        req.method === 'POST' &&
+        url.pathname === '/api/v1/devices/1/functions/rgb'
+      ) {
+        const b = (body ?? {}) as { arg?: string };
+        return Response.json({
+          call_id: 'call_1',
+          device_id: 1,
+          name: 'rgb',
+          return_value: `ok:${b.arg ?? ''}`,
+        });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/events') {
+        const b = (body ?? {}) as Record<string, unknown>;
+        return Response.json(
+          {
+            event: {
+              id: 55,
+              name: String(b.name ?? ''),
+              data: String(b.data ?? ''),
+              source_device_id: null,
+              source_name: 'server',
+              fleet: String(b.fleet ?? 'default'),
+              ttl_seconds: Number(b.ttl_seconds ?? 60),
+              private: Boolean(b.private ?? false),
+              published_at: '2026-01-02T00:00:00Z',
+            },
+          },
+          { status: 201 },
+        );
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/events/stream') {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            const ev = {
+              id: 77,
+              name: 'cyd/rgb',
+              data: '{"r":255}',
+              source_device_id: 1,
+              source_name: 'cyd-desk',
+              fleet: 'lab',
+              ttl_seconds: 60,
+              private: false,
+              published_at: '2026-01-02T00:00:00Z',
+            };
+            controller.enqueue(
+              encoder.encode(`event: device-event\ndata: ${JSON.stringify(ev)}\n\n`),
+            );
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/releases') {
+        return Response.json({ releases: [sampleRelease] });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/releases') {
+        return Response.json({ release: sampleRelease }, { status: 201 });
+      }
+      if (req.method === 'DELETE' && url.pathname === '/api/v1/releases/7') {
+        return new Response(null, { status: 204 });
+      }
+      if (
+        req.method === 'GET' &&
+        (url.pathname === '/api/v1/ota' ||
+          url.pathname === '/api/v1/devices/1/ota')
+      ) {
+        return Response.json({ deployments: [sampleDeployment] });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/devices/1/ota') {
+        return Response.json(
+          { deployment: sampleDeployment, dispatched: true },
+          { status: 201 },
+        );
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/fleets/lab/ota') {
+        return Response.json(
+          { deployments: [sampleDeployment], dispatched_count: 1 },
+          { status: 201 },
+        );
+      }
+
+      return Response.json({ error: 'Not found' }, { status: 404 });
+    },
+    websocket: {
+      open(ws) {
+        wsSockets.push(ws);
+        onWsOpenHook?.(ws);
+      },
+      message(ws, message) {
+        try {
+          const parsed = JSON.parse(String(message)) as Record<string, unknown>;
+          onWsMessageHook?.(ws, parsed);
+        } catch {
+          // ignore
+        }
+      },
+    },
+  });
+
+  baseUrl = `http://127.0.0.1:${server.port}`;
+});
+
+afterAll(async () => {
+  server.stop(true);
+  await rm(tmpDir, { recursive: true, force: true });
+});
+
+describe('CLI arg parsing & value typing', () => {
+  it('parses positionals, repeated flags, booleans, and typed values', () => {
+    const parsed = parseArgs([
+      'virtual-device',
+      '--token',
+      'abc',
+      '--var',
+      'a=1',
+      '--var=b=true',
+      '--json',
+    ]);
+    expect(parsed.positionals).toEqual(['virtual-device']);
+    expect(parsed.flags.get('token')).toEqual(['abc']);
+    expect(parsed.flags.get('var')).toEqual(['a=1', 'b=true']);
+    expect(parsed.booleans.has('json')).toBe(true);
+
+    expect(parseTypedValue('42.5')).toBe(42.5);
+    expect(parseTypedValue('true')).toBe(true);
+    expect(parseTypedValue('false')).toBe(false);
+    expect(parseTypedValue('{"a":1}')).toEqual({ a: 1 });
+    expect(parseTypedValue('hello')).toBe('hello');
+  });
+});
+
+describe('CLI config, login, status, tokens', () => {
+  it('prints grouped help and version', async () => {
+    const help = await execCli(['--help']);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain('OTA & FIRMWARE RELEASES');
+    expect(help.stdout).toContain('HARDWARE & SIMULATOR');
+
+    const ver = await execCli(['--version', '--json']);
+    expect(ver.code).toBe(0);
+    expect(JSON.parse(ver.stdout)).toEqual({ version: '0.1.0' });
+  });
+
+  it('sets/shows config and bootstraps admin token via login', async () => {
+    const login = await execCli([
+      'login',
+      '--url',
+      baseUrl,
+      '--bootstrap',
+      '--name',
+      'my-laptop',
+      '--json',
+    ]);
+    expect(login.code).toBe(0);
+    const loginJson = JSON.parse(login.stdout);
+    expect(loginJson.bootstrapped).toBe(true);
+    expect(loginJson.plaintext).toBe('tok_bootstrap_secret_999');
+
+    const show = await execCli(['config', 'show', '--json']);
+    expect(show.code).toBe(0);
+    const showJson = JSON.parse(show.stdout);
+    expect(showJson.url).toBe(baseUrl);
+    expect(showJson.token_configured).toBe(true);
+    expect(showJson.source.url).toBe('config');
+
+    const pathRes = await execCli(['config', 'path']);
+    expect(pathRes.stdout.trim()).toBe(configPath);
+
+    // Env var precedence: ATOM_URL / ATOM_TOKEN override config, DEVICEOS_* fallback works
+    const atomEnv = await execCli(['config', 'show', '--json'], {
+      env: {
+        ATOM_CONFIG: configPath,
+        ATOM_URL: 'http://atom.local:9000',
+        ATOM_TOKEN: 'atom_env_tok_1234',
+      },
+    });
+    expect(atomEnv.code).toBe(0);
+    expect(JSON.parse(atomEnv.stdout).url).toBe('http://atom.local:9000');
+    expect(JSON.parse(atomEnv.stdout).source.url).toBe('env');
+
+    const fallbackEnv = await execCli(['config', 'show', '--json'], {
+      env: {
+        DEVICEOS_CONFIG: configPath,
+        DEVICEOS_URL: 'http://legacy.local:8080',
+        DEVICEOS_TOKEN: 'legacy_tok_1234',
+      },
+    });
+    expect(fallbackEnv.code).toBe(0);
+    expect(JSON.parse(fallbackEnv.stdout).url).toBe('http://legacy.local:8080');
+    expect(JSON.parse(fallbackEnv.stdout).source.token).toBe('env');
+  });
+
+  it('reports server status and manages tokens', async () => {
+    const st = await execCli(['status', '--json']);
+    expect(st.code).toBe(0);
+    const stJson = JSON.parse(st.stdout);
+    expect(stJson.reachable).toBe(true);
+    expect(stJson.devices.online).toBe(1);
+    expect(stJson.recent_releases.length).toBe(1);
+
+    const list = await execCli(['tokens', 'list', '--json']);
+    expect(list.code).toBe(0);
+    expect(JSON.parse(list.stdout).tokens.length).toBe(1);
+
+    const created = await execCli([
+      'tokens',
+      'create',
+      'ci',
+      '--scope',
+      'fleet',
+      '--json',
+    ]);
+    expect(created.code).toBe(0);
+    expect(JSON.parse(created.stdout).plaintext).toBe('tok_bootstrap_secret_999');
+
+    const del = await execCli(['tokens', 'delete', '9', '--json']);
+    expect(del.code).toBe(0);
+    expect(JSON.parse(del.stdout).deleted).toBe(true);
+  });
+});
+
+describe('CLI devices, vars, call, pub, sub', () => {
+  it('supports device resolution by ID, uid, and exact name', async () => {
+    const byName = await execCli(['devices', 'get', 'cyd-desk', '--json']);
+    expect(byName.code).toBe(0);
+    expect(JSON.parse(byName.stdout).device.id).toBe(1);
+
+    const byUid = await execCli([
+      'devices',
+      'get',
+      'dev_aabbccddeeff0011',
+      '--json',
+    ]);
+    expect(byUid.code).toBe(0);
+    expect(JSON.parse(byUid.stdout).device.name).toBe('cyd-desk');
+
+    const list = await execCli(['devices', 'list']);
+    expect(list.code).toBe(0);
+    expect(list.stdout).toContain('cyd-desk');
+    expect(list.stdout).toContain('online');
+
+    const created = await execCli([
+      'devices',
+      'create',
+      'sensor-2',
+      '--fleet',
+      'lab',
+      '--json',
+    ]);
+    expect(created.code).toBe(0);
+    expect(JSON.parse(created.stdout).token).toBe('dev_tok_created_123');
+
+    const updated = await execCli([
+      'devices',
+      'update',
+      'cyd-desk',
+      '--fleet',
+      'prod',
+      '--json',
+    ]);
+    expect(updated.code).toBe(0);
+    expect(JSON.parse(updated.stdout).device.fleet).toBe('prod');
+  });
+
+  it('gets/sets vars, calls remote functions, publishes and subscribes via SSE', async () => {
+    const vAll = await execCli(['vars', 'get', 'cyd-desk', '--json']);
+    expect(vAll.code).toBe(0);
+    expect(JSON.parse(vAll.stdout).variables.temp).toBe(22.5);
+
+    const vKey = await execCli(['vars', 'get', 'cyd-desk', 'temp']);
+    expect(vKey.code).toBe(0);
+    expect(vKey.stdout.trim()).toBe('22.5');
+
+    const vSet = await execCli([
+      'vars',
+      'set',
+      'cyd-desk',
+      'brightness',
+      '80',
+      '--json',
+    ]);
+    expect(vSet.code).toBe(0);
+    expect(JSON.parse(vSet.stdout).value).toBe(80);
+
+    const callRes = await execCli(['call', 'cyd-desk', 'rgb', '255,0,0', '--json']);
+    expect(callRes.code).toBe(0);
+    const callJson = JSON.parse(callRes.stdout);
+    expect(callJson.return_value).toBe('ok:255,0,0');
+    expect(typeof callJson.latency_ms).toBe('number');
+
+    const pubRes = await execCli([
+      'pub',
+      'cyd/rgb',
+      '{"r":255}',
+      '--fleet',
+      'lab',
+      '--private',
+      '--json',
+    ]);
+    expect(pubRes.code).toBe(0);
+    expect(JSON.parse(pubRes.stdout).event.name).toBe('cyd/rgb');
+
+    const subRes = await execCli(['sub', 'cyd/', '--fleet', 'lab', '--sse', '--json']);
+    expect(subRes.code).toBe(0);
+    const ev = JSON.parse(subRes.stdout.trim());
+    expect(ev.id).toBe(77);
+    expect(ev.name).toBe('cyd/rgb');
+  });
+});
+
+describe('CLI OTA commands (upload, releases, status, flash --watch, rollout, build-and-flash)', () => {
+  it('uploads, lists, deletes releases, and queries OTA status', async () => {
+    const binPath = join(tmpDir, 'test-fw.bin');
+    await writeFile(binPath, new Uint8Array([0xe9, 0x01, 0x02, 0x03]));
+
+    const up = await execCli([
+      'ota',
+      'upload',
+      binPath,
+      '--version',
+      '1.2.0',
+      '--platform',
+      'esp32-cyd',
+      '--fleet',
+      'lab',
+      '--notes',
+      'Test release',
+      '--json',
+    ]);
+    expect(up.code).toBe(0);
+    expect(JSON.parse(up.stdout).release.id).toBe(7);
+
+    const rels = await execCli(['ota', 'releases', '--json']);
+    expect(rels.code).toBe(0);
+    expect(JSON.parse(rels.stdout).releases.length).toBe(1);
+
+    const del = await execCli(['ota', 'releases', 'delete', '7', '--json']);
+    expect(del.code).toBe(0);
+    expect(JSON.parse(del.stdout).deleted).toBe(true);
+
+    const status = await execCli(['ota', 'status', '--device', 'cyd-desk', '--json']);
+    expect(status.code).toBe(0);
+    expect(JSON.parse(status.stdout).deployments[0].id).toBe(42);
+  });
+
+  it('flashes with --watch and renders live WS ota.status progress until succeeded', async () => {
+    onWsOpenHook = (ws) => {
+      setTimeout(() => {
+        ws.send(
+          JSON.stringify({
+            type: 'ota.status',
+            deployment_id: 42,
+            device_id: 1,
+            release_id: 7,
+            status: 'downloading',
+            progress: 50,
+          }),
+        );
+      }, 15);
+      setTimeout(() => {
+        ws.send(
+          JSON.stringify({
+            type: 'ota.status',
+            deployment_id: 42,
+            device_id: 1,
+            release_id: 7,
+            status: 'succeeded',
+            progress: 100,
+          }),
+        );
+      }, 30);
+    };
+
+    try {
+      const res = await execCli(['ota', 'flash', 'cyd-desk', '7', '--watch']);
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain('50%');
+      expect(res.stdout).toContain('100%');
+      expect(res.stdout).toContain('succeeded');
+    } finally {
+      onWsOpenHook = null;
+    }
+  });
+
+  it('rolls out to a fleet and runs build-and-flash end to end', async () => {
+    const rollout = await execCli([
+      'ota',
+      'rollout',
+      'lab',
+      '7',
+      '--online-only',
+      '--json',
+    ]);
+    expect(rollout.code).toBe(0);
+    expect(JSON.parse(rollout.stdout).dispatched_count).toBe(1);
+
+    // Create fake PlatformIO project with .pio/build/esp32/firmware.bin
+    const fakeProj = join(tmpDir, 'fake-pio');
+    const buildDir = join(fakeProj, '.pio', 'build', 'esp32');
+    await mkdir(buildDir, { recursive: true });
+    await writeFile(join(buildDir, 'firmware.bin'), new Uint8Array([1, 2, 3, 4]));
+
+    onWsOpenHook = (ws) => {
+      setTimeout(() => {
+        ws.send(
+          JSON.stringify({
+            type: 'ota.status',
+            deployment_id: 42,
+            device_id: 1,
+            release_id: 7,
+            status: 'succeeded',
+            progress: 100,
+          }),
+        );
+      }, 15);
+    };
+
+    const spawnedCmds: string[][] = [];
+    try {
+      const baf = await execCli(
+        [
+          'ota',
+          'build-and-flash',
+          'cyd-desk',
+          '--project',
+          fakeProj,
+          '--version',
+          '1.2.1',
+        ],
+        {
+          spawnImpl: async (cmd) => {
+            spawnedCmds.push(cmd);
+            return { exitCode: 0, stdout: 'SUCCESS', stderr: '' };
+          },
+        },
+      );
+      expect(baf.code).toBe(0);
+      expect(spawnedCmds).toEqual([['pio', 'run']]);
+      expect(baf.stdout).toContain('1/3');
+      expect(baf.stdout).toContain('2/3');
+      expect(baf.stdout).toContain('3/3');
+      expect(baf.stdout).toContain('succeeded');
+    } finally {
+      onWsOpenHook = null;
+    }
+  });
+});
+
+describe('CLI serial & virtual-device', () => {
+  it('lists serial ports and provisions ESP32 over serial', async () => {
+    const list = await execCli(['serial', 'list', '--json'], {
+      listSerialPortsImpl: async () => ['/dev/cu.usbserial-0001'],
+    });
+    expect(list.code).toBe(0);
+    expect(JSON.parse(list.stdout).ports).toEqual(['/dev/cu.usbserial-0001']);
+
+    let capturedCmd: string[] = [];
+    const prov = await execCli(
+      [
+        'serial',
+        'provision',
+        '--port',
+        '/dev/cu.usbserial-0001',
+        '--ssid',
+        'MyNet',
+        '--pass',
+        'secret123',
+        '--url',
+        baseUrl,
+        '--token',
+        'dev_tok_1',
+        '--json',
+      ],
+      {
+        spawnImpl: async (cmd) => {
+          capturedCmd = cmd;
+          return { exitCode: 0, stdout: '[DeviceOS] Saved Wi-Fi SSID: MyNet\n', stderr: '' };
+        },
+      },
+    );
+    expect(prov.code).toBe(0);
+    expect(capturedCmd[0]).toBe('python3');
+    expect(capturedCmd).toContain('wifi set MyNet secret123');
+    expect(capturedCmd).toContain(`cloud set ${baseUrl} dev_tok_1`);
+    expect(capturedCmd).toContain('status');
+    const provJson = JSON.parse(prov.stdout);
+    expect(provJson.provisioned).toBe(true);
+  });
+
+  it('connects a live virtual-device and responds to function.call frames', async () => {
+    const controller = new AbortController();
+    let fnResultFrame: Record<string, unknown> | undefined;
+
+    onWsMessageHook = (ws, msg) => {
+      if (msg.type === 'device.hello') {
+        ws.send(JSON.stringify({ type: 'connected', client_id: 'v1', device_id: 1 }));
+        ws.send(
+          JSON.stringify({
+            type: 'function.call',
+            call_id: 'fc_1',
+            name: 'echo',
+            arg: 'hello-cli',
+          }),
+        );
+      } else if (msg.type === 'function.result') {
+        fnResultFrame = msg;
+        controller.abort();
+      }
+    };
+
+    try {
+      const res = await execCli(
+        [
+          'virtual-device',
+          '--token',
+          'dev_tok_v1',
+          '--var',
+          'temp=21.5',
+          '--fn',
+          'echo=$arg',
+          '--json',
+        ],
+        { signal: controller.signal },
+      );
+      expect(res.code).toBe(0);
+      expect(fnResultFrame).toEqual({
+        type: 'function.result',
+        call_id: 'fc_1',
+        return_value: 'hello-cli',
+      });
+      expect(res.stdout).toContain('hello-cli');
+    } finally {
+      onWsMessageHook = null;
+    }
+  });
+});
