@@ -50,6 +50,7 @@ const unsubPresence = os.onPresence((p) => {
 // 5. Read/write variables & invoke remote functions
 await os.variables.set(device.id, 'target_temp', 22.5);
 const vars = await os.variables.getAll(device.id);
+const { value, cached } = await os.variables.get(device.id, 'temp'); // live read, stored value if the device doesn't answer
 const res = await os.functions.call(device.id, 'setRelay', 'on', {
   timeout_ms: 5000,
 });
@@ -58,6 +59,36 @@ const res = await os.functions.call(device.id, 'setRelay', 'on', {
 unsubscribe();
 unsubPresence();
 os.disconnect();
+```
+
+## System Events
+
+The cloud's own system events use the `atom/` prefix instead of Particle's `spark/`: subscribe to `atom/status`, not `spark/status`. Atom never publishes `spark/*` events. See [docs/protocol.md](../../docs/protocol.md#events) for the full list of names.
+
+```ts
+os.subscribe('atom/status', (event) => {
+  console.log(`${event.source_name} is ${event.data}`); // "online" or "offline"
+});
+```
+
+## Device Control, Vitals & Ledgers
+
+```ts
+await os.devices.signal(device.id, true);          // start the identify blink
+await os.devices.command(device.id, 'reset');      // reset | safe_mode | factory_reset | setup | vitals
+
+const vitals = await os.vitals.list(device.id, { limit: 10 }); // newest first
+await os.vitals.refresh(device.id);                             // ask the device for fresh vitals
+
+await os.ledgers.create({ name: 'config', scope: 'fleet', direction: 'cloud_to_device' });
+await os.ledgers.instances.set('config', 'greenhouse', { interval: 30 }, { mode: 'merge' });
+const instances = await os.ledgers.instances.list('config');
+```
+
+Publishing accepts `contentType` and `ttl` (seconds). `Uint8Array` or `ArrayBuffer` data is base64-encoded, as the protocol requires for `application/octet-stream`, `image/jpeg` and `image/png`:
+
+```ts
+await os.publish('cam/snapshot', jpegBytes, { contentType: 'image/jpeg', ttl: 60 });
 ```
 
 ## Streaming Events via SSE (Fetch-based)
@@ -94,6 +125,8 @@ const unsubOta = os.onOtaStatus((ev) => {
 // Deploy to a single device or roll out to a fleet
 await os.ota.deployToDevice(device.id, release.id);
 await os.ota.deployToFleet('greenhouse', release.id, { online_only: true });
+// Install even on devices that currently have updates disabled
+await os.ota.deployToDevice(device.id, release.id, { force: true });
 
 unsubOta();
 ```
@@ -156,4 +189,31 @@ const unsub = handle.subscribe('cmd/', (event) => {
 // Clean shutdown
 unsub();
 handle.disconnect();
+```
+
+Variables can be getter functions (sync or async); the device evaluates them when it says hello and each time the cloud reads the variable live. Types (`bool`, `int`, `double`, `string`) are inferred from the values unless you pass `variableTypes`. The ping interval follows the server's `keepalive_s` unless you set `pingIntervalMs`.
+
+```ts
+const handle = deviceClient.connectDevice({
+  variables: { temp: () => readSensor() },
+  system: { platform: 'virtual', sdk: 'ts' },
+  onSignal: (on) => console.log(on ? 'blinking' : 'stopped'),
+  onCommand: (command) => {
+    if (command === 'vitals') handle.sendVitals({ system: { uptime: process.uptime() } });
+  },
+});
+
+await handle.ready();
+console.log(handle.limits, handle.keepaliveSeconds);   // from the server's `connected` frame
+
+const ack = await handle.publish('door', 'open', { ack: true }); // resolves on publish.ack, rejects on error or after 20 s
+const serverTime = await handle.syncTime();                       // Unix ms
+
+const config = handle.ledger('config');
+config.onSync(({ data }) => console.log('config changed', data));
+await config.get();                                   // asks for ledger.get, resolves on the next ledger.sync
+await handle.ledger('readings').set({ temp: 21 }, { mode: 'merge' }); // device-to-cloud ledgers
+
+handle.keepAlive(120);
+handle.goodbye('sleep', 300); // sends device.goodbye, then disconnects
 ```

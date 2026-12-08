@@ -388,6 +388,68 @@ export async function startMockServer(): Promise<MockServer> {
         return json(200, { variables: { temp: 22.5, mode: 'auto' } });
       }
       if (
+        req.method === 'GET' &&
+        fullUrl.pathname === '/api/v1/devices/1/variables/temp'
+      ) {
+        return json(200, { key: 'temp', value: 23.25, cached: true });
+      }
+      if (req.method === 'PUT' && fullUrl.pathname === '/api/v1/devices/1/signal') {
+        return json(200, { ok: true });
+      }
+      if (req.method === 'POST' && fullUrl.pathname === '/api/v1/devices/1/commands') {
+        const body = (parsedBody ?? {}) as { command?: string };
+        return json(202, { command: body.command, command_id: 'cmd_1' });
+      }
+      if (req.method === 'GET' && fullUrl.pathname === '/api/v1/devices/1/vitals') {
+        return json(200, {
+          vitals: [
+            {
+              id: 3,
+              device_id: 1,
+              payload: { device: { system: { uptime: 60 } } },
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ],
+        });
+      }
+      if (req.method === 'POST' && fullUrl.pathname === '/api/v1/devices/1/vitals') {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (req.method === 'GET' && fullUrl.pathname === '/api/v1/ledgers') {
+        return json(200, {
+          ledgers: [
+            {
+              id: 1,
+              name: 'config',
+              description: '',
+              scope: 'team',
+              direction: 'cloud_to_device',
+              created_at: '2026-01-01T00:00:00Z',
+              updated_at: '2026-01-01T00:00:00Z',
+            },
+          ],
+        });
+      }
+      if (
+        req.method === 'PUT' &&
+        fullUrl.pathname === '/api/v1/ledgers/config/instances/team'
+      ) {
+        const body = (parsedBody ?? {}) as { data?: Record<string, unknown> };
+        return json(200, {
+          ledger: { id: 1, name: 'config' },
+          instance: {
+            id: 2,
+            ledger_id: 1,
+            scope: 'team',
+            data: body.data ?? {},
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:00Z',
+          },
+        });
+      }
+      if (
         req.method === 'PUT' &&
         fullUrl.pathname.startsWith('/api/v1/devices/1/variables/')
       ) {

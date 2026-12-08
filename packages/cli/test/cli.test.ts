@@ -214,6 +214,75 @@ beforeAll(async () => {
       if (req.method === 'GET' && url.pathname === '/api/v1/devices/1/variables') {
         return Response.json({ variables: { temp: 22.5, armed: true } });
       }
+      if (req.method === 'GET' && url.pathname === '/api/v1/devices/1/variables/temp') {
+        return Response.json({ key: 'temp', value: 22.5, cached: false });
+      }
+      if (req.method === 'PUT' && url.pathname === '/api/v1/devices/1/signal') {
+        return Response.json({ ok: true });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/devices/1/commands') {
+        const b = (body ?? {}) as { command?: string };
+        return Response.json({ command: b.command, command_id: 'cmd_9', status: 'sent' }, { status: 202 });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/devices/1/commands') {
+        return Response.json({
+          commands: [
+            {
+              id: 9,
+              device_id: 1,
+              command_id: 'cmd_9',
+              command: 'reset',
+              status: 'deferred',
+              error: 'resets are disabled on the device',
+              completed_at: null,
+              created_at: '2026-12-08T08:00:00Z',
+              updated_at: '2026-12-08T08:00:01Z',
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/devices/1/vitals') {
+        if (req.method === 'POST') {
+          return new Response(null, { status: 202 });
+        }
+        return Response.json({
+          vitals: [
+            {
+              id: 1,
+              device_id: 1,
+              payload: {
+                device: {
+                  system: { uptime: 3642, memory: { total: 327680, used: 44032 } },
+                  network: { signal: { rssi: -62 } },
+                },
+              },
+              created_at: '2026-01-02T00:00:00Z',
+            },
+          ],
+        });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/ledgers') {
+        return Response.json({
+          ledgers: [
+            { name: 'config', description: 'Desk config', scope: 'fleet', direction: 'cloud_to_device' },
+          ],
+        });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/ledgers') {
+        return Response.json({ ledger: { description: '', ...(body as object) } }, { status: 201 });
+      }
+      if (url.pathname === '/api/v1/ledgers/config/instances/lab') {
+        if (req.method === 'PUT') {
+          const b = (body ?? {}) as { data?: Record<string, unknown> };
+          return Response.json({
+            ledger: { id: 1, name: 'config' },
+            instance: { id: 2, ledger_id: 1, scope: 'lab', data: b.data },
+          });
+        }
+        if (req.method === 'DELETE') {
+          return new Response(null, { status: 204 });
+        }
+      }
       if (
         req.method === 'PUT' &&
         url.pathname.startsWith('/api/v1/devices/1/variables/')
@@ -557,6 +626,94 @@ describe('CLI devices, vars, call, pub, sub', () => {
   });
 });
 
+describe('CLI device control, vitals, ledgers, and new publish/OTA flags', () => {
+  it('reads variables live and sends signal, reset, and commands', async () => {
+    const live = await execCli(['get', 'cyd-desk', 'temp', '--json']);
+    expect(live.code).toBe(0);
+    expect(JSON.parse(live.stdout)).toEqual({ device_id: 1, key: 'temp', value: 22.5, cached: false });
+    expect(recorded.at(-1)?.pathname).toBe('/api/v1/devices/1/variables/temp');
+
+    const off = await execCli(['signal', 'cyd-desk', 'off']);
+    expect(off.code).toBe(0);
+    expect(recorded.at(-1)?.body).toEqual({ signal: false });
+
+    const safe = await execCli(['reset', 'cyd-desk', '--safe-mode']);
+    expect(safe.code).toBe(0);
+    expect(recorded.at(-1)?.body).toEqual({ command: 'safe_mode' });
+    expect(safe.stdout).toContain('cmd_9');
+
+    const factory = await execCli(['reset', 'cyd-desk', '--factory', '--json']);
+    expect(JSON.parse(factory.stdout).command).toBe('factory_reset');
+
+    const setup = await execCli(['command', 'cyd-desk', 'setup']);
+    expect(setup.code).toBe(0);
+    expect(recorded.at(-1)?.body).toEqual({ command: 'setup' });
+
+    const bad = await execCli(['command', 'cyd-desk', 'reboot']);
+    expect(bad.code).toBe(1);
+
+    const waited = await execCli(['reset', 'cyd-desk', '--wait']);
+    expect(waited.code).toBe(0);
+    expect(waited.stdout).toContain('deferred');
+    expect(waited.stdout).toContain('resets are disabled on the device');
+
+    const listed = await execCli(['command', 'cyd-desk', '--json']);
+    expect(JSON.parse(listed.stdout).commands[0].status).toBe('deferred');
+  });
+
+  it('shows vitals, refreshes them, and manages ledgers', async () => {
+    const vitals = await execCli(['vitals', 'cyd-desk', '--refresh', '--limit', '5']);
+    expect(vitals.code).toBe(0);
+    expect(recorded.some((r) => r.method === 'POST' && r.pathname === '/api/v1/devices/1/vitals')).toBe(true);
+    expect(recorded.at(-1)?.search).toBe('?limit=5');
+    expect(vitals.stdout).toContain('3642s');
+    expect(vitals.stdout).toContain('-62 dBm');
+
+    const list = await execCli(['ledger', 'list']);
+    expect(list.code).toBe(0);
+    expect(list.stdout).toContain('config');
+    expect(list.stdout).toContain('cloud_to_device');
+
+    const set = await execCli(['ledger', 'set', 'config', 'lab', 'interval=30', 'mode=eco', '--merge', '--json']);
+    expect(set.code).toBe(0);
+    expect(recorded.at(-1)?.body).toEqual({ data: { interval: 30, mode: 'eco' }, set_mode: 'merge' });
+
+    const setJson = await execCli(['ledger', 'set', 'config', 'lab', '{"a":[1,2]}']);
+    expect(setJson.code).toBe(0);
+    expect(recorded.at(-1)?.body).toEqual({ data: { a: [1, 2] }, set_mode: 'replace' });
+
+    const created = await execCli([
+      'ledger', 'create', 'readings', '--scope', 'device', '--direction', 'device_to_cloud', '--json',
+    ]);
+    expect(created.code).toBe(0);
+    expect(recorded.at(-1)?.body).toEqual({ name: 'readings', scope: 'device', direction: 'device_to_cloud' });
+
+    const del = await execCli(['ledger', 'delete', 'config', 'lab']);
+    expect(del.code).toBe(0);
+    expect(recorded.at(-1)?.method).toBe('DELETE');
+    expect(recorded.at(-1)?.pathname).toBe('/api/v1/ledgers/config/instances/lab');
+  });
+
+  it('passes --content-type/--ttl on publish and --force on OTA deploys', async () => {
+    const pub = await execCli(['pub', 'cam/frame', 'AQID', '--content-type', 'application/octet-stream', '--ttl', '30']);
+    expect(pub.code).toBe(0);
+    expect(recorded.at(-1)?.body).toEqual({
+      name: 'cam/frame',
+      data: 'AQID',
+      ttl_seconds: 30,
+      content_type: 'application/octet-stream',
+    });
+
+    const flash = await execCli(['ota', 'flash', 'cyd-desk', '7', '--force']);
+    expect(flash.code).toBe(0);
+    expect(recorded.at(-1)?.body).toEqual({ release_id: 7, force: true });
+
+    const rollout = await execCli(['ota', 'rollout', 'lab', '7', '--force']);
+    expect(rollout.code).toBe(0);
+    expect(recorded.at(-1)?.body).toEqual({ release_id: 7, force: true });
+  });
+});
+
 describe('CLI OTA commands (upload, releases, status, flash --watch, rollout, build-and-flash)', () => {
   it('uploads, lists, deletes releases, and queries OTA status', async () => {
     const binPath = join(tmpDir, 'test-fw.bin');
@@ -739,6 +896,7 @@ describe('CLI serial & virtual-device', () => {
   it('connects a live virtual-device and responds to function.call frames', async () => {
     const controller = new AbortController();
     let fnResultFrame: Record<string, unknown> | undefined;
+    let vitalsFrame: Record<string, unknown> | undefined;
 
     onWsMessageHook = (ws, msg) => {
       if (msg.type === 'device.hello') {
@@ -753,6 +911,9 @@ describe('CLI serial & virtual-device', () => {
         );
       } else if (msg.type === 'function.result') {
         fnResultFrame = msg;
+        ws.send(JSON.stringify({ type: 'device.command', command: 'vitals', command_id: 'k1' }));
+      } else if (msg.type === 'device.vitals') {
+        vitalsFrame = msg;
         controller.abort();
       }
     };
@@ -778,6 +939,7 @@ describe('CLI serial & virtual-device', () => {
         return_value: 'hello-cli',
       });
       expect(res.stdout).toContain('hello-cli');
+      expect(typeof (vitalsFrame?.vitals as { system?: { uptime?: unknown } })?.system?.uptime).toBe('number');
     } finally {
       onWsMessageHook = null;
     }

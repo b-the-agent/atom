@@ -21,6 +21,9 @@ const VALUE_FLAGS = new Set([
   'limit',
   'timeout',
   'ttl',
+  'content-type',
+  'direction',
+  'description',
   'version',
   'notes',
   'project',
@@ -57,6 +60,12 @@ const BOOLEAN_FLAGS = new Set([
   'sse',
   'watch',
   'online-only',
+  'force',
+  'refresh',
+  'merge',
+  'safe-mode',
+  'factory',
+  'wait',
   'yes',
 ]);
 

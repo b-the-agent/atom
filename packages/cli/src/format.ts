@@ -119,6 +119,8 @@ export function formatOtaStatus(status: string, style: Style): string {
       return style.cyan(`↻ ${status}`);
     case 'dispatched':
       return style.yellow(`→ ${status}`);
+    case 'deferred':
+      return style.yellow(`… ${status}`);
     default:
       return style.dim(`· ${status}`);
   }

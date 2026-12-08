@@ -282,7 +282,7 @@ async function runOtaFlash(ctx: CommandContext): Promise<number> {
   const releaseIdStr = ctx.args.positionals[3];
   if (!deviceRef || !releaseIdStr) {
     throw new Error(
-      'Usage: atom ota flash <device> <release-id> [--watch]',
+      'Usage: atom ota flash <device> <release-id> [--force] [--watch]',
     );
   }
   const releaseId = Number(releaseIdStr);
@@ -292,7 +292,11 @@ async function runOtaFlash(ctx: CommandContext): Promise<number> {
 
   const watch = hasFlag(ctx.args, 'watch');
   const dev = await resolveDevice(client, deviceRef);
-  const res = await client.ota.deployToDevice(dev.id, releaseId);
+  const res = await client.ota.deployToDevice(
+    dev.id,
+    releaseId,
+    hasFlag(ctx.args, 'force') ? { force: true } : undefined,
+  );
   const s = ctx.style;
 
   if (!watch) {
@@ -326,7 +330,7 @@ async function runOtaRollout(ctx: CommandContext): Promise<number> {
   const releaseIdStr = ctx.args.positionals[3];
   if (!fleet || !releaseIdStr) {
     throw new Error(
-      'Usage: atom ota rollout <fleet> <release-id> [--online-only] [--watch]',
+      'Usage: atom ota rollout <fleet> <release-id> [--online-only] [--force] [--watch]',
     );
   }
   const releaseId = Number(releaseIdStr);
@@ -338,6 +342,7 @@ async function runOtaRollout(ctx: CommandContext): Promise<number> {
   const watch = hasFlag(ctx.args, 'watch');
   const res = await client.ota.deployToFleet(fleet, releaseId, {
     ...(onlineOnly ? { online_only: true } : {}),
+    ...(hasFlag(ctx.args, 'force') ? { force: true } : {}),
   });
   const s = ctx.style;
 
@@ -428,7 +433,7 @@ async function runOtaBuildAndFlash(ctx: CommandContext): Promise<number> {
   const deviceRef = ctx.args.positionals[2];
   if (!deviceRef) {
     throw new Error(
-      'Usage: atom ota build-and-flash <device> [--project firmware/examples/esp32-cyd] [--version <v>] [--platform esp32-cyd] [--fleet default]',
+      'Usage: atom ota build-and-flash <device> [--project firmware/examples/esp32-cyd] [--version <v>] [--platform esp32-cyd] [--fleet default] [--force]',
     );
   }
 
@@ -482,7 +487,11 @@ async function runOtaBuildAndFlash(ctx: CommandContext): Promise<number> {
   });
 
   // 3. Trigger OTA & watch progress
-  const deployed = await client.ota.deployToDevice(dev.id, release.id);
+  const deployed = await client.ota.deployToDevice(
+    dev.id,
+    release.id,
+    hasFlag(ctx.args, 'force') ? { force: true } : undefined,
+  );
   if (!ctx.json) {
     ctx.stdout(
       `${s.cyan('3/3')} Flashing ${s.bold(dev.name)} (release #${release.id}, deployment #${deployed.deployment.id})...\n`,

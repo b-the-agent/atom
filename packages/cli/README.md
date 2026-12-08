@@ -77,18 +77,50 @@ atom devices update cyd-desk --fleet prod
 atom devices delete cyd-desk
 
 atom vars get cyd-desk
-atom vars get cyd-desk temp
+atom vars get cyd-desk temp        # live read; falls back to the stored value
+atom get cyd-desk temp             # same as above
 atom vars set cyd-desk target_temp 22.5
 
 atom call cyd-desk rgb "255,0,128" --timeout 5000
 ```
 
+### Device Control & Vitals
+```bash
+atom signal cyd-desk               # start the identify blink
+atom signal cyd-desk off
+atom reset cyd-desk                # plain reset
+atom reset cyd-desk --safe-mode
+atom reset cyd-desk --factory
+atom command cyd-desk setup        # reset | safe_mode | factory_reset | setup | vitals
+
+atom vitals cyd-desk --limit 10    # stored vitals, newest first
+atom vitals cyd-desk --refresh     # ask the device for fresh vitals first
+```
+
+### Ledgers
+Instance scopes are a device UID, a fleet name, or `team`.
+
+```bash
+atom ledger list
+atom ledger create config --scope fleet --direction cloud_to_device --description "Desk settings"
+atom ledger get config             # definition and every instance
+atom ledger get config lab         # one instance's data
+atom ledger set config lab interval=30 mode=eco --merge
+atom ledger set config lab '{"interval":30}'
+atom ledger delete config lab      # one instance
+atom ledger delete config          # the whole ledger
+```
+
 ### Event Bus (Pub / Sub)
 ```bash
 atom pub cyd/rgb '{"r":0,"g":255,"b":128}' --fleet lab
+atom pub cyd/state '{"on":true}' --content-type application/json --ttl 300
 atom sub cyd/ --fleet lab          # WebSocket stream
 atom sub temp/ --sse               # Fetch-based SSE stream
+atom sub atom/status               # cloud system events (online/offline)
 ```
+
+The cloud's own system events use the `atom/` prefix instead of Particle's `spark/`: subscribe to `atom/status`, not `spark/status`. Atom never publishes `spark/*` events. See [docs/protocol.md](../../docs/protocol.md#events) for the full list of names.
 
 ### Firmware Releases & OTA Updates
 ```bash
@@ -108,6 +140,9 @@ atom ota flash cyd-desk 7 --watch
 
 # Roll out to an entire fleet
 atom ota rollout lab 7 --online-only --watch
+
+# Install even on devices that have updates disabled (otherwise they report "deferred")
+atom ota flash cyd-desk 7 --force
 
 # One-command PlatformIO build -> upload -> flash -> watch
 atom ota build-and-flash cyd-desk \
@@ -131,7 +166,8 @@ atom serial provision \
 # Open serial monitor (uses PlatformIO or screen)
 atom serial monitor --port /dev/cu.usbserial-0001 --baud 115200
 
-# Simulate a device for testing apps without hardware (no OTA or provisioning)
+# Simulate a device for testing apps without hardware (no OTA or provisioning).
+# It answers live variable reads, prints signal/command frames, and replies to the vitals command.
 atom virtual-device \
   --token <device-token> \
   --var temp=21.5 --var mode=auto \

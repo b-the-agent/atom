@@ -279,6 +279,37 @@ export async function runVirtualDeviceCommand(
         );
       }
     },
+    onSignal: (on) => {
+      if (ctx.json) {
+        ctx.stdout(`${JSON.stringify({ type: 'device.signal', signal: on })}\n`);
+      } else {
+        ctx.stdout(`${s.magenta('signal')} ${on ? 'on' : 'off'}\n`);
+      }
+    },
+    onCommand: (command, commandId) => {
+      if (ctx.json) {
+        ctx.stdout(
+          `${JSON.stringify({ type: 'device.command', command, command_id: commandId })}\n`,
+        );
+      } else {
+        ctx.stdout(`${s.magenta('command')} ${s.bold(command)}\n`);
+      }
+      if (command === 'vitals') {
+        const memory = process.memoryUsage();
+        handle.sendVitals({
+          system: {
+            uptime: Math.round(process.uptime()),
+            memory: {
+              total: memory.heapTotal,
+              used: memory.heapUsed,
+              free: memory.heapTotal - memory.heapUsed,
+            },
+          },
+        });
+        return 'done';
+      }
+      return { status: 'unsupported', error: 'a virtual device cannot run this command' };
+    },
     onDisconnected: () => {
       if (!ctx.json) {
         ctx.stderr(`${s.yellow('○')} Virtual device disconnected\n`);

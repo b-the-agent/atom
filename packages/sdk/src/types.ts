@@ -11,6 +11,11 @@ export interface Device {
   last_seen_at: string | null;
   functions: string[];
   variables: Record<string, unknown>;
+  variable_types?: Record<string, VariableType>;
+  last_reset_reason?: string;
+  safe_mode?: boolean;
+  last_disconnect_reason?: string;
+  sleeping_until?: string | null;
   metadata: Record<string, unknown>;
   /** What the device last reported about itself: chip, network, memory, signal, uptime. */
   info: Record<string, unknown>;
@@ -18,6 +23,47 @@ export interface Device {
   created_at: string;
   updated_at: string;
 }
+
+export type VariableType = 'bool' | 'int' | 'double' | 'string';
+
+export type DeviceCommand =
+  | 'reset'
+  | 'safe_mode'
+  | 'factory_reset'
+  | 'setup'
+  | 'vitals';
+
+export interface DeviceCommandResult {
+  device_id?: number;
+  command: DeviceCommand;
+  command_id?: string;
+  status?: DeviceCommandStatus;
+}
+
+/** `sent` until the device answers with `device.command.result`. */
+export type DeviceCommandStatus = 'sent' | 'deferred' | 'done' | 'failed' | 'unsupported';
+
+/** A command as stored by the server (`GET /devices/{id}/commands`). */
+export interface DeviceCommandRecord {
+  id: number;
+  device_id: number;
+  command_id: string;
+  command: DeviceCommand;
+  status: DeviceCommandStatus;
+  error: string;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * What a virtual device's `onCommand` handler answers. Returning nothing
+ * answers `done`; return `deferred` and later call `commandResult` to finish.
+ */
+export type DeviceCommandOutcome =
+  | Exclude<DeviceCommandStatus, 'sent'>
+  | { status: Exclude<DeviceCommandStatus, 'sent'>; error?: string }
+  | void;
 
 export interface CreateDeviceInput {
   name: string;
@@ -44,6 +90,7 @@ export interface DeviceEvent {
   id: number;
   name: string;
   data: string;
+  content_type?: string;
   source_device_id: number | null;
   source_name: string;
   fleet: string;
@@ -61,8 +108,29 @@ export interface ListEventsFilter {
 
 export interface PublishEventOptions {
   fleet?: string;
+  /** Seconds; same as `ttl`. */
   ttl_seconds?: number;
+  /** Seconds the event stays relevant. Takes precedence over `ttl_seconds`. */
+  ttl?: number;
+  /**
+   * Defaults to `text/plain` on the server. Binary data (Uint8Array or
+   * ArrayBuffer) is base64-encoded, as the protocol requires for
+   * `application/octet-stream`, `image/jpeg` and `image/png`.
+   */
+  contentType?: string;
   private?: boolean;
+}
+
+export interface VirtualDevicePublishOptions extends PublishEventOptions {
+  /** Ask the server for a `publish.ack` and return a promise for it (Particle's WITH_ACK). */
+  ack?: boolean;
+}
+
+export interface PublishAck {
+  ack_id: string;
+  ok: boolean;
+  event_id?: number;
+  error?: string;
 }
 
 export interface PresenceEvent {
@@ -74,6 +142,80 @@ export interface PresenceEvent {
 export interface VariableResult {
   key: string;
   value: unknown;
+}
+
+export interface VariableReadResult {
+  key: string;
+  value: unknown;
+  /** True when the device did not answer and the stored value was returned. */
+  cached: boolean;
+}
+
+/** Particle diagnostics layout; every key is optional. */
+export interface DeviceVitals {
+  system?: Record<string, unknown>;
+  network?: Record<string, unknown>;
+  cloud?: Record<string, unknown>;
+  power?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface DeviceVitalsRecord {
+  id: number;
+  device_id: number;
+  /** `{ device: <vitals sent by the device>, service: { cloud: ... } }` */
+  payload: {
+    device?: DeviceVitals;
+    service?: Record<string, unknown>;
+  };
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface ListVitalsOptions {
+  limit?: number;
+}
+
+export type LedgerScope = 'device' | 'fleet' | 'team';
+export type LedgerDirection = 'cloud_to_device' | 'device_to_cloud';
+export type LedgerSetMode = 'replace' | 'merge';
+
+export interface Ledger {
+  id: number;
+  team_id?: number;
+  name: string;
+  description: string;
+  scope: LedgerScope;
+  direction: LedgerDirection;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateLedgerInput {
+  name: string;
+  description?: string;
+  scope: LedgerScope;
+  direction: LedgerDirection;
+}
+
+export interface UpdateLedgerInput {
+  description: string;
+}
+
+export interface LedgerInstance {
+  id: number;
+  team_id?: number;
+  ledger_id: number;
+  /** Device UID, fleet name, or `team`. */
+  scope: string;
+  data: Record<string, unknown>;
+  updated_by?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SetLedgerInstanceOptions {
+  mode?: LedgerSetMode;
 }
 
 export interface CallFunctionOptions {
@@ -112,6 +254,7 @@ export interface CreateTokenResponse {
 export type OtaDeploymentStatus =
   | 'pending'
   | 'dispatched'
+  | 'deferred'
   | 'downloading'
   | 'flashing'
   | 'rebooting'
@@ -172,8 +315,15 @@ export interface DeployToDeviceResult {
   dispatched: boolean;
 }
 
+export interface DeployToDeviceOptions {
+  /** Install even while the device has updates disabled. */
+  force?: boolean;
+}
+
 export interface DeployToFleetOptions {
   online_only?: boolean;
+  /** Install even while devices have updates disabled. */
+  force?: boolean;
 }
 
 export interface DeployToFleetResult {
@@ -257,30 +407,116 @@ export type VirtualDeviceFunctionHandler = (
   arg: string,
 ) => unknown | Promise<unknown>;
 
+/**
+ * A variable value, or a getter (sync or async) that computes it each time
+ * the cloud reads the variable.
+ */
+export type VirtualDeviceVariable =
+  | unknown
+  | (() => unknown | Promise<unknown>);
+
+export interface ServerLimits {
+  max_event_name?: number;
+  max_event_data?: number;
+  max_variable_name?: number;
+  max_variable_value?: number;
+  max_function_name?: number;
+  max_function_arg?: number;
+  max_ledger_data?: number;
+  publish_burst?: number;
+  publish_per_second?: number;
+  [key: string]: number | undefined;
+}
+
+export interface VirtualDeviceConnectedInfo {
+  clientId: string;
+  deviceId?: number;
+  serverTimeMs?: number;
+  keepaliveSeconds?: number;
+  limits?: ServerLimits;
+}
+
+export type GoodbyeReason = 'sleep' | 'reset' | 'ota' | 'user' | 'safe_mode';
+
+export interface LedgerSync {
+  name: string;
+  scope: string;
+  data: Record<string, unknown>;
+  updated_at?: string;
+}
+
+export interface VirtualDeviceLedger {
+  readonly name: string;
+  /** Last contents received from `ledger.sync` or written with `set`. */
+  readonly data: Record<string, unknown> | undefined;
+  /** Ask the cloud for the current contents; resolves on the next `ledger.sync` for this ledger. */
+  get(): Promise<Record<string, unknown>>;
+  /** Write this device's instance of a device-to-cloud ledger; resolves on `ledger.ack`. */
+  set(data: Record<string, unknown>, opts?: SetLedgerInstanceOptions): Promise<void>;
+  onSync(handler: (sync: LedgerSync) => void): () => void;
+}
+
 export interface VirtualDeviceOptions {
   firmwareVersion?: string;
-  variables?: Record<string, unknown>;
+  variables?: Record<string, VirtualDeviceVariable>;
+  /** Overrides the types inferred from variable values. */
+  variableTypes?: Record<string, VariableType>;
   functions?: Record<string, VirtualDeviceFunctionHandler>;
+  /** Free-form description of the device (platform, chip, SDK version, …), merged into `device.info` (the hello's `info` wins). */
+  system?: Record<string, unknown>;
+  /** Sent on the first hello only, like a device just after boot. */
+  resetReason?: string;
+  safeMode?: boolean;
   reconnect?: boolean;
   reconnectBaseDelayMs?: number;
   reconnectMaxDelayMs?: number;
+  /** Defaults to the server's `keepalive_s`. */
   pingIntervalMs?: number;
-  onConnected?: (info: { clientId: string; deviceId?: number }) => void;
+  onConnected?: (info: VirtualDeviceConnectedInfo) => void;
   onDisconnected?: () => void;
   onError?: (error: Error) => void;
+  onSignal?: (on: boolean) => void;
+  onCommand?: (
+    command: DeviceCommand,
+    commandId: string,
+  ) => DeviceCommandOutcome | Promise<DeviceCommandOutcome>;
 }
 
 export interface VirtualDeviceHandle {
   readonly connected: boolean;
+  /** From the server's `connected` frame. */
+  readonly limits: ServerLimits | undefined;
+  /** From the server's `connected` frame. */
+  readonly keepaliveSeconds: number | undefined;
   ready(): Promise<void>;
-  setVariable(key: string, value: unknown): void;
-  publish(name: string, data: unknown, opts?: PublishEventOptions): void;
+  setVariable(key: string, value: VirtualDeviceVariable): void;
+  publish(
+    name: string,
+    data: unknown,
+    opts: VirtualDevicePublishOptions & { ack: true },
+  ): Promise<PublishAck>;
+  publish(name: string, data: unknown, opts?: VirtualDevicePublishOptions): void;
   subscribe(
     prefix: string,
     handler: EventHandler,
     opts?: SubscribeOptions,
   ): () => void;
   onPresence(handler: PresenceHandler): () => void;
+  /** Resolves with the cloud's Unix time in milliseconds. */
+  syncTime(): Promise<number>;
+  sendVitals(vitals: DeviceVitals): void;
+  /** Set this connection's keepalive (5–3600 s); the ping interval follows unless `pingIntervalMs` was set. */
+  keepAlive(seconds: number): void;
+  /** Report what happened to a command, e.g. `done` after one answered `deferred`. */
+  commandResult(
+    commandId: string,
+    command: DeviceCommand,
+    status: Exclude<DeviceCommandStatus, 'sent'>,
+    error?: string,
+  ): void;
+  /** Send `device.goodbye`, then disconnect. */
+  goodbye(reason: GoodbyeReason, sleepSeconds?: number): void;
+  ledger(name: string): VirtualDeviceLedger;
   disconnect(): void;
 }
 
@@ -300,22 +536,38 @@ export interface PublishWSFrame {
   type: 'publish';
   name: string;
   data: string;
+  content_type?: string;
+  ttl?: number;
   fleet?: string;
   private?: boolean;
+  ack_id?: string;
 }
 
 export interface DeviceHelloWSFrame {
   type: 'device.hello';
   variables?: Record<string, unknown>;
+  variable_types?: Record<string, VariableType>;
   functions?: string[];
   firmware_version?: string;
   info?: Record<string, unknown>;
+  system?: Record<string, unknown>;
+  reset_reason?: string;
+  reset_reason_data?: unknown;
+  safe_mode?: boolean;
 }
 
 export interface VariableSetWSFrame {
   type: 'variable.set';
   key: string;
   value: unknown;
+}
+
+export interface VariableValueWSFrame {
+  type: 'variable.value';
+  request_id: string;
+  key: string;
+  value: unknown;
+  error?: string;
 }
 
 export interface FunctionResultWSFrame {
@@ -329,20 +581,120 @@ export interface PingWSFrame {
   type: 'ping';
 }
 
+export interface KeepaliveWSFrame {
+  type: 'keepalive';
+  seconds: number;
+}
+
+export interface DeviceVitalsWSFrame {
+  type: 'device.vitals';
+  vitals: DeviceVitals;
+}
+
+export interface DeviceCommandResultWSFrame {
+  type: 'device.command.result';
+  command_id: string;
+  command: DeviceCommand;
+  status: Exclude<DeviceCommandStatus, 'sent'>;
+  error?: string;
+}
+
+export interface DeviceGoodbyeWSFrame {
+  type: 'device.goodbye';
+  reason: GoodbyeReason;
+  sleep_seconds?: number;
+}
+
+export interface TimeSyncWSFrame {
+  type: 'time.sync';
+  request_id: string;
+}
+
+export interface LedgerGetWSFrame {
+  type: 'ledger.get';
+  name: string;
+}
+
+export interface LedgerSetWSFrame {
+  type: 'ledger.set';
+  name: string;
+  data: Record<string, unknown>;
+  set_mode?: LedgerSetMode;
+  request_id?: string;
+}
+
 export type ClientWSFrame =
   | SubscribeWSFrame
   | UnsubscribeWSFrame
   | PublishWSFrame
   | DeviceHelloWSFrame
   | VariableSetWSFrame
+  | VariableValueWSFrame
   | FunctionResultWSFrame
-  | PingWSFrame;
+  | PingWSFrame
+  | KeepaliveWSFrame
+  | DeviceVitalsWSFrame
+  | DeviceGoodbyeWSFrame
+  | DeviceCommandResultWSFrame
+  | TimeSyncWSFrame
+  | LedgerGetWSFrame
+  | LedgerSetWSFrame;
 
 // Server -> Client WebSocket frames
 export interface ConnectedWSFrame {
   type: 'connected';
   client_id?: string;
   device_id?: number;
+  server_time_ms?: number;
+  keepalive_s?: number;
+  limits?: ServerLimits;
+}
+
+export interface VariableGetWSFrame {
+  type: 'variable.get';
+  request_id: string;
+  key: string;
+}
+
+export interface DeviceSignalWSFrame {
+  type: 'device.signal';
+  signal: boolean;
+}
+
+export interface DeviceCommandWSFrame {
+  type: 'device.command';
+  command: DeviceCommand;
+  command_id: string;
+}
+
+export interface TimeWSFrame {
+  type: 'time';
+  unix_ms: number;
+  request_id: string;
+}
+
+export interface LedgerSyncWSFrame {
+  type: 'ledger.sync';
+  name: string;
+  scope: string;
+  data: Record<string, unknown>;
+  updated_at?: string;
+}
+
+export interface LedgerAckWSFrame {
+  type: 'ledger.ack';
+  request_id: string;
+  name: string;
+  ok: boolean;
+  error?: string;
+}
+
+export interface PublishAckWSFrame {
+  type: 'publish.ack';
+  ack_id: string;
+  ok: boolean;
+  error?: string;
+  event_id?: number;
 }
 
 export interface EventWSFrame {
@@ -390,4 +742,11 @@ export type ServerWSFrame =
   | PresenceWSFrame
   | OtaStatusWSFrame
   | PongWSFrame
-  | ErrorWSFrame;
+  | ErrorWSFrame
+  | VariableGetWSFrame
+  | DeviceSignalWSFrame
+  | DeviceCommandWSFrame
+  | TimeWSFrame
+  | LedgerSyncWSFrame
+  | LedgerAckWSFrame
+  | PublishAckWSFrame;

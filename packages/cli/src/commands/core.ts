@@ -391,23 +391,11 @@ export async function runVarsCommand(ctx: CommandContext): Promise<number> {
     if (!ref) {
       throw new Error('Usage: atom vars get <device> [key]');
     }
+    if (key !== undefined) {
+      return await printLiveVariable(ctx, ref, key);
+    }
     const dev = await resolveDevice(client, ref);
     const vars = await client.variables.getAll(dev.id);
-    if (key !== undefined) {
-      const value = vars[key];
-      if (ctx.json) {
-        ctx.printJson({ device_id: dev.id, key, value: value ?? null });
-        return 0;
-      }
-      if (!(key in vars)) {
-        ctx.stdout(`${s.dim('(not set)')}\n`);
-      } else {
-        ctx.stdout(
-          `${typeof value === 'string' ? value : JSON.stringify(value)}\n`,
-        );
-      }
-      return 0;
-    }
 
     if (ctx.json) {
       ctx.printJson({ device_id: dev.id, variables: vars });
@@ -453,6 +441,38 @@ export async function runVarsCommand(ctx: CommandContext): Promise<number> {
   }
 
   throw new Error('Usage: atom vars get <device> [key] | vars set <device> <key> <value>');
+}
+
+export async function runGetCommand(ctx: CommandContext): Promise<number> {
+  const ref = ctx.args.positionals[1];
+  const key = ctx.args.positionals[2];
+  if (!ref || !key) {
+    throw new Error('Usage: atom get <device> <variable>');
+  }
+  return await printLiveVariable(ctx, ref, key);
+}
+
+async function printLiveVariable(
+  ctx: CommandContext,
+  ref: string,
+  key: string,
+): Promise<number> {
+  const client = ctx.requireClient();
+  const dev = await resolveDevice(client, ref);
+  const res = await client.variables.get(dev.id, key);
+  if (ctx.json) {
+    ctx.printJson({ device_id: dev.id, ...res });
+    return 0;
+  }
+  const value =
+    typeof res.value === 'string' ? res.value : JSON.stringify(res.value ?? null);
+  ctx.stdout(`${value}\n`);
+  if (res.cached) {
+    ctx.stderr(
+      `${ctx.style.dim(`(stored value; ${dev.name} did not answer a live read)`)}\n`,
+    );
+  }
+  return 0;
 }
 
 export async function runCallCommand(ctx: CommandContext): Promise<number> {
@@ -503,18 +523,20 @@ export async function runPubCommand(ctx: CommandContext): Promise<number> {
   const data = ctx.args.positionals[2] ?? '';
   if (!name) {
     throw new Error(
-      'Usage: atom pub <name> [data] [--fleet <f>] [--private] [--ttl <s>]',
+      'Usage: atom pub <name> [data] [--fleet <f>] [--private] [--ttl <s>] [--content-type <type>]',
     );
   }
   const fleet = getFlag(ctx.args, 'fleet');
   const isPrivate = hasFlag(ctx.args, 'private');
   const ttlStr = getFlag(ctx.args, 'ttl');
-  const ttl_seconds = ttlStr ? Number(ttlStr) : undefined;
+  const ttl = ttlStr ? Number(ttlStr) : undefined;
+  const contentType = getFlag(ctx.args, 'content-type');
 
   const event = await client.publish(name, data, {
     ...(fleet ? { fleet } : {}),
     ...(isPrivate ? { private: true } : {}),
-    ...(ttl_seconds !== undefined ? { ttl_seconds } : {}),
+    ...(ttl !== undefined ? { ttl } : {}),
+    ...(contentType ? { contentType } : {}),
   });
 
   if (ctx.json) {

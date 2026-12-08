@@ -7,34 +7,57 @@ import type {
   ConnectionState,
   CreateDeviceInput,
   CreateDeviceResponse,
+  CreateLedgerInput,
   CreateTokenInput,
   CreateTokenResponse,
+  DeployToDeviceOptions,
   DeployToDeviceResult,
   DeployToFleetOptions,
   DeployToFleetResult,
   Device,
+  DeviceCommand,
+  DeviceCommandResult,
+  DeviceCommandRecord,
+  DeviceCommandStatus,
   DeviceEvent,
   DeviceOSOptions,
+  DeviceVitals,
+  DeviceVitalsRecord,
   EventHandler,
   FirmwareRelease,
   FunctionCallResult,
   FunctionCallWSFrame,
+  GoodbyeReason,
+  Ledger,
+  LedgerInstance,
+  LedgerSync,
+  LedgerSyncWSFrame,
   ListEventsFilter,
   ListOtaDeploymentsFilter,
   ListReleasesFilter,
+  ListVitalsOptions,
   OtaDeployment,
   OtaStatusHandler,
   PresenceHandler,
+  PublishAck,
   PublishEventOptions,
+  ServerLimits,
+  SetLedgerInstanceOptions,
   SSEOptions,
   SSEStreamHandle,
   ServerWSFrame,
   SubscribeOptions,
   UpdateDeviceInput,
+  UpdateLedgerInput,
   UploadReleaseInput,
+  VariableGetWSFrame,
+  VariableReadResult,
   VariableResult,
+  VariableType,
   VirtualDeviceHandle,
+  VirtualDeviceLedger,
   VirtualDeviceOptions,
+  VirtualDevicePublishOptions,
   WebSocketConstructor,
   WebSocketLike,
 } from './types.js';
@@ -48,6 +71,9 @@ interface SubscriptionEntry {
   handler: EventHandler;
 }
 
+const WS_REQUEST_TIMEOUT_MS = 20_000;
+const DEFAULT_KEEPALIVE_S = 25;
+
 function serializeEventData(data: unknown): string {
   if (typeof data === 'string') {
     return data;
@@ -55,7 +81,45 @@ function serializeEventData(data: unknown): string {
   if (data === undefined) {
     return '';
   }
+  if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+    const bytes =
+      data instanceof ArrayBuffer
+        ? new Uint8Array(data)
+        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    let binary = '';
+    for (const byte of bytes) {
+      binary += String.fromCharCode(byte);
+    }
+    return btoa(binary);
+  }
   return JSON.stringify(data);
+}
+
+function inferVariableType(value: unknown): VariableType | undefined {
+  switch (typeof value) {
+    case 'boolean':
+      return 'bool';
+    case 'number':
+      return Number.isInteger(value) ? 'int' : 'double';
+    case 'string':
+      return 'string';
+    default:
+      return undefined;
+  }
+}
+
+function unwrap<T>(res: unknown, key: string): T {
+  return (isRecord(res) && key in res && isRecord(res[key])
+    ? res[key]
+    : res) as T;
+}
+
+function devicePath(id: number | string): string {
+  return `/api/v1/devices/${encodeURIComponent(String(id))}`;
+}
+
+function ledgerPath(name: string): string {
+  return `/api/v1/ledgers/${encodeURIComponent(name)}`;
 }
 
 function matchesSubscription(
@@ -116,6 +180,7 @@ export class DeviceOS {
   private readonly reconnectBaseDelayMs: number;
   private readonly reconnectMaxDelayMs: number;
   private readonly pingIntervalMs: number;
+  private readonly pingIntervalExplicit: boolean;
   private readonly onConnectionStateChange?: (state: ConnectionState) => void;
   private readonly onError?: (error: Error) => void;
 
@@ -140,6 +205,45 @@ export class DeviceOS {
       patch: UpdateDeviceInput,
     ) => Promise<Device>;
     delete: (id: number | string) => Promise<void>;
+    /** Start (`true`) or stop the identify blink. Fails with 503 when the device is offline. */
+    signal: (id: number | string, on: boolean) => Promise<void>;
+    /** Send a `device.command`. Fails with 503 when the device is offline. */
+    command: (
+      id: number | string,
+      command: DeviceCommand,
+    ) => Promise<DeviceCommandResult>;
+    /** Recent commands, newest first, with what the device answered. */
+    commands: (id: number | string) => Promise<DeviceCommandRecord[]>;
+  };
+
+  readonly vitals: {
+    /** Stored vitals, newest first. */
+    list: (
+      deviceId: number | string,
+      opts?: ListVitalsOptions,
+    ) => Promise<DeviceVitalsRecord[]>;
+    /** Ask an online device to send fresh vitals. */
+    refresh: (deviceId: number | string) => Promise<void>;
+  };
+
+  readonly ledgers: {
+    list: () => Promise<Ledger[]>;
+    get: (name: string) => Promise<Ledger>;
+    create: (input: CreateLedgerInput) => Promise<Ledger>;
+    update: (name: string, patch: UpdateLedgerInput) => Promise<Ledger>;
+    delete: (name: string) => Promise<void>;
+    instances: {
+      list: (name: string) => Promise<LedgerInstance[]>;
+      /** `scope` is a device UID, a fleet name, or `team`. */
+      get: (name: string, scope: string) => Promise<LedgerInstance>;
+      set: (
+        name: string,
+        scope: string,
+        data: Record<string, unknown>,
+        opts?: SetLedgerInstanceOptions,
+      ) => Promise<LedgerInstance>;
+      delete: (name: string, scope: string) => Promise<void>;
+    };
   };
 
   readonly events: {
@@ -153,6 +257,8 @@ export class DeviceOS {
 
   readonly variables: {
     getAll: (deviceId: number | string) => Promise<Record<string, unknown>>;
+    /** Read one variable live from the device, falling back to the stored value (`cached: true`). */
+    get: (deviceId: number | string, key: string) => Promise<VariableReadResult>;
     set: (
       deviceId: number | string,
       key: string,
@@ -189,6 +295,7 @@ export class DeviceOS {
     deployToDevice: (
       deviceId: number | string,
       releaseId: number,
+      opts?: DeployToDeviceOptions,
     ) => Promise<DeployToDeviceResult>;
     deployToFleet: (
       fleet: string,
@@ -226,6 +333,7 @@ export class DeviceOS {
     this.reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? 250;
     this.reconnectMaxDelayMs = options.reconnectMaxDelayMs ?? 15_000;
     this.pingIntervalMs = options.pingIntervalMs ?? 30_000;
+    this.pingIntervalExplicit = options.pingIntervalMs !== undefined;
     this.onConnectionStateChange = options.onConnectionStateChange;
     this.onError = options.onError;
 
@@ -274,6 +382,122 @@ export class DeviceOS {
           `/api/v1/devices/${encodeURIComponent(String(id))}`,
         );
       },
+      signal: async (id: number | string, on: boolean): Promise<void> => {
+        await this.request<unknown>('PUT', `${devicePath(id)}/signal`, {
+          signal: on,
+        });
+      },
+      command: async (
+        id: number | string,
+        command: DeviceCommand,
+      ): Promise<DeviceCommandResult> => {
+        const res = await this.request<DeviceCommandResult | undefined>(
+          'POST',
+          `${devicePath(id)}/commands`,
+          { command },
+        );
+        return res ?? { command };
+      },
+      commands: async (id: number | string): Promise<DeviceCommandRecord[]> => {
+        const res = await this.request<{ commands: DeviceCommandRecord[] }>(
+          'GET',
+          `${devicePath(id)}/commands`,
+        );
+        return res.commands;
+      },
+    };
+
+    this.vitals = {
+      list: async (
+        deviceId: number | string,
+        opts?: ListVitalsOptions,
+      ): Promise<DeviceVitalsRecord[]> => {
+        const qs =
+          opts?.limit !== undefined
+            ? `?${new URLSearchParams({ limit: String(opts.limit) })}`
+            : '';
+        const res = await this.request<{ vitals: DeviceVitalsRecord[] }>(
+          'GET',
+          `${devicePath(deviceId)}/vitals${qs}`,
+        );
+        return res.vitals;
+      },
+      refresh: async (deviceId: number | string): Promise<void> => {
+        await this.request<unknown>('POST', `${devicePath(deviceId)}/vitals`);
+      },
+    };
+
+    this.ledgers = {
+      list: async (): Promise<Ledger[]> => {
+        const res = await this.request<{ ledgers: Ledger[] }>(
+          'GET',
+          '/api/v1/ledgers',
+        );
+        return res.ledgers;
+      },
+      get: async (name: string): Promise<Ledger> => {
+        return unwrap<Ledger>(
+          await this.request<unknown>('GET', ledgerPath(name)),
+          'ledger',
+        );
+      },
+      create: async (input: CreateLedgerInput): Promise<Ledger> => {
+        return unwrap<Ledger>(
+          await this.request<unknown>('POST', '/api/v1/ledgers', input),
+          'ledger',
+        );
+      },
+      update: async (
+        name: string,
+        patch: UpdateLedgerInput,
+      ): Promise<Ledger> => {
+        return unwrap<Ledger>(
+          await this.request<unknown>('PATCH', ledgerPath(name), patch),
+          'ledger',
+        );
+      },
+      delete: async (name: string): Promise<void> => {
+        await this.request<void>('DELETE', ledgerPath(name));
+      },
+      instances: {
+        list: async (name: string): Promise<LedgerInstance[]> => {
+          const res = await this.request<{ instances: LedgerInstance[] }>(
+            'GET',
+            `${ledgerPath(name)}/instances`,
+          );
+          return res.instances;
+        },
+        get: async (name: string, scope: string): Promise<LedgerInstance> => {
+          return unwrap<LedgerInstance>(
+            await this.request<unknown>(
+              'GET',
+              `${ledgerPath(name)}/instances/${encodeURIComponent(scope)}`,
+            ),
+            'instance',
+          );
+        },
+        set: async (
+          name: string,
+          scope: string,
+          data: Record<string, unknown>,
+          opts?: SetLedgerInstanceOptions,
+        ): Promise<LedgerInstance> => {
+          return unwrap<LedgerInstance>(
+            await this.request<unknown>(
+              'PUT',
+              `${ledgerPath(name)}/instances/${encodeURIComponent(scope)}`,
+              { data, set_mode: opts?.mode ?? 'replace' },
+            ),
+            'instance',
+          );
+        },
+        delete: async (name: string, scope: string): Promise<void> => {
+          await this.request<void>(
+            'DELETE',
+            `${ledgerPath(name)}/instances/${encodeURIComponent(scope)}`,
+          );
+        },
+      },
     };
 
     this.events = {
@@ -308,6 +532,20 @@ export class DeviceOS {
           `/api/v1/devices/${encodeURIComponent(String(deviceId))}/variables`,
         );
         return res.variables;
+      },
+      get: async (
+        deviceId: number | string,
+        key: string,
+      ): Promise<VariableReadResult> => {
+        const res = await this.request<{
+          key?: string;
+          value: unknown;
+          cached?: boolean;
+        }>(
+          'GET',
+          `${devicePath(deviceId)}/variables/${encodeURIComponent(key)}`,
+        );
+        return { key: res.key ?? key, value: res.value, cached: res.cached ?? false };
       },
       set: async (
         deviceId: number | string,
@@ -468,11 +706,15 @@ export class DeviceOS {
       deployToDevice: async (
         deviceId: number | string,
         releaseId: number,
+        opts?: DeployToDeviceOptions,
       ): Promise<DeployToDeviceResult> => {
         return await this.request<DeployToDeviceResult>(
           'POST',
           `/api/v1/devices/${encodeURIComponent(String(deviceId))}/ota`,
-          { release_id: releaseId },
+          {
+            release_id: releaseId,
+            ...(opts?.force !== undefined ? { force: opts.force } : {}),
+          },
         );
       },
       deployToFleet: async (
@@ -480,11 +722,18 @@ export class DeviceOS {
         releaseId: number,
         opts?: DeployToFleetOptions,
       ): Promise<DeployToFleetResult> => {
-        const payload: { release_id: number; online_only?: boolean } = {
+        const payload: {
+          release_id: number;
+          online_only?: boolean;
+          force?: boolean;
+        } = {
           release_id: releaseId,
         };
         if (opts?.online_only !== undefined) {
           payload.online_only = opts.online_only;
+        }
+        if (opts?.force !== undefined) {
+          payload.force = opts.force;
         }
         return await this.request<DeployToFleetResult>(
           'POST',
@@ -511,8 +760,12 @@ export class DeviceOS {
     if (opts?.fleet !== undefined) {
       payload.fleet = opts.fleet;
     }
-    if (opts?.ttl_seconds !== undefined) {
-      payload.ttl_seconds = opts.ttl_seconds;
+    const ttl = opts?.ttl ?? opts?.ttl_seconds;
+    if (ttl !== undefined) {
+      payload.ttl_seconds = ttl;
+    }
+    if (opts?.contentType !== undefined) {
+      payload.content_type = opts.contentType;
     }
     if (opts?.private !== undefined) {
       payload.private = opts.private;
@@ -654,11 +907,16 @@ export class DeviceOS {
   connectDevice(opts: VirtualDeviceOptions = {}): VirtualDeviceHandle {
     const WS = this.requireWebSocket();
     const wsUrl = this.buildWebSocketUrl();
+    const reportError = (error: Error): void => {
+      (opts.onError ?? this.onError)?.(error);
+    };
 
     const reconnectEnabled = opts.reconnect ?? this.reconnectEnabled;
     const baseDelay = opts.reconnectBaseDelayMs ?? this.reconnectBaseDelayMs;
     const maxDelay = opts.reconnectMaxDelayMs ?? this.reconnectMaxDelayMs;
-    const pingInterval = opts.pingIntervalMs ?? this.pingIntervalMs;
+    const explicitPingMs =
+      opts.pingIntervalMs ??
+      (this.pingIntervalExplicit ? this.pingIntervalMs : undefined);
 
     const variables: Record<string, unknown> = { ...(opts.variables ?? {}) };
     const functions = opts.functions ?? {};
@@ -668,12 +926,28 @@ export class DeviceOS {
     let isConnected = false;
     let disconnected = false;
     let attempt = 0;
+    let helloCount = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let limits: ServerLimits | undefined;
+    let serverKeepaliveS: number | undefined;
+    let requestedKeepaliveS: number | undefined;
 
     let subIdCounter = 1;
     const localSubs = new Map<number, SubscriptionEntry>();
     const localPresence = new Set<PresenceHandler>();
+
+    let nextRequestId = 1;
+    const pending = new Map<
+      string,
+      {
+        resolve: (value: unknown) => void;
+        reject: (error: Error) => void;
+        ledger?: string;
+      }
+    >();
+    const ledgerData = new Map<string, Record<string, unknown>>();
+    const ledgerHandlers = new Map<string, Set<(sync: LedgerSync) => void>>();
 
     let resolveReady!: () => void;
     let readyResolved = false;
@@ -697,9 +971,106 @@ export class DeviceOS {
       }
     };
 
+    const restartPing = (): void => {
+      if (pingTimer !== null) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      if (!isConnected) {
+        return;
+      }
+      const intervalMs =
+        explicitPingMs ??
+        (requestedKeepaliveS ?? serverKeepaliveS ?? DEFAULT_KEEPALIVE_S) * 1000;
+      if (intervalMs > 0) {
+        pingTimer = setInterval(() => {
+          sendFrame({ type: 'ping' });
+        }, intervalMs);
+      }
+    };
+
     const sendFrame = (frame: ClientWSFrame): void => {
       if (socket && socket.readyState === WS_OPEN) {
         socket.send(JSON.stringify(frame));
+      }
+    };
+
+    const request = <T>(
+      id: string,
+      frame: ClientWSFrame,
+      ledger?: string,
+    ): Promise<T> => {
+      if (!socket || socket.readyState !== WS_OPEN) {
+        return Promise.reject(new Error('Virtual device is not connected'));
+      }
+      return new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`Timed out waiting for a reply to ${frame.type}`));
+        }, WS_REQUEST_TIMEOUT_MS);
+        pending.set(id, {
+          resolve: (value) => {
+            clearTimeout(timer);
+            resolve(value as T);
+          },
+          reject: (error) => {
+            clearTimeout(timer);
+            reject(error);
+          },
+          ...(ledger !== undefined ? { ledger } : {}),
+        });
+        sendFrame(frame);
+      });
+    };
+
+    const settle = (id: string, value: unknown, error?: Error): void => {
+      const entry = pending.get(id);
+      if (!entry) {
+        return;
+      }
+      pending.delete(id);
+      if (error) {
+        entry.reject(error);
+      } else {
+        entry.resolve(value);
+      }
+    };
+
+    const rejectPending = (): void => {
+      for (const [id, entry] of pending) {
+        pending.delete(id);
+        entry.reject(new Error('Virtual device disconnected'));
+      }
+    };
+
+    const resolveVariable = async (value: unknown): Promise<unknown> =>
+      typeof value === 'function' ? await (value as () => unknown)() : value;
+
+    const handleVariableGet = async (
+      frame: VariableGetWSFrame,
+    ): Promise<void> => {
+      const { request_id, key } = frame;
+      if (!(key in variables)) {
+        sendFrame({
+          type: 'variable.value',
+          request_id,
+          key,
+          value: null,
+          error: `Unknown variable: ${key}`,
+        });
+        return;
+      }
+      try {
+        const value = await resolveVariable(variables[key]);
+        sendFrame({ type: 'variable.value', request_id, key, value });
+      } catch (err) {
+        sendFrame({
+          type: 'variable.value',
+          request_id,
+          key,
+          value: null,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     };
 
@@ -734,6 +1105,128 @@ export class DeviceOS {
       }
     };
 
+    const handleLedgerSync = (frame: LedgerSyncWSFrame): void => {
+      const sync: LedgerSync = {
+        name: frame.name,
+        scope: frame.scope,
+        data: frame.data ?? {},
+        ...(frame.updated_at !== undefined
+          ? { updated_at: frame.updated_at }
+          : {}),
+      };
+      ledgerData.set(sync.name, sync.data);
+      for (const [id, entry] of pending) {
+        if (entry.ledger === sync.name) {
+          settle(id, sync.data);
+        }
+      }
+      for (const handler of ledgerHandlers.get(sync.name) ?? []) {
+        handler(sync);
+      }
+    };
+
+    const sendCommandResult = (
+      commandId: string,
+      command: DeviceCommand,
+      status: Exclude<DeviceCommandStatus, 'sent'>,
+      error?: string,
+    ): void => {
+      sendFrame({
+        type: 'device.command.result',
+        command_id: commandId,
+        command,
+        status,
+        ...(error ? { error } : {}),
+      });
+    };
+
+    const handleCommand = async (
+      command: DeviceCommand,
+      commandId: string,
+    ): Promise<void> => {
+      if (!opts.onCommand) {
+        sendCommandResult(commandId, command, 'unsupported', 'no command handler');
+        return;
+      }
+      try {
+        const outcome = await opts.onCommand(command, commandId);
+        if (outcome === undefined) {
+          sendCommandResult(commandId, command, 'done');
+        } else if (typeof outcome === 'string') {
+          sendCommandResult(commandId, command, outcome);
+        } else {
+          sendCommandResult(commandId, command, outcome.status, outcome.error);
+        }
+      } catch (err) {
+        sendCommandResult(
+          commandId,
+          command,
+          'failed',
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    };
+
+    const sendHello = async (ws: WebSocketLike): Promise<void> => {
+      const snapshot: Record<string, unknown> = {};
+      const variableTypes: Record<string, VariableType> = {};
+      for (const [key, raw] of Object.entries(variables)) {
+        try {
+          snapshot[key] = await resolveVariable(raw);
+        } catch (err) {
+          reportError(err instanceof Error ? err : new Error(String(err)));
+          continue;
+        }
+        const inferred = inferVariableType(snapshot[key]);
+        if (inferred) {
+          variableTypes[key] = inferred;
+        }
+      }
+      Object.assign(variableTypes, opts.variableTypes);
+      if (socket !== ws || disconnected) {
+        return;
+      }
+
+      sendFrame({
+        type: 'device.hello',
+        variables: snapshot,
+        functions: functionNames,
+        ...(Object.keys(variableTypes).length > 0
+          ? { variable_types: variableTypes }
+          : {}),
+        ...(opts.firmwareVersion
+          ? { firmware_version: opts.firmwareVersion }
+          : {}),
+        ...(opts.system ? { system: opts.system } : {}),
+        ...(helloCount === 0 && opts.resetReason
+          ? { reset_reason: opts.resetReason }
+          : {}),
+        ...(opts.safeMode !== undefined ? { safe_mode: opts.safeMode } : {}),
+      });
+      helloCount += 1;
+
+      if (requestedKeepaliveS !== undefined) {
+        sendFrame({ type: 'keepalive', seconds: requestedKeepaliveS });
+      }
+
+      // Re-subscribe any active local subscriptions
+      const sent = new Set<string>();
+      for (const sub of localSubs.values()) {
+        const key = `${sub.prefix}\0${sub.fleet ?? ''}`;
+        if (!sent.has(key)) {
+          sent.add(key);
+          sendFrame({
+            type: 'subscribe',
+            prefix: sub.prefix,
+            ...(sub.fleet ? { fleet: sub.fleet } : {}),
+          });
+        }
+      }
+
+      restartPing();
+      resolveReady();
+    };
+
     const openSocket = (): void => {
       if (disconnected) {
         return;
@@ -748,38 +1241,7 @@ export class DeviceOS {
         }
         isConnected = true;
         attempt = 0;
-
-        const hello: ClientWSFrame = {
-          type: 'device.hello',
-          variables: { ...variables },
-          functions: functionNames,
-          ...(opts.firmwareVersion
-            ? { firmware_version: opts.firmwareVersion }
-            : {}),
-        };
-        sendFrame(hello);
-
-        // Re-subscribe any active local subscriptions
-        const sent = new Set<string>();
-        for (const sub of localSubs.values()) {
-          const key = `${sub.prefix}\0${sub.fleet ?? ''}`;
-          if (!sent.has(key)) {
-            sent.add(key);
-            sendFrame({
-              type: 'subscribe',
-              prefix: sub.prefix,
-              ...(sub.fleet ? { fleet: sub.fleet } : {}),
-            });
-          }
-        }
-
-        if (pingInterval > 0) {
-          pingTimer = setInterval(() => {
-            sendFrame({ type: 'ping' });
-          }, pingInterval);
-        }
-
-        resolveReady();
+        void sendHello(ws);
       });
 
       ws.addEventListener('message', (ev) => {
@@ -800,14 +1262,66 @@ export class DeviceOS {
 
           switch (frame.type) {
             case 'connected':
+              limits = frame.limits;
+              serverKeepaliveS = frame.keepalive_s;
+              restartPing();
               opts.onConnected?.({
                 clientId: frame.client_id ?? '',
                 deviceId: frame.device_id,
+                ...(frame.server_time_ms !== undefined
+                  ? { serverTimeMs: frame.server_time_ms }
+                  : {}),
+                ...(frame.keepalive_s !== undefined
+                  ? { keepaliveSeconds: frame.keepalive_s }
+                  : {}),
+                ...(frame.limits !== undefined ? { limits: frame.limits } : {}),
               });
               break;
             case 'function.call':
               void handleFunctionCall(frame);
               break;
+            case 'variable.get':
+              void handleVariableGet(frame);
+              break;
+            case 'device.signal':
+              opts.onSignal?.(frame.signal);
+              break;
+            case 'device.command':
+              void handleCommand(frame.command, frame.command_id);
+              break;
+            case 'time':
+              settle(frame.request_id, frame.unix_ms);
+              break;
+            case 'ledger.sync':
+              handleLedgerSync(frame);
+              break;
+            case 'ledger.ack':
+              settle(
+                frame.request_id,
+                undefined,
+                frame.ok
+                  ? undefined
+                  : new Error(frame.error || `ledger.set ${frame.name} was rejected`),
+              );
+              break;
+            case 'publish.ack': {
+              const ack: PublishAck = {
+                ack_id: frame.ack_id,
+                ok: frame.ok,
+                ...(frame.event_id !== undefined
+                  ? { event_id: frame.event_id }
+                  : {}),
+                ...(frame.error ? { error: frame.error } : {}),
+              };
+              settle(
+                frame.ack_id,
+                ack,
+                frame.ok
+                  ? undefined
+                  : new Error(frame.error || 'Publish was rejected'),
+              );
+              break;
+            }
             case 'event':
               for (const sub of localSubs.values()) {
                 if (matchesSubscription(frame.event, sub.prefix, sub.fleet)) {
@@ -825,7 +1339,7 @@ export class DeviceOS {
               }
               break;
             case 'error':
-              (opts.onError ?? this.onError)?.(new Error(frame.message));
+              reportError(new Error(frame.message));
               break;
             case 'pong':
             case 'ota.status':
@@ -838,9 +1352,7 @@ export class DeviceOS {
         if (socket !== ws) {
           return;
         }
-        (opts.onError ?? this.onError)?.(
-          new Error('Virtual device WebSocket error'),
-        );
+        reportError(new Error('Virtual device WebSocket error'));
       });
 
       ws.addEventListener('close', () => {
@@ -851,6 +1363,7 @@ export class DeviceOS {
         isConnected = false;
         socket = null;
         clearDeviceTimers();
+        rejectPending();
         if (wasConnected) {
           opts.onDisconnected?.();
         }
@@ -866,34 +1379,120 @@ export class DeviceOS {
       });
     };
 
+    const disconnect = (): void => {
+      disconnected = true;
+      isConnected = false;
+      clearDeviceTimers();
+      rejectPending();
+      if (socket) {
+        const s = socket;
+        socket = null;
+        try {
+          s.close(1000, 'Device disconnect');
+        } catch {
+          // Ignore close errors
+        }
+      }
+      resolveReady();
+    };
+
+    const publish = ((
+      name: string,
+      data: unknown,
+      pubOpts?: VirtualDevicePublishOptions,
+    ): Promise<PublishAck> | void => {
+      const ttl = pubOpts?.ttl ?? pubOpts?.ttl_seconds;
+      const frame: ClientWSFrame = {
+        type: 'publish',
+        name,
+        data: serializeEventData(data),
+        ...(pubOpts?.contentType !== undefined
+          ? { content_type: pubOpts.contentType }
+          : {}),
+        ...(ttl !== undefined ? { ttl } : {}),
+        ...(pubOpts?.fleet !== undefined ? { fleet: pubOpts.fleet } : {}),
+        ...(pubOpts?.private !== undefined
+          ? { private: pubOpts.private }
+          : {}),
+      };
+      if (!pubOpts?.ack) {
+        sendFrame(frame);
+        return;
+      }
+      const ackId = `p${nextRequestId++}`;
+      return request<PublishAck>(ackId, { ...frame, ack_id: ackId });
+    }) as VirtualDeviceHandle['publish'];
+
+    const ledger = (name: string): VirtualDeviceLedger => ({
+      name,
+      get data(): Record<string, unknown> | undefined {
+        return ledgerData.get(name);
+      },
+      get: (): Promise<Record<string, unknown>> =>
+        request<Record<string, unknown>>(
+          `g${nextRequestId++}`,
+          { type: 'ledger.get', name },
+          name,
+        ),
+      set: async (
+        data: Record<string, unknown>,
+        setOpts?: SetLedgerInstanceOptions,
+      ): Promise<void> => {
+        const mode = setOpts?.mode ?? 'replace';
+        const id = `l${nextRequestId++}`;
+        await request<void>(id, {
+          type: 'ledger.set',
+          name,
+          data,
+          set_mode: mode,
+          request_id: id,
+        });
+        ledgerData.set(
+          name,
+          mode === 'merge' ? { ...ledgerData.get(name), ...data } : { ...data },
+        );
+      },
+      onSync: (handler: (sync: LedgerSync) => void): (() => void) => {
+        let handlers = ledgerHandlers.get(name);
+        if (!handlers) {
+          handlers = new Set();
+          ledgerHandlers.set(name, handlers);
+        }
+        handlers.add(handler);
+        return () => {
+          ledgerHandlers.get(name)?.delete(handler);
+        };
+      },
+    });
+
     openSocket();
 
     return {
       get connected(): boolean {
         return isConnected;
       },
+      get limits(): ServerLimits | undefined {
+        return limits;
+      },
+      get keepaliveSeconds(): number | undefined {
+        return serverKeepaliveS;
+      },
       ready(): Promise<void> {
         return readyPromise;
       },
       setVariable(key: string, value: unknown): void {
         variables[key] = value;
-        sendFrame({ type: 'variable.set', key, value });
+        if (typeof value !== 'function') {
+          sendFrame({ type: 'variable.set', key, value });
+          return;
+        }
+        resolveVariable(value).then(
+          (resolved) => sendFrame({ type: 'variable.set', key, value: resolved }),
+          (err: unknown) =>
+            reportError(err instanceof Error ? err : new Error(String(err))),
+        );
       },
-      publish(
-        name: string,
-        data: unknown,
-        pubOpts?: PublishEventOptions,
-      ): void {
-        sendFrame({
-          type: 'publish',
-          name,
-          data: serializeEventData(data),
-          ...(pubOpts?.fleet !== undefined ? { fleet: pubOpts.fleet } : {}),
-          ...(pubOpts?.private !== undefined
-            ? { private: pubOpts.private }
-            : {}),
-        });
-      },
+      publish,
       subscribe(
         prefix: string,
         handler: EventHandler,
@@ -950,21 +1549,32 @@ export class DeviceOS {
           localPresence.delete(handler);
         };
       },
-      disconnect(): void {
-        disconnected = true;
-        isConnected = false;
-        clearDeviceTimers();
-        if (socket) {
-          const s = socket;
-          socket = null;
-          try {
-            s.close(1000, 'Device disconnect');
-          } catch {
-            // Ignore close errors
-          }
-        }
-        resolveReady();
+      syncTime(): Promise<number> {
+        const id = `t${nextRequestId++}`;
+        return request<number>(id, { type: 'time.sync', request_id: id });
       },
+      sendVitals(vitals: DeviceVitals): void {
+        sendFrame({ type: 'device.vitals', vitals });
+      },
+      keepAlive(seconds: number): void {
+        if (!Number.isInteger(seconds) || seconds < 5 || seconds > 3600) {
+          throw new RangeError('keepAlive seconds must be an integer from 5 to 3600');
+        }
+        requestedKeepaliveS = seconds;
+        sendFrame({ type: 'keepalive', seconds });
+        restartPing();
+      },
+      commandResult: sendCommandResult,
+      goodbye(reason: GoodbyeReason, sleepSeconds?: number): void {
+        sendFrame({
+          type: 'device.goodbye',
+          reason,
+          ...(sleepSeconds !== undefined ? { sleep_seconds: sleepSeconds } : {}),
+        });
+        disconnect();
+      },
+      ledger,
+      disconnect,
     };
   }
 

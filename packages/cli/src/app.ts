@@ -6,14 +6,22 @@ import {
   runUpdateCommand,
 } from './commands/config.js';
 import {
+  runDeviceCommand,
+  runResetCommand,
+  runSignalCommand,
+  runVitalsCommand,
+} from './commands/control.js';
+import {
   runCallCommand,
   runDevicesCommand,
+  runGetCommand,
   runPubCommand,
   runStatusCommand,
   runSubCommand,
   runTokensCommand,
   runVarsCommand,
 } from './commands/core.js';
+import { runLedgerCommand } from './commands/ledger.js';
 import { runOtaCommand } from './commands/ota.js';
 import {
   runSerialCommand,
@@ -121,8 +129,21 @@ export async function runCli(
       case 'vars':
       case 'var':
         return await runVarsCommand(ctx);
+      case 'get':
+        return await runGetCommand(ctx);
       case 'call':
         return await runCallCommand(ctx);
+      case 'signal':
+        return await runSignalCommand(ctx);
+      case 'reset':
+        return await runResetCommand(ctx);
+      case 'command':
+        return await runDeviceCommand(ctx);
+      case 'vitals':
+        return await runVitalsCommand(ctx);
+      case 'ledger':
+      case 'ledgers':
+        return await runLedgerCommand(ctx);
       case 'pub':
       case 'publish':
         return await runPubCommand(ctx);

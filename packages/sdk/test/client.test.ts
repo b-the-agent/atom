@@ -138,6 +138,60 @@ describe('DeviceOS REST client', () => {
   });
 });
 
+describe('DeviceOS Particle-parity REST endpoints', () => {
+  it('reads variables live, signals, commands, vitals, ledgers, and forced OTA', async () => {
+    server = await startMockServer();
+    const os = new DeviceOS({ baseUrl: server.baseUrl, token: 'admin_token' });
+
+    assert.deepEqual(await os.variables.get(1, 'temp'), {
+      key: 'temp',
+      value: 23.25,
+      cached: true,
+    });
+
+    await os.devices.signal(1, true);
+    assert.deepEqual(server.requests.at(-1)?.body, { signal: true });
+
+    const cmd = await os.devices.command(1, 'safe_mode');
+    assert.equal(cmd.command_id, 'cmd_1');
+    assert.deepEqual(server.requests.at(-1)?.body, { command: 'safe_mode' });
+
+    const vitals = await os.vitals.list(1, { limit: 5 });
+    assert.equal(vitals[0]?.payload.device?.system?.uptime, 60);
+    assert.equal(server.requests.at(-1)?.searchParams.get('limit'), '5');
+    await os.vitals.refresh(1);
+    assert.equal(server.requests.at(-1)?.method, 'POST');
+
+    const ledgers = await os.ledgers.list();
+    assert.equal(ledgers[0]?.name, 'config');
+    const instance = await os.ledgers.instances.set(
+      'config',
+      'team',
+      { interval: 30 },
+      { mode: 'merge' },
+    );
+    assert.deepEqual(instance.data, { interval: 30 });
+    assert.deepEqual(server.requests.at(-1)?.body, {
+      data: { interval: 30 },
+      set_mode: 'merge',
+    });
+
+    await os.ota.deployToDevice(1, 7, { force: true });
+    assert.deepEqual(server.requests.at(-1)?.body, { release_id: 7, force: true });
+
+    await os.publish('cam/frame', new Uint8Array([1, 2, 3]), {
+      contentType: 'application/octet-stream',
+      ttl: 30,
+    });
+    assert.deepEqual(server.requests.at(-1)?.body, {
+      name: 'cam/frame',
+      data: 'AQID',
+      ttl_seconds: 30,
+      content_type: 'application/octet-stream',
+    });
+  });
+});
+
 describe('DeviceOS WebSocket subscribe, presence, and auto-reconnect', () => {
   it('supports multiple local handlers, prefix/fleet filtering, presence, and auto-reconnect re-subscribe', async () => {
     server = await startMockServer();
@@ -421,6 +475,156 @@ describe('DeviceOS Virtual Device mode', () => {
 
     unsub();
     handle.disconnect();
+    assert.equal(handle.connected, false);
+  });
+
+  it('answers variable.get, acks publishes, syncs time and ledgers, and handles signal/command frames', async () => {
+    server = await startMockServer();
+    const os = new DeviceOS({ baseUrl: server.baseUrl, token: 'device_tok_1' });
+    let reads = 0;
+    const signals: boolean[] = [];
+    const commands: Array<[string, string]> = [];
+
+    const handle = os.connectDevice({
+      variables: {
+        temp: () => {
+          reads += 1;
+          return 20 + reads;
+        },
+        label: 'desk',
+      },
+      variableTypes: { label: 'string' },
+      system: { platform: 'virtual' },
+      onSignal: (on) => signals.push(on),
+      onCommand: (command, id) => {
+        commands.push([command, id]);
+        if (command === 'reset') return 'deferred';
+        if (command === 'setup') throw new Error('no portal');
+      },
+    });
+    await handle.ready();
+    const ws = await server.waitForWSClient(0);
+
+    const hello = await ws.waitForFrame((f) => f.type === 'device.hello');
+    assert.equal(hello.type, 'device.hello');
+    assert.deepEqual(hello.variables, { temp: 21, label: 'desk' });
+    assert.deepEqual(hello.variable_types, { temp: 'int', label: 'string' });
+    assert.deepEqual(hello.system, { platform: 'virtual' });
+
+    ws.send({
+      type: 'connected',
+      client_id: 'c1',
+      device_id: 1,
+      server_time_ms: 1,
+      keepalive_s: 40,
+      limits: { max_event_data: 16384 },
+    });
+    ws.send({ type: 'variable.get', request_id: 'r7', key: 'temp' });
+    const value = await ws.waitForFrame((f) => f.type === 'variable.value');
+    assert.deepEqual(value, {
+      type: 'variable.value',
+      request_id: 'r7',
+      key: 'temp',
+      value: 22,
+    });
+    assert.equal(handle.keepaliveSeconds, 40);
+    assert.equal(handle.limits?.max_event_data, 16384);
+
+    ws.send({ type: 'variable.get', request_id: 'r8', key: 'nope' });
+    const missing = await ws.waitForFrame(
+      (f) => f.type === 'variable.value' && f.request_id === 'r8',
+    );
+    assert.equal(missing.type === 'variable.value' && missing.error, 'Unknown variable: nope');
+
+    const acked = handle.publish('door', 'open', {
+      ack: true,
+      contentType: 'text/plain',
+      ttl: 120,
+    });
+    const pub = await ws.waitForFrame((f) => f.type === 'publish');
+    assert.equal(pub.type, 'publish');
+    assert.equal(pub.content_type, 'text/plain');
+    assert.equal(pub.ttl, 120);
+    assert.ok(pub.ack_id);
+    ws.send({ type: 'publish.ack', ack_id: pub.ack_id!, ok: true, event_id: 9 });
+    assert.deepEqual(await acked, { ack_id: pub.ack_id, ok: true, event_id: 9 });
+
+    const rejected = handle.publish('atom/x', '', { ack: true });
+    const pub2 = await ws.waitForFrame((f) => f.type === 'publish' && f.name === 'atom/x');
+    assert.equal(pub2.type, 'publish');
+    ws.send({ type: 'publish.ack', ack_id: pub2.ack_id!, ok: false, error: 'reserved' });
+    await assert.rejects(rejected, /reserved/);
+
+    const time = handle.syncTime();
+    const sync = await ws.waitForFrame((f) => f.type === 'time.sync');
+    assert.equal(sync.type, 'time.sync');
+    ws.send({ type: 'time', unix_ms: 1_800_000_000_000, request_id: sync.request_id });
+    assert.equal(await time, 1_800_000_000_000);
+
+    const ledger = handle.ledger('config');
+    const synced: unknown[] = [];
+    ledger.onSync((s) => synced.push(s.data));
+    const got = ledger.get();
+    await ws.waitForFrame((f) => f.type === 'ledger.get' && f.name === 'config');
+    ws.send({ type: 'ledger.sync', name: 'config', scope: 'team', data: { a: 1 } });
+    assert.deepEqual(await got, { a: 1 });
+    assert.deepEqual(synced, [{ a: 1 }]);
+    assert.deepEqual(ledger.data, { a: 1 });
+
+    const set = ledger.set({ b: 2 }, { mode: 'merge' });
+    const setFrame = await ws.waitForFrame((f) => f.type === 'ledger.set');
+    assert.equal(setFrame.type, 'ledger.set');
+    assert.equal(setFrame.set_mode, 'merge');
+    ws.send({ type: 'ledger.ack', request_id: setFrame.request_id!, name: 'config', ok: true });
+    await set;
+    assert.deepEqual(ledger.data, { a: 1, b: 2 });
+
+    ws.send({ type: 'device.signal', signal: true });
+    ws.send({ type: 'device.command', command: 'vitals', command_id: 'k1' });
+    const done = await ws.waitForFrame(
+      (f) => f.type === 'device.command.result' && f.command_id === 'k1',
+    );
+    assert.deepEqual(done, {
+      type: 'device.command.result',
+      command_id: 'k1',
+      command: 'vitals',
+      status: 'done',
+    });
+    ws.send({ type: 'device.command', command: 'reset', command_id: 'k2' });
+    const deferred = await ws.waitForFrame(
+      (f) => f.type === 'device.command.result' && f.command_id === 'k2',
+    );
+    assert.equal(deferred.type === 'device.command.result' && deferred.status, 'deferred');
+    ws.send({ type: 'device.command', command: 'setup', command_id: 'k3' });
+    const failed = await ws.waitForFrame(
+      (f) => f.type === 'device.command.result' && f.command_id === 'k3',
+    );
+    assert.equal(failed.type === 'device.command.result' && failed.status, 'failed');
+    assert.equal(failed.type === 'device.command.result' && failed.error, 'no portal');
+    handle.commandResult('k2', 'reset', 'done');
+    const finished = await ws.waitForFrame(
+      (f) => f.type === 'device.command.result' && f.command_id === 'k2' && f.status === 'done',
+    );
+    assert.equal(finished.type, 'device.command.result');
+    assert.deepEqual(signals, [true]);
+    assert.deepEqual(commands, [
+      ['vitals', 'k1'],
+      ['reset', 'k2'],
+      ['setup', 'k3'],
+    ]);
+
+    handle.sendVitals({ system: { uptime: 5 } });
+    const vitals = await ws.waitForFrame((f) => f.type === 'device.vitals');
+    assert.deepEqual(vitals, { type: 'device.vitals', vitals: { system: { uptime: 5 } } });
+
+    handle.keepAlive(60);
+    await ws.waitForFrame((f) => f.type === 'keepalive' && f.seconds === 60);
+
+    const pendingTime = assert.rejects(handle.syncTime(), /disconnected/);
+    handle.goodbye('sleep', 300);
+    const bye = await ws.waitForFrame((f) => f.type === 'device.goodbye');
+    assert.deepEqual(bye, { type: 'device.goodbye', reason: 'sleep', sleep_seconds: 300 });
+    await pendingTime;
     assert.equal(handle.connected, false);
   });
 });
