@@ -12,6 +12,9 @@ export interface Device {
   functions: string[];
   variables: Record<string, unknown>;
   metadata: Record<string, unknown>;
+  /** What the device last reported about itself: chip, network, memory, signal, uptime. */
+  info: Record<string, unknown>;
+  info_updated_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -306,6 +309,7 @@ export interface DeviceHelloWSFrame {
   variables?: Record<string, unknown>;
   functions?: string[];
   firmware_version?: string;
+  info?: Record<string, unknown>;
 }
 
 export interface VariableSetWSFrame {

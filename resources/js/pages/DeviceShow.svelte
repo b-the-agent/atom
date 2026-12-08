@@ -14,6 +14,7 @@
     import CodeBlock from '@/components/CodeBlock.svelte';
     import ConfirmDialog, { type ConfirmRequest } from '@/components/ConfirmDialog.svelte';
     import CopyButton from '@/components/CopyButton.svelte';
+    import DeviceInfo from '@/components/DeviceInfo.svelte';
     import EventStream from '@/components/EventStream.svelte';
     import PageHeader from '@/components/PageHeader.svelte';
     import Status, { otaTone } from '@/components/Status.svelte';
@@ -135,6 +136,11 @@
                     event.source_name === liveDevice.uid;
                 if (fromDevice) {
                     prependEvent(event);
+                }
+            },
+            onInfo: (frame) => {
+                if (frame.device_id === liveDevice.id) {
+                    liveDevice = { ...liveDevice, info: frame.info, info_updated_at: frame.updated_at };
                 }
             },
             onOtaStatus: (frame) => {
@@ -713,6 +719,8 @@ atom.subscribe('', (event) => {
         </Tabs>
 
         <div class="flex min-w-0 flex-col gap-6">
+            <DeviceInfo info={liveDevice.info ?? {}} updatedAt={liveDevice.info_updated_at} online={liveDevice.online} />
+
             <section aria-labelledby="variables-heading" class="panel">
                 <h2 id="variables-heading" class="panel-title border-b border-line px-4 py-3">Variables</h2>
                 {#if variableEntries.length === 0}

@@ -1,4 +1,11 @@
-import type { ConnectionState, DeviceEvent, OtaStatusFrame, PresenceFrame, ServerFrame } from '@/types/deviceos';
+import type {
+    ConnectionState,
+    DeviceEvent,
+    DeviceInfoFrame,
+    OtaStatusFrame,
+    PresenceFrame,
+    ServerFrame,
+} from '@/types/deviceos';
 import { currentTeamId } from '@/lib/session';
 
 export type TelemetrySocketOptions = {
@@ -8,6 +15,7 @@ export type TelemetrySocketOptions = {
     onEvent?: (event: DeviceEvent) => void;
     onPresence?: (frame: PresenceFrame) => void;
     onOtaStatus?: (frame: OtaStatusFrame) => void;
+    onInfo?: (frame: DeviceInfoFrame) => void;
     onError?: (message: string) => void;
 };
 
@@ -23,6 +31,7 @@ export class TelemetrySocket {
     private onEvent?: (event: DeviceEvent) => void;
     private onPresence?: (frame: PresenceFrame) => void;
     private onOtaStatus?: (frame: OtaStatusFrame) => void;
+    private onInfo?: (frame: DeviceInfoFrame) => void;
     private onError?: (message: string) => void;
 
     constructor(options: TelemetrySocketOptions) {
@@ -32,6 +41,7 @@ export class TelemetrySocket {
         this.onEvent = options.onEvent;
         this.onPresence = options.onPresence;
         this.onOtaStatus = options.onOtaStatus;
+        this.onInfo = options.onInfo;
         this.onError = options.onError;
     }
 
@@ -119,6 +129,8 @@ export class TelemetrySocket {
                 this.onPresence?.(frame);
             } else if (frame.type === 'ota.status') {
                 this.onOtaStatus?.(frame);
+            } else if (frame.type === 'device.info') {
+                this.onInfo?.(frame);
             } else if (frame.type === 'error') {
                 this.onError?.(frame.message ?? frame.error ?? 'WebSocket error');
             }

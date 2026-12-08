@@ -247,3 +247,115 @@ func TestWebSocketPubSubPresenceAndFunctions(t *testing.T) {
 		t.Fatalf("expected 503 for offline device function call, got %d", offResp.StatusCode)
 	}
 }
+
+func TestDeviceInfoMergesHelloAndLatestSysSample(t *testing.T) {
+	app, srv := startLiveTestServer(t)
+	appCtx := app.Context(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	team, _ := newTeam(t, appCtx)
+	adminToken := newToken(t, appCtx, team, models.TokenScopeAdmin)
+	otherTeam, _ := newTeam(t, appCtx)
+	otherToken := newToken(t, appCtx, otherTeam, models.TokenScopeAdmin)
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/ws?token="
+
+	body, _ := json.Marshal(map[string]any{"name": "bench-s3", "platform": "esp32"})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/v1/devices", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created deviceCreateResp
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	dial := func(token string) *websocket.Conn {
+		conn, _, err := websocket.Dial(ctx, wsURL+token, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.CloseNow() })
+		readFrameOfType(t, ctx, conn, "connected")
+		return conn
+	}
+	obsConn := dial(adminToken)
+	otherConn := dial(otherToken)
+	devConn := dial(created.Token)
+
+	if err := wsjson.Write(ctx, devConn, map[string]any{
+		"type": "device.hello",
+		"info": map[string]any{"chip": "ESP32-S3", "ip": "10.0.0.7", "heap_total": 327680},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hello := readFrameOfType(t, ctx, obsConn, "device.info")
+	if hello["info"].(map[string]any)["chip"] != "ESP32-S3" {
+		t.Fatalf("hello info not broadcast: %+v", hello)
+	}
+
+	// The newer sys sample wins, a null field is skipped, and other channels stay out.
+	if err := wsjson.Write(ctx, devConn, map[string]any{
+		"type": "telemetry",
+		"now":  30000,
+		"records": []map[string]any{
+			{"time": 10000, "channel": "sys", "fields": map[string]any{"heap_free": 200000, "rssi": -70}},
+			{"time": 20000, "channel": "sys", "fields": map[string]any{"heap_free": 150000, "uptime_s": 20, "rssi": nil}},
+			{"time": 25000, "channel": "bme280", "fields": map[string]any{"temp": 21.5}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	frame := readFrameOfType(t, ctx, obsConn, "device.info")
+	info := frame["info"].(map[string]any)
+	if info["chip"] != "ESP32-S3" || info["heap_free"] != 150000.0 || info["uptime_s"] != 20.0 {
+		t.Fatalf("unexpected merged info: %+v", info)
+	}
+	if _, ok := info["rssi"]; ok {
+		t.Fatalf("rssi came from the older sample: %+v", info)
+	}
+	if _, ok := info["temp"]; ok {
+		t.Fatalf("a non-sys channel leaked into info: %+v", info)
+	}
+
+	// The other team's console never hears about this device.
+	if err := wsjson.Write(ctx, otherConn, map[string]any{"type": "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	readFrameOfType(t, ctx, otherConn, "pong")
+	readCtx, readCancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer readCancel()
+	for {
+		var f wsFrame
+		if err := wsjson.Read(readCtx, otherConn, &f); err != nil {
+			break
+		}
+		if f["type"] == "device.info" {
+			t.Fatalf("other team received device info: %+v", f)
+		}
+	}
+
+	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/api/v1/devices/%d", srv.URL, created.Device.ID), nil)
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown struct {
+		Device struct {
+			Info          map[string]any `json:"info"`
+			InfoUpdatedAt *time.Time     `json:"info_updated_at"`
+		} `json:"device"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&shown); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if shown.Device.Info["ip"] != "10.0.0.7" || shown.Device.Info["heap_free"] != 150000.0 || shown.Device.InfoUpdatedAt == nil {
+		t.Fatalf("device show missing info: %+v", shown.Device)
+	}
+}

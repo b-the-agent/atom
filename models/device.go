@@ -17,12 +17,25 @@ type Device struct {
 	LastSeenAt      *time.Time `json:"last_seen_at"`
 	FunctionsJSON   string     `json:"-" db:"functions_json,default"`
 	MetadataJSON    string     `json:"-" db:"metadata_json,default"`
+	InfoJSON        string     `json:"-" db:"info_json,default"`
+	InfoUpdatedAt   *time.Time `json:"info_updated_at"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 
 	Functions []string       `json:"functions" db:"-"`
 	Variables map[string]any `json:"variables" db:"-"`
 	Metadata  map[string]any `json:"metadata" db:"-"`
+	Info      map[string]any `json:"info" db:"-"`
+}
+
+// DecodeInfo returns what the device last reported about itself: chip and
+// network facts from its hello frame, and its latest "sys" telemetry sample.
+func (d *Device) DecodeInfo() map[string]any {
+	info := make(map[string]any)
+	if d.InfoJSON != "" {
+		_ = json.Unmarshal([]byte(d.InfoJSON), &info)
+	}
+	return info
 }
 
 func (d *Device) Hydrate(variables map[string]any) {
@@ -37,6 +50,7 @@ func (d *Device) Hydrate(variables map[string]any) {
 		_ = json.Unmarshal([]byte(d.MetadataJSON), &meta)
 	}
 	d.Metadata = meta
+	d.Info = d.DecodeInfo()
 
 	if variables != nil {
 		d.Variables = variables

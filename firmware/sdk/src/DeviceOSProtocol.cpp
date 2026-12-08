@@ -263,7 +263,8 @@ std::string buildOtaDownloadUrl(const std::string& serverUrl, const std::string&
 std::string buildHelloFrame(
     const std::map<std::string, DeviceValue>& variables,
     const std::vector<std::string>& functions,
-    const std::string& firmwareVersion) {
+    const std::string& firmwareVersion,
+    const std::map<std::string, DeviceValue>& info) {
   JsonDocument doc;
   doc["type"] = "device.hello";
 
@@ -279,6 +280,13 @@ std::string buildHelloFrame(
   JsonArray funcsArr = doc["functions"].to<JsonArray>();
   for (const auto& fn : functions) {
     funcsArr.add(fn);
+  }
+
+  if (!info.empty()) {
+    JsonObject infoObj = doc["info"].to<JsonObject>();
+    for (const auto& kv : info) {
+      writeDeviceValue(infoObj[kv.first], kv.second);
+    }
   }
 
   std::string out;

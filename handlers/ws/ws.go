@@ -33,6 +33,7 @@ type clientFrame struct {
 	Variables       map[string]any  `json:"variables,omitempty"`
 	Functions       []string        `json:"functions,omitempty"`
 	FirmwareVersion string          `json:"firmware_version,omitempty"`
+	Info            map[string]any  `json:"info,omitempty"`
 	Key             string          `json:"key,omitempty"`
 	Value           any             `json:"value,omitempty"`
 	CallID          string          `json:"call_id,omitempty"`
@@ -203,6 +204,15 @@ func writeLoop(
 			}) {
 				return
 			}
+		case info := <-sub.Info:
+			if !writeFrame(map[string]any{
+				"type":       "device.info",
+				"device_id":  info.DeviceID,
+				"info":       info.Info,
+				"updated_at": info.UpdatedAt,
+			}) {
+				return
+			}
 		case st := <-sub.OTAStatus:
 			if !writeFrame(map[string]any{
 				"type":          "ota.status",
@@ -327,6 +337,8 @@ func handleFrame(
 			Online:   true,
 		})
 
+		_ = actions.RecordDeviceInfo(ctx, bus, device, frame.Info)
+
 		actions.HandleDeviceHelloOTA(ctx, device, frame.FirmwareVersion)
 
 	case "ota.status":
@@ -367,6 +379,7 @@ func handleFrame(
 			Records: frame.Records,
 			Dropped: frame.Dropped,
 		}, time.Now())
+		_ = actions.RecordDeviceInfo(ctx, bus, device, latestSys(frame.Records))
 
 	case "function.result":
 		if frame.CallID == "" {
@@ -403,6 +416,24 @@ func markDeviceOnline(ctx context.Context, bus *eventbus.Hub, device *models.Dev
 		UID:      device.UID,
 		Online:   online,
 	})
+}
+
+// latestSys returns the newest "sys" sample in a telemetry frame, the one
+// the console shows as the device's current memory, signal, and uptime.
+func latestSys(records []telemetry.DeviceRecord) map[string]any {
+	for i := len(records) - 1; i >= 0; i-- {
+		if records[i].Channel != "sys" {
+			continue
+		}
+		fields := make(map[string]any, len(records[i].Fields))
+		for k, v := range records[i].Fields {
+			if v != nil {
+				fields[k] = *v
+			}
+		}
+		return fields
+	}
+	return nil
 }
 
 func decodeEventData(raw json.RawMessage) string {

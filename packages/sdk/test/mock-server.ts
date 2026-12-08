@@ -233,6 +233,8 @@ export async function startMockServer(): Promise<MockServer> {
     functions: ['setRelay', 'reboot'],
     variables: { temp: 22.5 },
     metadata: { zone: 'north' },
+    info: {},
+    info_updated_at: null,
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
   };

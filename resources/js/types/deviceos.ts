@@ -10,6 +10,8 @@ export type Device = {
     functions: string[];
     variables: Record<string, unknown>;
     metadata: Record<string, unknown>;
+    info: Record<string, unknown>;
+    info_updated_at: string | null;
     created_at: string;
     updated_at: string;
 };
@@ -87,11 +89,19 @@ export type OtaStatusFrame = {
     error?: string;
 };
 
+export type DeviceInfoFrame = {
+    type: 'device.info';
+    device_id: number;
+    info: Record<string, unknown>;
+    updated_at: string;
+};
+
 export type ServerFrame =
     | { type: 'connected'; [key: string]: unknown }
     | EventFrame
     | PresenceFrame
     | OtaStatusFrame
+    | DeviceInfoFrame
     | { type: 'pong' }
     | { type: 'error'; message?: string; error?: string };
 

@@ -60,6 +60,14 @@ type OTAStatusEvent struct {
 	Error        string `json:"error"`
 }
 
+// InfoEvent carries a device's merged info after it reports something new.
+type InfoEvent struct {
+	TeamID    int64          `json:"-"`
+	DeviceID  int64          `json:"device_id"`
+	Info      map[string]any `json:"info"`
+	UpdatedAt time.Time      `json:"updated_at"`
+}
+
 type Subscriber struct {
 	ID         string
 	Events     chan models.DeviceEvent
@@ -67,6 +75,7 @@ type Subscriber struct {
 	Functions  chan FunctionCall
 	OTAUpdates chan OTAUpdate
 	OTAStatus  chan OTAStatusEvent
+	Info       chan InfoEvent
 
 	teamID    int64
 	deviceID  *int64
@@ -141,6 +150,7 @@ func (h *Hub) Register(teamID int64, deviceID *int64, deviceUID string) *Subscri
 		Functions:  make(chan FunctionCall, 16),
 		OTAUpdates: make(chan OTAUpdate, 16),
 		OTAStatus:  make(chan OTAStatusEvent, 32),
+		Info:       make(chan InfoEvent, 16),
 		teamID:     teamID,
 		deviceID:   deviceID,
 		deviceUID:  deviceUID,
@@ -240,6 +250,20 @@ func (h *Hub) BroadcastOTAStatus(st OTAStatusEvent) {
 		}
 		select {
 		case s.OTAStatus <- st:
+		default:
+		}
+	}
+}
+
+// BroadcastInfo reaches people watching the team, not device connections,
+// which have no use for their own info echoed back.
+func (h *Hub) BroadcastInfo(ev InfoEvent) {
+	for _, s := range h.teamSubscribers(ev.TeamID) {
+		if s.deviceID != nil {
+			continue
+		}
+		select {
+		case s.Info <- ev:
 		default:
 		}
 	}

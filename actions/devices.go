@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 
+	"app/eventbus"
 	"app/models"
 )
 
@@ -88,6 +90,41 @@ func HydrateDevices(ctx context.Context, devices []models.Device) error {
 	for i := range devices {
 		devices[i].Hydrate(byDevice[devices[i].ID])
 	}
+
+	return nil
+}
+
+// RecordDeviceInfo merges fields into what the device has reported about
+// itself, keeping keys it did not resend, and tells open consoles.
+func RecordDeviceInfo(ctx context.Context, bus *eventbus.Hub, device *models.Device, fields map[string]any) error {
+	if len(fields) == 0 {
+		return nil
+	}
+
+	info := device.DecodeInfo()
+	for k, v := range fields {
+		if k != "" {
+			info[k] = v
+		}
+	}
+	encoded, err := json.Marshal(info)
+	if err != nil {
+		return fmt.Errorf("marshal device info: %w", err)
+	}
+
+	now := date.Now(ctx)
+	if err := model.Update(ctx, device, db.Values{"info_json": string(encoded), "info_updated_at": &now}); err != nil {
+		return fmt.Errorf("update device info: %w", err)
+	}
+	device.InfoJSON = string(encoded)
+	device.InfoUpdatedAt = &now
+
+	bus.BroadcastInfo(eventbus.InfoEvent{
+		TeamID:    device.TeamID,
+		DeviceID:  device.ID,
+		Info:      info,
+		UpdatedAt: now,
+	})
 
 	return nil
 }

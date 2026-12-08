@@ -579,10 +579,36 @@ void DeviceOSClient::sendHelloAndResubscribe() {
     fnNames.push_back(kv.first);
   }
 
+  std::map<std::string, DeviceValue> info;
+  const String reason = resetReason();
+  if (reason.length() > 0) info["reset_reason"] = DeviceValue(reason.c_str());
+#if defined(ESP32)
+  info["chip"] = DeviceValue(ESP.getChipModel());
+  info["chip_revision"] = DeviceValue(static_cast<int>(ESP.getChipRevision()));
+  info["cores"] = DeviceValue(static_cast<int>(ESP.getChipCores()));
+  info["cpu_mhz"] = DeviceValue(ESP.getCpuFreqMHz());
+  info["flash_bytes"] = DeviceValue(ESP.getFlashChipSize());
+  info["heap_total"] = DeviceValue(ESP.getHeapSize());
+  info["sdk"] = DeviceValue(ESP.getSdkVersion());
+#elif defined(ESP8266)
+  info["chip"] = DeviceValue("ESP8266");
+  info["cpu_mhz"] = DeviceValue(static_cast<int>(ESP.getCpuFreqMHz()));
+  info["flash_bytes"] = DeviceValue(ESP.getFlashChipRealSize());
+  info["sdk"] = DeviceValue(ESP.getSdkVersion());
+#endif
+#ifdef DEVICEOS_HAS_WIFI
+  info["mac"] = DeviceValue(WiFi.macAddress().c_str());
+  if (wifi_ && wifi_->isWiFiConnected()) {
+    info["ip"] = DeviceValue(wifi_->localIP().c_str());
+    info["ssid"] = DeviceValue(WiFi.SSID().c_str());
+  }
+#endif
+
   sendRawFrame(buildHelloFrame(
       snapshot,
       fnNames,
-      std::string(options_.firmwareVersion.c_str())));
+      std::string(options_.firmwareVersion.c_str()),
+      info));
 
   for (const auto& sub : subscriptions_) {
     sendRawFrame(buildSubscribeFrame(sub.prefix, sub.fleet));

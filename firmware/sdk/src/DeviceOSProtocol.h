@@ -121,10 +121,12 @@ ParsedServerURL parseServerUrl(const std::string& serverUrl, const std::string& 
 std::string buildOtaDownloadUrl(const std::string& serverUrl, const std::string& otaUrl);
 
 // Outgoing frame builders matching Go handlers/ws/ws.go wire protocol.
+// info is what the console shows under Device info, such as chip, ip, and reset_reason.
 std::string buildHelloFrame(
     const std::map<std::string, DeviceValue>& variables,
     const std::vector<std::string>& functions,
-    const std::string& firmwareVersion);
+    const std::string& firmwareVersion,
+    const std::map<std::string, DeviceValue>& info = {});
 
 std::string buildSubscribeFrame(const std::string& prefix, const std::string& fleet = "");
 std::string buildUnsubscribeFrame(const std::string& prefix);

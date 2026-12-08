@@ -90,6 +90,15 @@ void testBuildHelloFrame() {
   assert(std::string(doc["functions"][0].as<const char*>()) == "rgb");
   assert(std::string(doc["functions"][1].as<const char*>()) == "blink");
   assert(std::string(doc["functions"][2].as<const char*>()) == "reboot");
+  assert(doc["info"].isNull());
+
+  std::map<std::string, DeviceValue> info;
+  info["chip"] = DeviceValue("ESP32-S3");
+  info["flash_bytes"] = DeviceValue(static_cast<uint32_t>(8388608));
+  JsonDocument withInfo;
+  assert(!deserializeJson(withInfo, buildHelloFrame(vars, funcs, "1.0.0-cyd", info)));
+  assert(std::string(withInfo["info"]["chip"].as<const char*>()) == "ESP32-S3");
+  assert(withInfo["info"]["flash_bytes"].as<long long>() == 8388608);
   pass("testBuildHelloFrame");
 }
 
