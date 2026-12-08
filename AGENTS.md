@@ -41,6 +41,7 @@ This is a full-stack Laravel for Go application with an Inertia + Svelte 5 + Typ
 - Production is the Fly app `atom-raygen`, served at https://atom.raygen.dev (https://atom-raygen.fly.dev is the same app). CI deploys every push to `main` automatically; agents may deploy without asking for approval.
 - Never deploy code that is not on GitHub. Deploy by pushing to `main`, not by running `fly deploy` from a local checkout; production must always match a commit on `origin/main`.
 - After deploying, check that pages load their built `/build/assets/...` scripts, not a Vite dev server URL, since `/up` passes either way.
+- Change production data through the app (API, MCP, or a `laravel` command) rather than raw SQL. If you must open `/data/database.sqlite` yourself, add `_pragma=foreign_keys(1)` to the DSN and run `pragma foreign_key_check` before committing: SQLite leaves foreign keys off by default, and a delete without them once left `device_variables` rows for a deleted device that failed every later migration and crash-looped the server.
 
 ## Conventions
 
