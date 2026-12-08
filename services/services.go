@@ -22,6 +22,11 @@ type Services struct {
 	// StreamRecheck is how often an open socket or event stream confirms its caller still has access.
 	StreamRecheck time.Duration
 
+	// SocketIdle is how long a WebSocket may stay silent before the server pings it, and how long
+	// the client then has to answer before it counts as gone. Devices send telemetry every few seconds
+	// and a heartbeat every 25, so an unplugged device goes offline within two of these.
+	SocketIdle time.Duration
+
 	SignedOut *SignedOut
 }
 
@@ -31,6 +36,7 @@ func New(env *config.Env, app *laravel.App) Services {
 		Bus:           eventbus.New(),
 		Telemetry:     telemetry.NewExporter(config.FromEnv(env).Tracing),
 		StreamRecheck: env.Value("STREAM_RECHECK_INTERVAL", 30*time.Second, time.ParseDuration),
+		SocketIdle:    env.Value("SOCKET_IDLE_TIMEOUT", 30*time.Second, time.ParseDuration),
 		SignedOut:     &SignedOut{at: make(map[string]time.Time)},
 	}
 }

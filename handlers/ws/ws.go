@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -123,11 +124,16 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 
 	go writeLoop(connCtx, conn, sub, writeCh, caller, cancel)
 
+	var lastFrame atomic.Int64
+	lastFrame.Store(time.Now().UnixNano())
+	go keepAlive(connCtx, conn, device, &lastFrame, cancel)
+
 	for {
 		var frame clientFrame
 		if err := wsjson.Read(connCtx, conn, &frame); err != nil {
 			return
 		}
+		lastFrame.Store(time.Now().UnixNano())
 
 		traceFrame(appCtx, sub, device, frame, func(ctx context.Context) {
 			handleFrame(ctx, bus, sub, caller, device, frame, send)
@@ -231,6 +237,38 @@ func writeLoop(
 				return
 			}
 		}
+	}
+}
+
+// keepAlive pings a socket that has gone quiet and closes it when the ping goes unanswered.
+// A device that loses power never closes its TCP connection, so without this the server
+// would read from it forever and keep showing the device online.
+func keepAlive(ctx context.Context, conn *websocket.Conn, device *models.Device, lastFrame *atomic.Int64, cancel context.CancelFunc) {
+	idle := services.From(ctx).SocketIdle
+	tick := time.NewTicker(idle / 3)
+	defer tick.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		if time.Since(time.Unix(0, lastFrame.Load())) < idle {
+			continue
+		}
+
+		pingCtx, pingCancel := context.WithTimeout(ctx, idle)
+		err := conn.Ping(pingCtx)
+		pingCancel()
+		if err != nil {
+			if ctx.Err() == nil && device != nil {
+				slog.InfoContext(ctx, "device stopped answering pings", "device.id", device.ID, "device.name", device.Name)
+			}
+			cancel()
+			return
+		}
+		lastFrame.Store(time.Now().UnixNano())
 	}
 }
 

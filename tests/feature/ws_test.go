@@ -392,3 +392,67 @@ func TestDeviceInfoMergesHelloAndLatestSysSample(t *testing.T) {
 		t.Fatalf("refresh of an offline device returned %d", code)
 	}
 }
+
+func TestWebSocketDropsDeviceThatStopsAnswering(t *testing.T) {
+	app, srv := startLiveTestServer(t, "SOCKET_IDLE_TIMEOUT", "150ms")
+	appCtx := app.Context(context.Background())
+	team, _ := newTeam(t, appCtx)
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/ws"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	connect := func(name string) (models.Device, *websocket.Conn) {
+		device := models.Device{
+			TeamID: team.ID, UID: "dev_" + name, Name: name, Fleet: "default", Platform: "esp32",
+			FirmwareVersion: "1.0.0", FunctionsJSON: "[]", MetadataJSON: "{}",
+		}
+		if err := model.Create(appCtx, &device); err != nil {
+			t.Fatal(err)
+		}
+		_, token, err := actions.CreateToken(appCtx, team.ID, name, models.TokenScopeDevice, &device.ID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, _, err := websocket.Dial(ctx, wsURL+"?token="+token, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.CloseNow() })
+		readFrameOfType(t, ctx, conn, "connected")
+
+		return device, conn
+	}
+	online := func(id int64) bool {
+		d, err := model.Find[models.Device](appCtx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.Online
+	}
+
+	// Unplugged: the TCP connection stays open, but nothing reads it or answers pings.
+	unplugged, _ := connect("unplugged")
+	// Quiet: sends nothing, but its socket still answers pings.
+	quiet, quietConn := connect("quiet")
+	go func() {
+		for {
+			if _, _, err := quietConn.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+
+	start := time.Now()
+	for online(unplugged.ID) {
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("unplugged device still online after 5s")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	time.Sleep(time.Second - time.Since(start))
+	if !online(quiet.ID) {
+		t.Fatal("quiet device that answers pings was marked offline")
+	}
+}
