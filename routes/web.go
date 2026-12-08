@@ -11,9 +11,12 @@ import (
 
 	"app/handlers/currentteam"
 	"app/handlers/dashboard"
+	"app/handlers/invitationacceptances"
 	"app/handlers/registrations"
 	"app/handlers/sessions"
 	"app/handlers/settings"
+	"app/handlers/teaminvitations"
+	"app/handlers/teammembers"
 	"app/handlers/teams"
 	"app/middleware"
 )
@@ -31,11 +34,20 @@ func Web(route *routing.Router, cfg *config.Config) {
 		user.Post("/logout", sessions.Destroy).Name("logout")
 		user.Post("/teams", teams.Store).Name("teams.store")
 		user.Put("/current-team", currentteam.Update).Name("current-team.update")
+		user.Get("/invitations/{token}", invitationacceptances.Create).Name("invitations.accept")
+		user.Post("/invitations/{token}", invitationacceptances.Store)
 
 		user.Middleware(middleware.ResolveTeam{}).Group(func(team *routing.Router) {
 			team.Get("/", dashboard.Index).Name("dashboard")
 			team.Get("/devices/{device}", dashboard.Show).Name("devices.show")
 			team.Get("/settings", settings.Show).Name("settings")
+			team.Delete("/settings/members/{member}", teammembers.Destroy)
+
+			manage := team.Middleware(middleware.Require{Ability: middleware.Manage})
+			manage.Patch("/settings/team", teams.Update)
+			manage.Patch("/settings/members/{member}", teammembers.Update)
+			manage.Post("/settings/invitations", teaminvitations.Store)
+			manage.Delete("/settings/invitations/{invitation}", teaminvitations.Destroy)
 		})
 	})
 
