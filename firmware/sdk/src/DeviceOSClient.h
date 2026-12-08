@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "DeviceOSConfig.h"
+#include "DeviceOSLed.h"
 #include "DeviceOSOTA.h"
 #include "DeviceOSProtocol.h"
 #include "DeviceOSScope.h"
@@ -73,7 +74,16 @@ class DeviceOSClient {
  public:
   DeviceOSClient();
 
-  void begin(const DeviceOSOptions& options = DeviceOSOptions());
+  // Every device has a status LED: pass the display it lives on, such as
+  // StatusNeoPixel(pin, index) or StatusMonoLed(pin). It must outlive the client.
+  void begin(StatusDisplay& statusDisplay, const DeviceOSOptions& options = DeviceOSOptions());
+  template <typename Missing = void>
+  void begin(const DeviceOSOptions& = DeviceOSOptions()) {
+    static_assert(
+        sizeof(Missing*) == 0,
+        "Atom needs a status LED: device.begin(statusDisplay, options), where statusDisplay "
+        "is a StatusNeoPixel, StatusMonoLed or your own StatusDisplay");
+  }
   void loop();
 
   // Particle-style cloud variable registration.
@@ -177,6 +187,7 @@ class DeviceOSClient {
   void sampleTelemetry();
   void startScope();
   void flushTelemetry(uint32_t now);
+  void showStatus();
 
   DeviceOSOptions options_;
   DeviceOSWiFi* wifi_ = nullptr;
@@ -213,6 +224,7 @@ class DeviceOSClient {
   uint32_t lastScopeMs_ = 0;
   uint32_t lastLoopMs_ = 0;
   uint32_t loopMaxMs_ = 0;
+  LEDSignal statusSignal_ = LED_SIGNAL_COUNT;
 
   std::function<void()> onConnectedCb_;
   std::function<void()> onDisconnectedCb_;

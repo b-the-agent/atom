@@ -1,5 +1,7 @@
 #include "DeviceOSOTA.h"
 
+#include "DeviceOSLed.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -255,6 +257,8 @@ DeviceOSOTA::Result DeviceOSOTA::performUpdate(
 
   while ((http.connected() || stream->available() > 0) &&
          (expectedTotal == 0 || written < expectedTotal)) {
+    // The download blocks loop(), so keep the firmware-update signal blinking from here.
+    LEDService::instance().update(millis());
     const size_t available = static_cast<size_t>(stream->available());
     if (available > 0) {
       size_t toRead = std::min(available, buffer.size());

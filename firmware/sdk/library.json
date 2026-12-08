@@ -29,6 +29,7 @@
   "headers": "DeviceOS.h",
   "dependencies": {
     "bblanchon/ArduinoJson": "^7.0.0",
-    "links2004/WebSockets": "^2.6.1"
+    "links2004/WebSockets": "^2.6.1",
+    "adafruit/Adafruit NeoPixel": "^1.12.0"
   }
 }

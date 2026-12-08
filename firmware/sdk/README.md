@@ -10,6 +10,7 @@ A Particle-inspired C++ firmware SDK for **PlatformIO**, **ESP32**, and **Arduin
 - **Global Event Bus**: `device.publish(name, data)` and `device.subscribe(prefix, cb)` with automatic resubscription after reconnects.
 - **NVS Credential Persistence**: Stores `wifi_ssid`, `wifi_pass`, `server_url`, `device_token`, `fleet`, and `device_name` in ESP32 `Preferences` (with clean `#ifdef ESP32` fallback for other Arduino targets).
 - **Wi-Fi Captive Setup Portal**: Launches `DeviceOS-Setup-XXXX` at `http://192.168.4.1` with Wi-Fi network scanning and credential form.
+- **Status LED**: Particle's status LED on a NeoPixel or a single-color LED you choose at `device.begin()`, with Particle's `RGB`, `LEDStatus` and `LEDSystemTheme` APIs.
 - **Built-in Serial CLI (115200 baud)**: `help`, `status`, `wifi scan`, `wifi set <ssid> <pass>`, `cloud set <url> <token>`, `portal`, `publish <name> <data>`, `reset`, `reboot`.
 
 ## Installation
@@ -23,7 +24,7 @@ lib_deps =
 
 ### Arduino IDE
 
-Copy or symlink `firmware/sdk/` into your Arduino `libraries/DeviceOS/` folder and install `ArduinoJson` (^7) and `WebSockets` (by Markus Sattler, ^2.6.1) from the Library Manager.
+Copy or symlink `firmware/sdk/` into your Arduino `libraries/DeviceOS/` folder and install `ArduinoJson` (^7), `WebSockets` (by Markus Sattler, ^2.6.1) and `Adafruit NeoPixel` (^1.12) from the Library Manager.
 
 ## Quick Start
 
@@ -32,6 +33,7 @@ Copy or symlink `firmware/sdk/` into your Arduino `libraries/DeviceOS/` folder a
 #include <DeviceOS.h>
 
 DeviceOS device;
+StatusNeoPixel statusLed(48);  // the status LED: the NeoPixel on GPIO48
 int lightLevel = 0;
 
 void setup() {
@@ -48,13 +50,61 @@ void setup() {
 
   DeviceOSOptions opts;
   opts.firmwareVersion = "1.0.0";
-  device.begin(opts);
+  device.begin(statusLed, opts);
 }
 
 void loop() {
   device.loop();
 }
 ```
+
+## Status LED
+
+Every Atom device has a status LED, as every Particle device does, so `device.begin()` takes the display it lives on and a sketch without one does not compile. The LED shows the same signals as Particle's, in the same colors and timings:
+
+| Signal | Shown | Priority |
+| --- | --- | --- |
+| No Wi-Fi credentials | Breathing white | Background |
+| Joining Wi-Fi | Blinking green | Normal |
+| On Wi-Fi, no cloud configured | Breathing green | Background |
+| Connecting to Atom | Blinking cyan | Normal |
+| Connected to Atom | Breathing cyan | Background |
+| Setup portal open | Slow blinking blue | Normal |
+| Firmware update | Fast blinking magenta | Critical |
+
+Pick the display when you set up the SDK:
+
+```cpp
+StatusNeoPixel statusLed(48);                   // its own NeoPixel on GPIO48
+StatusNeoPixel statusLed(16, 3, 8);             // pixel 3 of an 8-pixel strip on GPIO16
+StatusNeoPixel statusLed(strip, 0);             // pixel 0 of an Adafruit_NeoPixel the sketch also drives
+StatusMonoLed statusLed(LED_BUILTIN, true);     // a single-color LED, dimmed with PWM; true = active-low
+
+device.begin(statusLed, opts);
+```
+
+A single-color LED shows the brightest channel of each color, so the pattern (breathing, slow or fast blinking) tells the signals apart. For other hardware, such as a three-pin RGB LED, subclass `StatusDisplay` and implement `show(r, g, b)`; the CYD examples do this.
+
+The sketch shares the LED with Particle's API. An active `LEDStatus` with a higher priority than the current signal replaces it; at equal priority the system wins, and among the sketch's statuses the most recently activated wins. `RGB.control(true)` takes the LED over completely.
+
+```cpp
+LEDStatus alarm(RGB_COLOR_RED, LED_PATTERN_BLINK, LED_SPEED_FAST, LED_PRIORITY_IMPORTANT);
+alarm.setActive(true);   // fast blinking red over every connection signal
+alarm.setActive(false);  // back to the connection signal
+
+RGB.brightness(64);      // 0-255, default 96
+RGB.control(true);
+RGB.color(255, 128, 0);
+RGB.control(false);
+
+LEDSystemTheme theme;    // recolor a system signal
+theme.setColor(LED_SIGNAL_CLOUD_CONNECTED, RGB_COLOR_GREEN);
+theme.apply();
+```
+
+`LEDStatus` also supports `setColor`, `setPattern`, `setSpeed`, `setPeriod`, `on`/`off`/`toggle`, and `LED_PATTERN_CUSTOM` through a subclass that overrides `update(ticks)`. `LEDSystemTheme::apply()` lasts until reboot instead of being saved.
+
+Like Particle's, the LED runs on a system thread, so it keeps animating through `delay()` and long work in `loop()`. On ESP32 that is a FreeRTOS task above `loop()`'s priority; on the ESP8266 it is a timer that fires whenever the sketch yields (`delay()`, `yield()`, the end of `loop()`). Custom `update(ticks)` patterns and `RGB.onChange()` handlers run on that thread, so keep them short. Which signal shows is still decided in `device.loop()`, so a connection change during a long `delay()` appears when `loop()` runs again. A `StatusNeoPixel` on a strip the sketch also drives, and any `StatusDisplay` whose `threadSafe()` returns `false`, animates from `device.loop()` instead.
 
 ## Telemetry (spans, logs, sensor records)
 
@@ -100,7 +150,7 @@ Record fields are numbers (bools become 1/0). Span attributes may be strings, nu
 
 ```cpp
 device.scope();
-device.begin(opts);
+device.begin(statusLed, opts);
 ```
 
 Slow pins are counted by a small edge interrupt. A pin toggling faster than about 1 kHz never gets one: a 1 ms poll burst measures it instead, every 2 s, so a 40 MHz SPI clock is safe. A pin the sketch already gave an `attachInterrupt()` handler keeps it; scope() measures that pin by polling only. Rows go out when a pin changes, at most every 250 ms, and every 6.4 s otherwise; a buffer that fills to half flushes early. Sampling runs every `scopeTickMs` (100 ms) from `loop()`. Supported on ESP32, ESP32-S3 and ESP32-C3, for up to 16 pins (`-DDEVICEOS_SCOPE_MAX_PINS=…`). On ESP8266 it logs a warning and does nothing.
@@ -126,6 +176,7 @@ Buffered items are stored as compact JSON (about 120 bytes for a `sys` record, 6
 curl -sL -o /tmp/ArduinoJson.h https://github.com/bblanchon/ArduinoJson/releases/download/v7.4.2/ArduinoJson-v7.4.2.h
 g++ -std=c++17 -Wall -Wextra -I/tmp -Isrc test/test_protocol.cpp src/DeviceOSProtocol.cpp -o /tmp/test_protocol && /tmp/test_protocol
 g++ -std=c++17 -Wall -Wextra -I/tmp -Isrc test/test_telemetry.cpp src/DeviceOSTelemetry.cpp src/DeviceOSProtocol.cpp -o /tmp/test_telemetry && /tmp/test_telemetry
+g++ -std=c++17 -Wall -Wextra -Isrc test/test_led.cpp src/DeviceOSLed.cpp -o /tmp/test_led && /tmp/test_led
 ```
 
 ## Credits

@@ -25,6 +25,26 @@ constexpr uint32_t kDebounceMs = 40;
 constexpr uint32_t kTelemetryIntervalMs = 15000;
 constexpr uint32_t kSensorSampleIntervalMs = 500;
 
+// The CYD's RGB LED is active-LOW on three PWM pins (255 = off), so it gets its own display.
+class CydRgbLed : public StatusDisplay {
+ public:
+  void begin() override {
+    pinMode(kPinLedRed, OUTPUT);
+    pinMode(kPinLedGreen, OUTPUT);
+    pinMode(kPinLedBlue, OUTPUT);
+    show(0, 0, 0);
+  }
+  void show(uint8_t r, uint8_t g, uint8_t b) override {
+    analogWrite(kPinLedRed, 255 - r);
+    analogWrite(kPinLedGreen, 255 - g);
+    analogWrite(kPinLedBlue, 255 - b);
+  }
+};
+
+CydRgbLed statusLed;
+// Once online the LED mirrors the display color; the system still shows connection trouble.
+LEDStatus ledColor(RGB_COLOR_BLACK);
+
 DeviceOS device;
 TFT_eSPI tft;
 
@@ -88,11 +108,8 @@ bool parseUint8Decimal(const String& raw, int& out) {
   return true;
 }
 
-// CYD RGB LED is active-LOW (255 = off, 0 = full brightness).
 void applyRgbHardware(uint8_t r, uint8_t g, uint8_t b) {
-  analogWrite(kPinLedRed, 255 - r);
-  analogWrite(kPinLedGreen, 255 - g);
-  analogWrite(kPinLedBlue, 255 - b);
+  ledColor.setColor((static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | b);
   tft.fillScreen(tft.color565(r, g, b));
 }
 
@@ -265,9 +282,6 @@ void setup() {
   delay(200);
   Serial.println(F("\n[CYD] Booting ESP32-2432S028R DeviceOS Example..."));
 
-  pinMode(kPinLedRed, OUTPUT);
-  pinMode(kPinLedGreen, OUTPUT);
-  pinMode(kPinLedBlue, OUTPUT);
   pinMode(kPinTftBacklight, OUTPUT);
   pinMode(kPinLdr, INPUT);
   pinMode(kPinBootButton, INPUT_PULLUP);
@@ -277,6 +291,7 @@ void setup() {
   tft.setRotation(1);
   tft.fillScreen(TFT_BLACK);
   applyRgbHardware(0, 0, 0);
+  ledColor.setActive(true);
 
   // Live cloud variables (synced on device.hello + periodic interval).
   device.variable("light", &lightLevel);
@@ -355,7 +370,7 @@ void setup() {
   opts.enableSerialCli = true;
   opts.enableOta = true;
   opts.variableSyncIntervalMs = 5000;
-  device.begin(opts);
+  device.begin(statusLed, opts);
 
   if (device.isPortalActive()) {
     setRgbColor("blue");

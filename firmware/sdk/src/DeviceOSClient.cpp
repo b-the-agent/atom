@@ -6,6 +6,9 @@
 #include <esp_system.h>
 #include <esp_timer.h>
 #endif
+#ifdef ESP8266
+#include <Ticker.h>
+#endif
 
 namespace deviceos {
 
@@ -66,12 +69,42 @@ uint32_t uptimeSeconds() {
 #endif
 }
 
+constexpr uint32_t kLedThreadPeriodMs = 10;
+
+// Particle's system thread for the LED: it keeps animating through delay() and long work in
+// loop(). ESP32 runs a FreeRTOS task above loop()'s priority; the ESP8266 runs a timer that
+// fires whenever the sketch yields (delay(), yield(), the end of loop()).
+void startLedThread(const StatusDisplay& display) {
+  static bool started = false;
+  if (started || !display.threadSafe()) return;
+  started = true;
+#if defined(ESP32)
+  xTaskCreate(
+      [](void*) {
+        for (;;) {
+          LEDService::instance().update(millis());
+          vTaskDelay(pdMS_TO_TICKS(kLedThreadPeriodMs));
+        }
+      },
+      "atom-led",
+      3072,
+      nullptr,
+      2,
+      nullptr);
+#elif defined(ESP8266)
+  static Ticker ticker;
+  ticker.attach_ms(kLedThreadPeriodMs, []() { LEDService::instance().update(millis()); });
+#endif
+}
+
 }  // namespace
 
 DeviceOSClient::DeviceOSClient() = default;
 
-void DeviceOSClient::begin(const DeviceOSOptions& options) {
+void DeviceOSClient::begin(StatusDisplay& statusDisplay, const DeviceOSOptions& options) {
   options_ = options;
+  LEDService::instance().begin(statusDisplay);
+  startLedThread(statusDisplay);
 
   if (wifi_) {
     delete wifi_;
@@ -102,6 +135,7 @@ void DeviceOSClient::begin(const DeviceOSOptions& options) {
       options_.enableSerialCli,
       options_.cliStream);
   trackWiFiTelemetry();
+  showStatus();
 }
 
 void DeviceOSClient::loop() {
@@ -114,6 +148,8 @@ void DeviceOSClient::loop() {
     loopMaxMs_ = std::max(loopMaxMs_, loopStartMs - lastLoopMs_);
   }
   lastLoopMs_ = loopStartMs;
+  showStatus();
+
   if (telemetry_.enabled() && options_.telemetrySampleMs > 0 &&
       loopStartMs - lastSampleMs_ >= options_.telemetrySampleMs) {
     lastSampleMs_ = loopStartMs;
@@ -534,6 +570,8 @@ void DeviceOSClient::runPendingOta(const OtaUpdate& ota) {
   }
 
   otaInProgress_ = true;
+  // Stays on through the reboot after a successful update.
+  LEDService::instance().startSignal(LED_SIGNAL_FIRMWARE_UPDATE);
   TelemetrySpan span = startOtaSpan(ota);
   const DeviceOSConfigData& cfg = wifi_->config();
 
@@ -556,6 +594,7 @@ void DeviceOSClient::runPendingOta(const OtaUpdate& ota) {
     span.ok();
   } else {
     span.fail(res.error);
+    LEDService::instance().stopSignal(LED_SIGNAL_FIRMWARE_UPDATE);
   }
   span.end();
 
@@ -768,6 +807,29 @@ void DeviceOSClient::sampleTelemetry() {
       }
     }
   }
+}
+
+// Shows the connection state as one system signal, as Particle does, and redraws the LED.
+void DeviceOSClient::showStatus() {
+  LEDSignal next = LED_SIGNAL_NETWORK_CONNECTED;
+  if (wifi_->isPortalActive()) {
+    next = LED_SIGNAL_LISTENING_MODE;
+  } else if (!DeviceOSConfig::hasWiFiCredentials(wifi_->config())) {
+    next = LED_SIGNAL_NETWORK_OFF;
+  } else if (!wifi_->isWiFiConnected()) {
+    next = LED_SIGNAL_NETWORK_CONNECTING;
+  } else if (wsConnected_) {
+    next = LED_SIGNAL_CLOUD_CONNECTED;
+  } else if (wsStarted_) {
+    next = LED_SIGNAL_CLOUD_CONNECTING;
+  }
+  LEDService& led = LEDService::instance();
+  if (next != statusSignal_) {
+    if (statusSignal_ != LED_SIGNAL_COUNT) led.stopSignal(statusSignal_);
+    led.startSignal(next);
+    statusSignal_ = next;
+  }
+  led.update(millis());
 }
 
 // Sends at most one frame per loop() pass so a backlog never stalls the sketch.

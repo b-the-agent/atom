@@ -102,20 +102,23 @@ bool longPressHandled = false;
 uint32_t buttonDownAtMs = 0;
 uint32_t lastButtonChangeMs = 0;
 
-// CYD RGB LED is active-LOW (255 = off, 0 = full brightness).
-void setRgbLed(uint8_t r, uint8_t g, uint8_t b) {
-  analogWrite(kPinLedRed, 255 - r);
-  analogWrite(kPinLedGreen, 255 - g);
-  analogWrite(kPinLedBlue, 255 - b);
-}
-
-void applyLedForSwitch() {
-  if (isOn) {
-    setRgbLed(255, 200, 50);  // Warm amber/white glow.
-  } else {
-    setRgbLed(0, 0, 0);
+// The CYD's RGB LED is active-LOW on three PWM pins (255 = off), so it gets its own display.
+class CydRgbLed : public StatusDisplay {
+ public:
+  void begin() override {
+    pinMode(kPinLedRed, OUTPUT);
+    pinMode(kPinLedGreen, OUTPUT);
+    pinMode(kPinLedBlue, OUTPUT);
+    show(0, 0, 0);
   }
-}
+  void show(uint8_t r, uint8_t g, uint8_t b) override {
+    analogWrite(kPinLedRed, 255 - r);
+    analogWrite(kPinLedGreen, 255 - g);
+    analogWrite(kPinLedBlue, 255 - b);
+  }
+};
+
+CydRgbLed statusLed;
 
 void drawStatusDot() {
   if (otaScreenActive || !hasConnectedOnce) {
@@ -427,8 +430,6 @@ void setSwitchState(bool nextOn, const char* source) {
   isOn = nextOn;
   stateStr = isOn ? "on" : "off";
 
-  applyLedForSwitch();
-
   // Publish before the slow full-screen redraw so subscribers react immediately.
   String payload = "{\"state\":\"" + stateStr + "\",\"source\":\"" + String(source) + "\"}";
   device.publish("switch/state", payload);
@@ -520,7 +521,6 @@ void updateBootButton() {
   if (buttonPressed && !longPressHandled && (now - buttonDownAtMs) >= kLongPressMs) {
     longPressHandled = true;
     Serial.println(F("[CYD-SWITCH] BOOT long-press (3s) -> launching Wi-Fi Captive Portal"));
-    setRgbLed(255, 0, 255);
     device.startSetupPortal();
     drawStatusDot();
   }
@@ -533,9 +533,6 @@ void setup() {
   delay(200);
   Serial.println(F("\n[CYD-SWITCH] Booting ESP32-2432S028R Light Switch v" FIRMWARE_VERSION "..."));
 
-  pinMode(kPinLedRed, OUTPUT);
-  pinMode(kPinLedGreen, OUTPUT);
-  pinMode(kPinLedBlue, OUTPUT);
   pinMode(kPinTftBacklight, OUTPUT);
   pinMode(kPinBootButton, INPUT_PULLUP);
   digitalWrite(kPinTftBacklight, HIGH);
@@ -547,7 +544,6 @@ void setup() {
   ts.begin(touchSpi);
   ts.setRotation(1);
 
-  applyLedForSwitch();
   initBootScreen();
 
   // Live cloud variables.
@@ -599,7 +595,6 @@ void setup() {
     if (!hasConnectedOnce) {
       hasConnectedOnce = true;
       if (!otaScreenActive) {
-        applyLedForSwitch();
         drawSwitchScreen();
       }
     } else {
@@ -634,7 +629,7 @@ void setup() {
   opts.enableOta = true;
   opts.variableSyncIntervalMs = 5000;
   device.scope();  // stream every GPIO this sketch uses (backlight, SPI, touch) on "io"
-  device.begin(opts);
+  device.begin(statusLed, opts);
 
   drawStatusDot();
 }

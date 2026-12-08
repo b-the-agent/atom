@@ -5,8 +5,8 @@ A full-screen tap-on / tap-off Light Switch firmware for the **ESP32-2432S028R (
 ## Features
 
 - **Full-Screen Touch UI (320×240 landscape)**:
-  - **ON**: Warm amber/gold screen with glowing card, `"LIGHT ON"` / `"TAP TO TURN OFF"`, and warm onboard RGB LED.
-  - **OFF**: Deep charcoal screen with outlined dark card, `"LIGHT OFF"` / `"TAP TO TURN ON"`, and RGB LED off.
+  - **ON**: Warm amber/gold screen with glowing card, `"LIGHT ON"` / `"TAP TO TURN OFF"`.
+  - **OFF**: Deep charcoal screen with outlined dark card, `"LIGHT OFF"` / `"TAP TO TURN ON"`.
   - **Cloud Status Dot**: Corner indicator (green = connected, amber = Wi-Fi connected, blue = setup portal active, red = offline).
   - **On-Screen OTA Progress Bar**: Displays version, status, and percentage while flashing an OTA update.
 - **Tap-to-Toggle**: Tap anywhere on the XPT2046 resistive touchscreen (350 ms release/debounce) or short-press the `BOOT` button (GPIO 0).
@@ -26,7 +26,7 @@ A full-screen tap-on / tap-off Light Switch firmware for the **ESP32-2432S028R (
 | --- | --- |
 | TFT (ILI9341 on HSPI) | MISO 12, MOSI 13, SCLK 14, CS 15, DC 2, BL 21 |
 | Touch (XPT2046 on VSPI) | CLK 25, MISO 39, MOSI 32, CS 33, IRQ 36 |
-| Onboard RGB LED (active-LOW) | R 4, G 16, B 17 |
+| Onboard RGB LED (active-LOW), the Atom status LED | R 4, G 16, B 17 |
 | BOOT Button | GPIO 0 |
 
 ## Build & Flash

@@ -12,8 +12,10 @@
 
 namespace {
 
-// The ESP-12 built-in LED on GPIO2 is wired active-LOW.
-constexpr uint8_t kLedPin = LED_BUILTIN;
+// The ESP-12 built-in LED on GPIO2 is wired active-LOW. It is the status LED, and while
+// connected the light's state takes it over.
+StatusMonoLed statusLed(LED_BUILTIN, true);
+LEDStatus light(RGB_COLOR_WHITE, LED_PATTERN_SOLID, LED_PRIORITY_IMPORTANT);
 
 DeviceOS device;
 String stateStr = "off";
@@ -21,7 +23,11 @@ String stateStr = "off";
 // Every TLS write on the ESP8266 blocks until the server ACKs it (~1 RTT), so the
 // event path only touches the LED; `state` reaches the cloud via the change-only sync.
 void setLight(bool on) {
-  digitalWrite(kLedPin, on ? LOW : HIGH);
+  if (on) {
+    light.on();
+  } else {
+    light.off();
+  }
   stateStr = on ? "on" : "off";
 }
 
@@ -46,14 +52,20 @@ void setup() {
   delay(200);
   Serial.println(F("\n[SWITCH-LED] Booting ESP8266 switch mirror v" FIRMWARE_VERSION "..."));
 
-  pinMode(kLedPin, OUTPUT);
   setLight(false);
 
   device.variable("state", &stateStr);
   device.subscribe("switch/state", handleSwitchState);
 
-  device.onConnected([]() { Serial.println(F("[SWITCH-LED] Connected to Atom.")); });
-  device.onDisconnected([]() { Serial.println(F("[SWITCH-LED] Disconnected from Atom.")); });
+  // Offline, the LED shows the connection status instead of the light.
+  device.onConnected([]() {
+    Serial.println(F("[SWITCH-LED] Connected to Atom."));
+    light.setActive(true);
+  });
+  device.onDisconnected([]() {
+    Serial.println(F("[SWITCH-LED] Disconnected from Atom."));
+    light.setActive(false);
+  });
 
   DeviceOSOptions opts;
   opts.firmwareVersion = FIRMWARE_VERSION;
@@ -63,7 +75,7 @@ void setup() {
   opts.enableSerialCli = true;
   opts.enableOta = false;
   opts.variableSyncIntervalMs = 1000;
-  device.begin(opts);
+  device.begin(statusLed, opts);
 }
 
 void loop() {

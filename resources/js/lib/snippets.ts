@@ -71,6 +71,8 @@ export function firmwareMain({ serverUrl, token, variables = {}, functions = [] 
 #include <DeviceOS.h>
 
 DeviceOS device;
+// The status LED. Set the pin (and pixel index) of your NeoPixel, or use StatusMonoLed(pin) for a single-color LED.
+StatusNeoPixel statusLed(48);
 ${globals}
 
 void setup() {
@@ -84,7 +86,7 @@ ${handlers}
   opts.defaultServerUrl = "${serverUrl}";
 ${tokenLine}
   // Wi-Fi: join the DeviceOS-Setup-XXXX portal on first boot, or set opts.defaultWifiSsid / defaultWifiPass.
-  device.begin(opts);
+  device.begin(statusLed, opts);
 }
 
 void loop() {
