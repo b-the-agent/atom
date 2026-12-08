@@ -1,0 +1,41 @@
+/*
+ * Flash layout under the Particle bootloader. The MBR (0x0) and S140
+ * SoftDevice (0x1000-0x30000) stay so the bootloader keeps working, and
+ * the bootloader itself sits at 0xF4000. Zephyr's default nRF52840 layout
+ * would put storage on top of it.
+ */
+
+/delete-node/ &boot_partition;
+/delete-node/ &slot0_partition;
+/delete-node/ &slot1_partition;
+/delete-node/ &storage_partition;
+
+/ {
+	chosen {
+		zephyr,code-partition = &atom_partition;
+		zephyr,console = &atom_console;
+		zephyr,shell-uart = &atom_console;
+	};
+};
+
+&flash0 {
+	partitions {
+		atom_partition: partition@30000 {
+			compatible = "zephyr,mapped-partition";
+			label = "atom";
+			reg = <0x00030000 0x000b4000>;
+		};
+
+		storage_partition: partition@e4000 {
+			compatible = "zephyr,mapped-partition";
+			label = "storage";
+			reg = <0x000e4000 0x00010000>;
+		};
+	};
+};
+
+&zephyr_udc0 {
+	atom_console: atom_console {
+		compatible = "zephyr,cdc-acm-uart";
+	};
+};
