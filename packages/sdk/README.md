@@ -5,7 +5,7 @@ Zero-dependency TypeScript SDK for **DIY DeviceOS** — works identically in **N
 ## Installation
 
 ```bash
-npm install @diy-deviceos/sdk
+bun add @diy-deviceos/sdk
 ```
 
 Zero runtime dependencies: relies on standard `fetch`, `WebSocket`, and `AbortController`, with optional `fetchImpl` and `WebSocketImpl` injection for custom runtimes or tests.
