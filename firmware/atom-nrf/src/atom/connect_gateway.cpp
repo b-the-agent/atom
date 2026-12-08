@@ -8,6 +8,7 @@
 #include <zephyr/net/socket.h>
 #include <zephyr/shell/shell.h>
 
+#include "AtomJson.h"
 #include "atom.h"
 #include "connect.h"
 
@@ -71,9 +72,7 @@ std::string wrap(const char *type, const std::string &id, const char *extra_key,
 	if (extra_key) {
 		doc[extra_key] = extra;
 	}
-	std::string out;
-	serializeJson(doc, out);
-	return out;
+	return atom::toJson(doc);
 }
 
 void close_session(Session &s, bool tell_server)
@@ -106,7 +105,7 @@ Session *find(const std::string &id)
 void on_node_line(Session &s, const std::string &line)
 {
 	JsonDocument doc;
-	if (deserializeJson(doc, line) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+	if (atom::parseJson(doc, line.c_str()) != DeserializationError::Ok || !doc.is<JsonObject>()) {
 		if (s.id.empty()) {
 			LOG_WRN("closing a session that did not start with node.hello");
 			close_session(s, false);
@@ -153,8 +152,7 @@ void on_node_line(Session &s, const std::string &line)
 	out["type"] = "node.frame";
 	out["node"] = s.id;
 	out["frame"] = doc.as<JsonObject>();
-	std::string text;
-	serializeJson(out, text);
+	const std::string text = atom::toJson(out);
 	atom::gateway_send(text);
 }
 
@@ -302,7 +300,7 @@ void gateway_thread(void *, void *, void *)
 	}
 }
 
-K_THREAD_DEFINE(atom_gateway_thread, 6144, gateway_thread, nullptr, nullptr, nullptr,
+K_THREAD_DEFINE(atom_gateway_thread, 4096, gateway_thread, nullptr, nullptr, nullptr,
 		K_PRIO_PREEMPT(10), 0, 0);
 
 } // namespace
@@ -313,7 +311,7 @@ namespace atom {
 void gateway_frame(const std::string &text)
 {
 	JsonDocument doc;
-	if (deserializeJson(doc, text) != DeserializationError::Ok) {
+	if (atom::parseJson(doc, text.c_str()) != DeserializationError::Ok) {
 		return;
 	}
 	const char *type = doc["type"] | "";
@@ -330,13 +328,11 @@ void gateway_frame(const std::string &text)
 		connected["type"] = "connected";
 		connected["device_id"] = doc["device_id"];
 		connected["client_id"] = doc["client_id"];
-		std::string out;
-		serializeJson(connected, out);
+		const std::string out = atom::toJson(connected);
 		send_line(*s, out);
 		LOG_INF("node %s attached as device %d", id, (int)(doc["device_id"] | 0));
 	} else if (strcmp(type, "node.frame") == 0) {
-		std::string inner;
-		serializeJson(doc["frame"], inner);
+		const std::string inner = atom::toJson(doc["frame"]);
 		send_line(*s, inner);
 	} else if (strcmp(type, "node.detached") == 0) {
 		/* The server dropped the node (its token was revoked). */

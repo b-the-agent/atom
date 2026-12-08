@@ -1,5 +1,7 @@
 #include "atom.h"
 
+#include "AtomJson.h"
+
 #include <map>
 #include <ArduinoJson.h>
 #include <vector>
@@ -117,7 +119,7 @@ void worker(void *, void *, void *)
 	}
 }
 
-K_THREAD_DEFINE(atom_worker, 4096, worker, nullptr, nullptr, nullptr, K_PRIO_PREEMPT(10), 0,
+K_THREAD_DEFINE(atom_worker, 3072, worker, nullptr, nullptr, nullptr, K_PRIO_PREEMPT(10), 0,
 		0);
 
 } // namespace
@@ -197,10 +199,10 @@ void uplink_down(Uplink *uplink)
 void uplink_frame(const std::string &text)
 {
 	{
-		JsonDocument filter;
-		filter["node"] = true;
+		/* A full parse with the SDK's parser costs a little heap for a moment;
+		 * a filtered parse would be a second copy of the parser in flash. */
 		JsonDocument head;
-		deserializeJson(head, text, DeserializationOption::Filter(filter));
+		atom::parseJson(head, text.c_str());
 		if (head["node"].is<const char *>()) {
 			gateway_frame(text);
 			return;

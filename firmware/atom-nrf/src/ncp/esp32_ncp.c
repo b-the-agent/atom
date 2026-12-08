@@ -239,7 +239,7 @@ static void io_thread(void *, void *, void *)
 	}
 }
 
-K_THREAD_DEFINE(esp32_ncp_io, 2048, io_thread, NULL, NULL, NULL, K_PRIO_COOP(7), 0, 0);
+K_THREAD_DEFINE(esp32_ncp_io, 1536, io_thread, NULL, NULL, NULL, K_PRIO_COOP(7), 0, 0);
 
 /* --- AT ---------------------------------------------------------------- */
 

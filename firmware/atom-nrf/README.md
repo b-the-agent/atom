@@ -26,6 +26,12 @@ west build -b particle_xenon -d build/xenon firmware/atom-nrf
 
 The image to flash is `build/<board>/zephyr/atom-particle_<board>.bin`: `zephyr.bin` with the Particle module header's end address and CRC filled in by `scripts/particle_module.py`.
 
+The normal build leaves out Zephyr's diagnostic shells to save about 80 KB of flash. For `kernel thread stacks`, `device list`, `net ...` and `mbedtls heap`, add `debug.conf`:
+
+```sh
+west build -b particle_argon -d build/argon-debug firmware/atom-nrf -- -DEXTRA_CONF_FILE=debug.conf
+```
+
 ## Flash
 
 Put the board in DFU mode (blinking yellow). From Device OS or Atom, open its USB serial port at 14400 baud. From Atom you can also type `atom dfu`. Or hold MODE, tap RESET, and release MODE when the LED blinks yellow. Then:

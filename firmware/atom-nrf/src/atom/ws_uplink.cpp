@@ -219,8 +219,8 @@ void ws_thread(void *, void *, void *)
 	}
 }
 
-/* The TLS handshake runs on this thread. */
-K_THREAD_DEFINE(atom_ws_thread, 8192, ws_thread, nullptr, nullptr, nullptr, K_PRIO_PREEMPT(10), 0,
+/* The TLS handshake runs on this thread; it peaked at 3 KB. */
+K_THREAD_DEFINE(atom_ws_thread, 5120, ws_thread, nullptr, nullptr, nullptr, K_PRIO_PREEMPT(10), 0,
 		1000);
 
 } // namespace

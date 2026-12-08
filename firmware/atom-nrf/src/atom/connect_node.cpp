@@ -11,6 +11,7 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/net/socket.h>
 
+#include "AtomJson.h"
 #include "atom.h"
 #include "connect.h"
 
@@ -116,9 +117,7 @@ void run_once(const std::string &token)
 		hello["type"] = "node.hello";
 		hello["node"] = node_id;
 		hello["token"] = token;
-		std::string out;
-		serializeJson(hello, out);
-		uplink.send(out);
+		uplink.send(atom::toJson(hello));
 	}
 
 	bool up = false;
@@ -203,7 +202,7 @@ void node_thread(void *, void *, void *)
 	}
 }
 
-K_THREAD_DEFINE(atom_node_thread, 6144, node_thread, nullptr, nullptr, nullptr,
+K_THREAD_DEFINE(atom_node_thread, 4096, node_thread, nullptr, nullptr, nullptr,
 		K_PRIO_PREEMPT(10), 0, 3000);
 
 } // namespace
