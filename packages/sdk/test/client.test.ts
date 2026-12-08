@@ -1,0 +1,422 @@
+import assert from 'node:assert/strict';
+import { afterEach, describe, it } from 'node:test';
+import { DeviceOS, DeviceOSError } from '../src/index.js';
+import type { DeviceEvent, PresenceEvent } from '../src/index.js';
+import { startMockServer, type MockServer } from './mock-server.js';
+
+let server: MockServer | null = null;
+
+afterEach(async () => {
+  if (server) {
+    await server.close();
+    server = null;
+  }
+});
+
+describe('DeviceOS REST client', () => {
+  it('handles devices CRUD, Bearer auth, and wrapped/unwrapped responses', async () => {
+    server = await startMockServer();
+    const os = new DeviceOS({
+      baseUrl: `${server.baseUrl}/`,
+      token: 'admin_token_123',
+    });
+
+    const list = await os.devices.list();
+    assert.equal(list.length, 1);
+    assert.equal(list[0]?.uid, 'dev_0123456789abcdef');
+    assert.equal(
+      server.requests[0]?.headers.authorization,
+      'Bearer admin_token_123',
+    );
+
+    const created = await os.devices.create({
+      name: 'sensor-02',
+      fleet: 'lab',
+      platform: 'rp2040',
+    });
+    assert.equal(created.device.name, 'sensor-02');
+    assert.equal(created.token, 'dev_tok_plaintext_123');
+
+    const wrapped = await os.devices.get(1);
+    assert.equal(wrapped.id, 1);
+
+    const unwrapped = await os.devices.get(99);
+    assert.equal(unwrapped.id, 99);
+
+    const updated = await os.devices.update(1, { name: 'greenhouse-renamed' });
+    assert.equal(updated.name, 'greenhouse-renamed');
+
+    await os.devices.delete(1);
+    assert.equal(server.requests.at(-1)?.method, 'DELETE');
+  });
+
+  it('publishes events with automatic JSON stringification and lists with query filters', async () => {
+    server = await startMockServer();
+    const os = new DeviceOS({ baseUrl: server.baseUrl, token: 'admin_token' });
+
+    const objEvent = await os.publish(
+      'temp/greenhouse',
+      { celsius: 24.1, ok: true },
+      { fleet: 'greenhouse', ttl_seconds: 120, private: true },
+    );
+    assert.equal(objEvent.data, '{"celsius":24.1,"ok":true}');
+    assert.equal(objEvent.fleet, 'greenhouse');
+    assert.equal(objEvent.ttl_seconds, 120);
+    assert.equal(objEvent.private, true);
+
+    const strEvent = await os.publish('status/ping', 'alive');
+    assert.equal(strEvent.data, 'alive');
+
+    const listed = await os.events.list({
+      prefix: 'temp/',
+      fleet: 'greenhouse',
+      device_id: 1,
+      limit: 25,
+    });
+    assert.equal(listed.length, 1);
+    const req = server.requests.at(-1)!;
+    assert.equal(req.searchParams.get('prefix'), 'temp/');
+    assert.equal(req.searchParams.get('fleet'), 'greenhouse');
+    assert.equal(req.searchParams.get('device_id'), '1');
+    assert.equal(req.searchParams.get('limit'), '25');
+  });
+
+  it('handles variables, remote function calls, tokens, and structured DeviceOSError', async () => {
+    server = await startMockServer();
+    const os = new DeviceOS({ baseUrl: server.baseUrl, token: 'admin_token' });
+
+    const vars = await os.variables.getAll(1);
+    assert.deepEqual(vars, { temp: 22.5, mode: 'auto' });
+
+    const setRes = await os.variables.set(1, 'target_temp', 21.0);
+    assert.deepEqual(setRes, { key: 'target_temp', value: 21.0 });
+
+    const fnRes = await os.functions.call(1, 'setRelay', 'on', {
+      timeout_ms: 4000,
+    });
+    assert.equal(fnRes.call_id, 'call_abc123');
+    assert.equal(fnRes.return_value, 1);
+    assert.deepEqual(server.requests.at(-1)?.body, {
+      arg: 'on',
+      timeout_ms: 4000,
+    });
+
+    await assert.rejects(
+      () => os.functions.call(1, 'offlineFn', ''),
+      (err: unknown) => {
+        assert.ok(err instanceof DeviceOSError);
+        assert.equal(err.status, 503);
+        assert.equal(err.message, 'Device is offline');
+        return true;
+      },
+    );
+
+    const tokRes = await os.tokens.create({ name: 'ci', scope: 'fleet' });
+    assert.equal(tokRes.plaintext, 'tok_secret_xyz');
+    const tokList = await os.tokens.list();
+    assert.equal(tokList.length, 1);
+    await os.tokens.delete(5);
+
+    const badClient = new DeviceOS({
+      baseUrl: server.baseUrl,
+      token: 'invalid-token',
+    });
+    await assert.rejects(
+      () => badClient.devices.list(),
+      (err: unknown) => {
+        assert.ok(err instanceof DeviceOSError);
+        assert.equal(err.status, 401);
+        assert.equal(err.code, 'AUTH_INVALID');
+        assert.equal(err.message, 'Unauthorized token');
+        return true;
+      },
+    );
+  });
+});
+
+describe('DeviceOS WebSocket subscribe, presence, and auto-reconnect', () => {
+  it('supports multiple local handlers, prefix/fleet filtering, presence, and auto-reconnect re-subscribe', async () => {
+    server = await startMockServer();
+    const states: string[] = [];
+    const os = new DeviceOS({
+      baseUrl: server.baseUrl,
+      token: 'ws_tok_1',
+      reconnectBaseDelayMs: 30,
+      reconnectMaxDelayMs: 100,
+      pingIntervalMs: 0,
+      onConnectionStateChange: (s) => states.push(s),
+    });
+
+    const tempEventsA: DeviceEvent[] = [];
+    const tempEventsB: DeviceEvent[] = [];
+    const labEvents: DeviceEvent[] = [];
+    const presences: PresenceEvent[] = [];
+
+    const unsubA = os.subscribe('temp/', (e) => tempEventsA.push(e));
+    const unsubB = os.subscribe('temp/', (e) => tempEventsB.push(e));
+    const unsubLab = os.subscribe('sensor/', (e) => labEvents.push(e), {
+      fleet: 'lab',
+    });
+    const unsubPresence = os.onPresence((p) => presences.push(p));
+
+    const ws1 = await server.waitForWSClient(0);
+    assert.equal(ws1.token, 'ws_tok_1');
+
+    // Wait for both unique subscribe frames (temp/ deduplicated across A and B!)
+    await ws1.waitForFrame((f) => f.type === 'subscribe' && f.prefix === 'temp/');
+    await ws1.waitForFrame(
+      (f) => f.type === 'subscribe' && f.prefix === 'sensor/' && f.fleet === 'lab',
+    );
+    const tempSubCount = ws1.frames.filter(
+      (f) => f.type === 'subscribe' && f.prefix === 'temp/',
+    ).length;
+    assert.equal(tempSubCount, 1);
+
+    // Deliver matching & non-matching events + presence
+    ws1.send({
+      type: 'event',
+      event: { ...server.sampleEvent, id: 101, name: 'temp/roof', fleet: 'default' },
+    });
+    ws1.send({
+      type: 'event',
+      event: { ...server.sampleEvent, id: 102, name: 'sensor/co2', fleet: 'greenhouse' },
+    });
+    ws1.send({
+      type: 'event',
+      event: { ...server.sampleEvent, id: 103, name: 'sensor/co2', fleet: 'lab' },
+    });
+    ws1.send({
+      type: 'presence',
+      device_id: 1,
+      uid: 'dev_0123456789abcdef',
+      online: true,
+    });
+
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(tempEventsA.length, 1);
+    assert.equal(tempEventsB.length, 1);
+    assert.equal(labEvents.length, 1);
+    assert.equal(labEvents[0]?.id, 103);
+    assert.equal(presences.length, 1);
+    assert.equal(presences[0]?.online, true);
+
+    // Unsubscribing one of two temp/ handlers should NOT send wire unsubscribe
+    unsubA();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      ws1.frames.some((f) => f.type === 'unsubscribe' && f.prefix === 'temp/'),
+      false,
+    );
+
+    // Force drop the socket to trigger auto-reconnect!
+    ws1.destroy();
+
+    const ws2 = await server.waitForWSClient(1);
+    await ws2.waitForFrame((f) => f.type === 'subscribe' && f.prefix === 'temp/');
+    await ws2.waitForFrame(
+      (f) => f.type === 'subscribe' && f.prefix === 'sensor/' && f.fleet === 'lab',
+    );
+
+    // Event delivered after reconnect still reaches remaining active handlers
+    ws2.send({
+      type: 'event',
+      event: { ...server.sampleEvent, id: 201, name: 'temp/after-reconnect' },
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(tempEventsA.length, 1); // unsubscribed earlier
+    assert.equal(tempEventsB.length, 2);
+    assert.equal(tempEventsB[1]?.id, 201);
+
+    // Unsubscribing the last temp/ handler sends wire unsubscribe
+    unsubB();
+    await ws2.waitForFrame(
+      (f) => f.type === 'unsubscribe' && f.prefix === 'temp/',
+    );
+
+    unsubLab();
+    unsubPresence();
+    os.disconnect();
+    assert.equal(os.connectionState, 'disconnected');
+    assert.ok(states.includes('reconnecting'));
+    assert.ok(states.includes('connected'));
+  });
+});
+
+describe('DeviceOS fetch-based SSE streaming', () => {
+  it('parses split SSE chunks, Bearer auth header, comments, and closes cleanly', async () => {
+    server = await startMockServer();
+    const received: DeviceEvent[] = [];
+    let opened = false;
+
+    server.onSSEConnect = (req, res) => {
+      assert.equal(req.headers.authorization, 'Bearer sse_tok');
+      assert.equal(req.searchParams.get('prefix'), 'temp/');
+      assert.equal(req.searchParams.get('fleet'), 'greenhouse');
+
+      // Send comment + split event across multiple chunks with \r\n
+      res.write(': keepalive\r\n\r\n');
+      const payload1 = JSON.stringify({
+        ...server!.sampleEvent,
+        id: 301,
+        name: 'temp/chunked',
+      });
+      res.write('event: device-event\r\n');
+      res.write(`data: ${payload1.slice(0, 15)}`);
+      setTimeout(() => {
+        res.write(`${payload1.slice(15)}\r\n\r\n`);
+        res.write(
+          `event: device-event\ndata: ${JSON.stringify({
+            ...server!.sampleEvent,
+            id: 302,
+            name: 'temp/second',
+          })}\n\n`,
+        );
+      }, 20);
+    };
+
+    const os = new DeviceOS({ baseUrl: server.baseUrl, token: 'sse_tok' });
+    const stream = os.streamSSE('temp/', (ev) => received.push(ev), {
+      fleet: 'greenhouse',
+      onOpen: () => {
+        opened = true;
+      },
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(opened, true);
+    assert.equal(received.length, 2);
+    assert.equal(received[0]?.id, 301);
+    assert.equal(received[1]?.id, 302);
+
+    stream.close();
+    await stream.done;
+  });
+});
+
+describe('DeviceOS Virtual Device mode', () => {
+  it('sends device.hello, handles sync/async/error/unknown function.call, setVariable, publish, and subscribe', async () => {
+    server = await startMockServer();
+    let connectedInfo: { clientId: string; deviceId?: number } | null = null;
+
+    const os = new DeviceOS({
+      baseUrl: server.baseUrl,
+      token: 'device_tok_99',
+      reconnectBaseDelayMs: 30,
+      pingIntervalMs: 0,
+    });
+
+    const handle = os.connectDevice({
+      firmwareVersion: '2.1.0',
+      variables: { temp: 20.5, armed: false },
+      functions: {
+        addTen: (arg) => Number(arg) + 10,
+        asyncEcho: async (arg) => {
+          await new Promise((r) => setTimeout(r, 10));
+          return `echo:${arg}`;
+        },
+        boom: () => {
+          throw new Error('sensor fault');
+        },
+      },
+      onConnected: (info) => {
+        connectedInfo = info;
+      },
+    });
+
+    await handle.ready();
+    assert.equal(handle.connected, true);
+
+    const ws = await server.waitForWSClient(0);
+    assert.equal(ws.token, 'device_tok_99');
+
+    const hello = await ws.waitForFrame((f) => f.type === 'device.hello');
+    assert.equal(hello.type, 'device.hello');
+    assert.deepEqual(hello.variables, { temp: 20.5, armed: false });
+    assert.deepEqual(hello.functions, ['addTen', 'asyncEcho', 'boom']);
+    assert.equal(hello.firmware_version, '2.1.0');
+
+    // Connected frame
+    ws.send({ type: 'connected', client_id: 'cli_1', device_id: 42 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(connectedInfo, { clientId: 'cli_1', deviceId: 42 });
+
+    // Sync function.call round-trip
+    ws.send({ type: 'function.call', call_id: 'c1', name: 'addTen', arg: '32' });
+    const res1 = await ws.waitForFrame(
+      (f) => f.type === 'function.result' && f.call_id === 'c1',
+    );
+    assert.equal(res1.type, 'function.result');
+    assert.equal(res1.return_value, 42);
+    assert.equal(res1.error, undefined);
+
+    // Async function.call round-trip
+    ws.send({
+      type: 'function.call',
+      call_id: 'c2',
+      name: 'asyncEcho',
+      arg: 'hello',
+    });
+    const res2 = await ws.waitForFrame(
+      (f) => f.type === 'function.result' && f.call_id === 'c2',
+    );
+    assert.equal(res2.type, 'function.result');
+    assert.equal(res2.return_value, 'echo:hello');
+
+    // Thrown error function.call
+    ws.send({ type: 'function.call', call_id: 'c3', name: 'boom', arg: '' });
+    const res3 = await ws.waitForFrame(
+      (f) => f.type === 'function.result' && f.call_id === 'c3',
+    );
+    assert.equal(res3.type, 'function.result');
+    assert.equal(res3.error, 'sensor fault');
+
+    // Unknown function.call
+    ws.send({
+      type: 'function.call',
+      call_id: 'c4',
+      name: 'missingFn',
+      arg: '',
+    });
+    const res4 = await ws.waitForFrame(
+      (f) => f.type === 'function.result' && f.call_id === 'c4',
+    );
+    assert.equal(res4.type, 'function.result');
+    assert.match(res4.error ?? '', /Unknown function: missingFn/);
+
+    // setVariable + publish + subscribe
+    handle.setVariable('armed', true);
+    const varFrame = await ws.waitForFrame((f) => f.type === 'variable.set');
+    assert.equal(varFrame.type, 'variable.set');
+    assert.equal(varFrame.key, 'armed');
+    assert.equal(varFrame.value, true);
+
+    handle.publish('board/alert', { level: 'high' }, { fleet: 'greenhouse' });
+    const pubFrame = await ws.waitForFrame((f) => f.type === 'publish');
+    assert.equal(pubFrame.type, 'publish');
+    assert.equal(pubFrame.name, 'board/alert');
+    assert.equal(pubFrame.data, '{"level":"high"}');
+    assert.equal(pubFrame.fleet, 'greenhouse');
+
+    const cmdEvents: DeviceEvent[] = [];
+    const unsub = handle.subscribe('cmd/', (ev) => cmdEvents.push(ev));
+    await ws.waitForFrame((f) => f.type === 'subscribe' && f.prefix === 'cmd/');
+    ws.send({
+      type: 'event',
+      event: { ...server.sampleEvent, id: 401, name: 'cmd/reboot', data: 'now' },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(cmdEvents.length, 1);
+    assert.equal(cmdEvents[0]?.name, 'cmd/reboot');
+
+    // Force reconnect and verify updated variables snapshot is sent in device.hello
+    ws.destroy();
+    const ws2 = await server.waitForWSClient(1);
+    const hello2 = await ws2.waitForFrame((f) => f.type === 'device.hello');
+    assert.equal(hello2.type, 'device.hello');
+    assert.deepEqual(hello2.variables, { temp: 20.5, armed: true });
+
+    unsub();
+    handle.disconnect();
+    assert.equal(handle.connected, false);
+  });
+});
