@@ -1,0 +1,27 @@
+config ATOM_ESP32_NCP
+	bool "Wi-Fi through the Particle Argon's ESP32 coprocessor"
+	default y if BOARD_PARTICLE_ARGON
+	depends on WIFI
+	select WIFI_USE_NATIVE_NETWORKING
+	select UART_INTERRUPT_DRIVEN
+	select EVENTS
+
+config ATOM_FIRMWARE_VERSION
+	string "Firmware version reported to the Atom server"
+	default "0.1.0"
+
+config ATOM_WS_UPLINK
+	bool "Connect to the Atom server directly over a WebSocket"
+	default y if NETWORKING && NET_IPV4
+	select WEBSOCKET_CLIENT
+	select DNS_RESOLVER
+
+config ATOM_CONNECT_GATEWAY
+	bool "Relay Thread nodes to the Atom server (Atom Connect gateway)"
+	default y if NET_L2_OPENTHREAD && ATOM_WS_UPLINK
+
+config ATOM_CONNECT_NODE
+	bool "Reach the Atom server through a Thread gateway (Atom Connect node)"
+	default y if NET_L2_OPENTHREAD && !ATOM_WS_UPLINK
+
+source "Kconfig.zephyr"

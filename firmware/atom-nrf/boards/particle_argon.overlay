@@ -1,0 +1,15 @@
+/* The Argon's ESP32 Wi-Fi coprocessor: UART1 at 921600 with RTS/CTS,
+ * EN on P0.24 and the GPIO0 boot strap on P0.16 (Device OS pinmap). */
+
+/ {
+	zephyr,user {
+		esp-uart = <&uart1>;
+		esp-en-gpios = <&gpio0 24 GPIO_ACTIVE_HIGH>;
+		esp-boot-gpios = <&gpio0 16 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&uart1 {
+	current-speed = <921600>;
+	hw-flow-control;
+};

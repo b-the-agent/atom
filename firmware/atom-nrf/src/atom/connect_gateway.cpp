@@ -1,0 +1,387 @@
+/* Atom Connect gateway: relays Thread nodes over this board's uplink. */
+
+#include <string>
+
+#include <ArduinoJson.h>
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/net/socket.h>
+#include <zephyr/shell/shell.h>
+
+#include "atom.h"
+#include "connect.h"
+
+LOG_MODULE_REGISTER(atom_gateway, LOG_LEVEL_INF);
+
+namespace {
+
+constexpr int kMaxNodes = 6;
+
+constexpr int64_t kHelloDeadlineMs = 5000;
+/* Nodes ping every 25 s; silence means the node is gone without a FIN. */
+constexpr int64_t kIdleTimeoutMs = 90000;
+
+/* Only the gateway thread closes sockets; other threads set `closing`. */
+struct Session {
+	int fd = -1;
+	std::string id;     /* set by node.hello */
+	std::string token;  /* lets the same node replace a stale session */
+	bool attached = false;
+	bool closing = false;
+	bool notify = true; /* tell the server when closing */
+	int64_t opened_at = 0;
+	int64_t last_rx = 0;
+	std::string rx;
+
+	const char *name() const { return id.empty() ? "(new)" : id.c_str(); }
+};
+
+K_MUTEX_DEFINE(lock);
+Session sessions[kMaxNodes];
+bool uplink_ready;
+
+class Locked {
+public:
+	Locked() { k_mutex_lock(&lock, K_FOREVER); }
+	~Locked() { k_mutex_unlock(&lock); }
+};
+
+/* Never blocks: a node that stops reading must not stall the thread that
+ * reads the server. A partial write would break its framing, so the node
+ * is dropped instead and reconnects. */
+void send_line(Session &s, const std::string &frame)
+{
+	if (s.closing) {
+		return;
+	}
+	std::string line = frame + "\n";
+	ssize_t n = zsock_send(s.fd, line.data(), line.size(), ZSOCK_MSG_DONTWAIT);
+	if (n != (ssize_t)line.size()) {
+		LOG_WRN("node %s is not keeping up, dropping it", s.name());
+		s.closing = true;
+	}
+}
+
+std::string wrap(const char *type, const std::string &id, const char *extra_key,
+		 const std::string &extra)
+{
+	JsonDocument doc;
+	doc["type"] = type;
+	doc["node"] = id;
+	if (extra_key) {
+		doc[extra_key] = extra;
+	}
+	std::string out;
+	serializeJson(doc, out);
+	return out;
+}
+
+void close_session(Session &s, bool tell_server)
+{
+	if (s.fd >= 0) {
+		zsock_close(s.fd);
+	}
+	/* Also when node.attached has not come back yet: the server attaches
+	 * anyway, and ignores a detach for a node it does not know. */
+	if (tell_server && !s.id.empty() && uplink_ready) {
+		atom::gateway_send(wrap("node.detach", s.id, nullptr, ""));
+	}
+	if (!s.id.empty()) {
+		LOG_INF("node %s left", s.id.c_str());
+	}
+	s = Session{};
+}
+
+Session *find(const std::string &id)
+{
+	for (auto &s : sessions) {
+		if (s.fd >= 0 && s.id == id) {
+			return &s;
+		}
+	}
+	return nullptr;
+}
+
+/* A complete line from a node. Called with the lock held. */
+void on_node_line(Session &s, const std::string &line)
+{
+	JsonDocument doc;
+	if (deserializeJson(doc, line) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+		if (s.id.empty()) {
+			LOG_WRN("closing a session that did not start with node.hello");
+			close_session(s, false);
+		} else {
+			LOG_WRN("dropping malformed frame from node %s", s.name());
+		}
+		return;
+	}
+	const char *type = doc["type"] | "";
+
+	if (s.id.empty()) {
+		const char *id = doc["node"] | "";
+		const char *token = doc["token"] | "";
+		if (strcmp(type, "node.hello") != 0 || !*id || !*token || !uplink_ready) {
+			close_session(s, false);
+			return;
+		}
+		if (Session *live = find(id); live && live != &s && !live->closing) {
+			/* A rebooted node reconnects before its old session times
+			 * out. With the same token it takes over (the server
+			 * replaces the node on attach); otherwise first come keeps
+			 * the id. */
+			if (live->token != token) {
+				LOG_WRN("refusing a second session for node %s", id);
+				close_session(s, false);
+				return;
+			}
+			LOG_INF("node %s reconnected, replacing its old session", id);
+			close_session(*live, false);
+		}
+		s.id = id;
+		s.token = token;
+		LOG_INF("node %s joined, attaching", id);
+		atom::gateway_send(wrap("node.attach", s.id, "token", token));
+		return;
+	}
+	if (!s.attached || strncmp(type, "node.", 5) == 0) {
+		return;
+	}
+	/* Re-serialize rather than splice: deserializeJson() ignores anything
+	 * after the first value, and one bad frame would close the gateway's
+	 * own connection. */
+	JsonDocument out;
+	out["type"] = "node.frame";
+	out["node"] = s.id;
+	out["frame"] = doc.as<JsonObject>();
+	std::string text;
+	serializeJson(out, text);
+	atom::gateway_send(text);
+}
+
+void on_readable(Session &s)
+{
+	char buf[256];
+	ssize_t n = zsock_recv(s.fd, buf, sizeof(buf), ZSOCK_MSG_DONTWAIT);
+	if (n <= 0) {
+		if (n == 0 || errno != EAGAIN) {
+			close_session(s, true);
+		}
+		return;
+	}
+	s.last_rx = k_uptime_get();
+	s.rx.append(buf, n);
+	size_t nl;
+	while (s.fd >= 0 && (nl = s.rx.find('\n')) != std::string::npos) {
+		std::string line = s.rx.substr(0, nl);
+		s.rx.erase(0, nl + 1);
+		on_node_line(s, line);
+	}
+	if (s.fd >= 0 && s.rx.size() > ATOM_CONNECT_MAX_LINE) {
+		LOG_WRN("node %s sent an oversized frame", s.name());
+		close_session(s, true);
+	}
+}
+
+int bind_socket(int type)
+{
+	int fd = zsock_socket(NET_AF_INET6, type, type == NET_SOCK_STREAM ? NET_IPPROTO_TCP
+									     : NET_IPPROTO_UDP);
+	struct net_sockaddr_in6 addr = {};
+	addr.sin6_family = NET_AF_INET6;
+	addr.sin6_port = net_htons(ATOM_CONNECT_PORT);
+	if (fd < 0 || zsock_bind(fd, (struct net_sockaddr *)&addr, sizeof(addr)) < 0) {
+		LOG_ERR("cannot bind port %d (%d)", ATOM_CONNECT_PORT, errno);
+		return -1;
+	}
+	return fd;
+}
+
+void answer_discovery(int udp)
+{
+	char buf[64];
+	struct net_sockaddr_in6 from;
+	net_socklen_t len = sizeof(from);
+	ssize_t n = zsock_recvfrom(udp, buf, sizeof(buf) - 1, 0, (struct net_sockaddr *)&from, &len);
+	if (n <= 0) {
+		return;
+	}
+	buf[n] = '\0';
+	char addr[NET_IPV6_ADDR_LEN];
+	zsock_inet_ntop(NET_AF_INET6, &from.sin6_addr, addr, sizeof(addr));
+	LOG_INF("discovery from %s%s", addr, uplink_ready ? "" : " (uplink down, not answering)");
+	if (strstr(buf, "\"discover\"") && uplink_ready) {
+		static const char reply[] = "{\"type\":\"gateway\"}";
+		zsock_sendto(udp, reply, sizeof(reply) - 1, 0, (struct net_sockaddr *)&from, len);
+	}
+}
+
+void gateway_thread(void *, void *, void *)
+{
+	k_sleep(K_SECONDS(2));
+	int udp = bind_socket(NET_SOCK_DGRAM);
+	int tcp = bind_socket(NET_SOCK_STREAM);
+	if (udp < 0 || tcp < 0 || zsock_listen(tcp, 2) < 0) {
+		return;
+	}
+	LOG_INF("Atom Connect gateway listening on port %d", ATOM_CONNECT_PORT);
+
+	for (;;) {
+		struct zsock_pollfd fds[2 + kMaxNodes];
+		Session *owners[2 + kMaxNodes] = {};
+		int count = 0;
+
+		fds[count++] = {udp, ZSOCK_POLLIN, 0};
+		fds[count++] = {tcp, ZSOCK_POLLIN, 0};
+		{
+			Locked l;
+			int64_t now = k_uptime_get();
+			for (auto &s : sessions) {
+				if (s.fd >= 0 && s.id.empty() && now - s.opened_at > kHelloDeadlineMs) {
+					s.closing = true;
+					s.notify = false;
+				}
+				if (s.fd >= 0 && now - s.last_rx > kIdleTimeoutMs) {
+					LOG_WRN("node %s went silent", s.name());
+					s.closing = true;
+				}
+				if (s.fd >= 0 && s.closing) {
+					close_session(s, s.notify);
+				}
+				if (s.fd >= 0) {
+					owners[count] = &s;
+					fds[count++] = {s.fd, ZSOCK_POLLIN, 0};
+				}
+			}
+		}
+
+		int ready = zsock_poll(fds, count, 500);
+		if (ready < 0) {
+			/* Never spin: this thread outranks the logger and shell. */
+			LOG_ERR("poll over %d sockets failed (%d)", count, errno);
+			k_sleep(K_MSEC(500));
+			continue;
+		}
+		if (ready == 0) {
+			continue;
+		}
+		if (fds[0].revents & ZSOCK_POLLIN) {
+			answer_discovery(udp);
+		}
+		if (fds[1].revents & ZSOCK_POLLIN) {
+			int fd = zsock_accept(tcp, nullptr, nullptr);
+			if (fd < 0) {
+				LOG_ERR("accept failed (%d)", errno);
+			}
+			Locked l;
+			Session *free_slot = nullptr;
+			for (auto &s : sessions) {
+				if (s.fd < 0) {
+					free_slot = &s;
+					break;
+				}
+			}
+			if (fd >= 0 && free_slot && uplink_ready) {
+				free_slot->fd = fd;
+				free_slot->opened_at = k_uptime_get();
+				free_slot->last_rx = free_slot->opened_at;
+			} else if (fd >= 0) {
+				zsock_close(fd);
+			}
+		}
+		Locked l;
+		for (int i = 2; i < count; i++) {
+			if (owners[i]->fd != fds[i].fd || owners[i]->closing) {
+				continue;
+			}
+			if (fds[i].revents & (ZSOCK_POLLHUP | ZSOCK_POLLERR)) {
+				close_session(*owners[i], true);
+			} else if (fds[i].revents & ZSOCK_POLLIN) {
+				on_readable(*owners[i]);
+			}
+		}
+	}
+}
+
+K_THREAD_DEFINE(atom_gateway_thread, 6144, gateway_thread, nullptr, nullptr, nullptr,
+		K_PRIO_PREEMPT(10), 0, 0);
+
+} // namespace
+
+namespace atom {
+
+/* Server -> node: node.attached, node.frame, and node-scoped errors. */
+void gateway_frame(const std::string &text)
+{
+	JsonDocument doc;
+	if (deserializeJson(doc, text) != DeserializationError::Ok) {
+		return;
+	}
+	const char *type = doc["type"] | "";
+	const char *id = doc["node"] | "";
+
+	Locked l;
+	Session *s = find(id);
+	if (!s) {
+		return;
+	}
+	if (strcmp(type, "node.attached") == 0) {
+		s->attached = true;
+		JsonDocument connected;
+		connected["type"] = "connected";
+		connected["device_id"] = doc["device_id"];
+		connected["client_id"] = doc["client_id"];
+		std::string out;
+		serializeJson(connected, out);
+		send_line(*s, out);
+		LOG_INF("node %s attached as device %d", id, (int)(doc["device_id"] | 0));
+	} else if (strcmp(type, "node.frame") == 0) {
+		std::string inner;
+		serializeJson(doc["frame"], inner);
+		send_line(*s, inner);
+	} else if (strcmp(type, "node.detached") == 0) {
+		/* The server dropped the node (its token was revoked). */
+		LOG_WRN("server detached node %s", id);
+		s->closing = true;
+		s->notify = false;
+	} else if (strcmp(type, "error") == 0) {
+		LOG_WRN("server refused node %s: %s", id, (const char *)(doc["message"] | ""));
+		if (!s->attached) {
+			s->closing = true;
+			s->notify = false;
+		}
+	}
+}
+
+void gateway_uplink_changed(bool up)
+{
+	Locked l;
+	uplink_ready = up;
+	if (!up) {
+		/* Nodes reconnect, and re-attach, once the uplink is back. */
+		for (auto &s : sessions) {
+			if (s.fd >= 0) {
+				s.closing = true;
+				s.notify = false;
+			}
+		}
+	}
+}
+
+} // namespace atom
+
+static int cmd_nodes(const struct shell *sh, size_t argc, char **argv)
+{
+	Locked l;
+	int n = 0;
+	for (auto &s : sessions) {
+		if (s.fd >= 0) {
+			shell_print(sh, "%s %s", s.id.empty() ? "(hello pending)" : s.id.c_str(),
+				    s.attached ? "attached" : "attaching");
+			n++;
+		}
+	}
+	shell_print(sh, "%d node(s), uplink %s", n, uplink_ready ? "up" : "down");
+	return 0;
+}
+
+SHELL_SUBCMD_ADD((atom), nodes, NULL, "Thread nodes relayed by this gateway", cmd_nodes, 0, 0);

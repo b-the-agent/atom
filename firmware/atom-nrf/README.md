@@ -1,0 +1,71 @@
+# Atom for Particle Argon and Xenon
+
+Zephyr firmware that runs Atom on Particle's nRF52840 boards without Particle Device OS or a debugger. It flashes over USB with `dfu-util` through the factory Particle bootloader, which stays in place, so a board can always go back to Device OS with Particle's Device Restore.
+
+| Board | Network | Reaches the Atom server through |
+| --- | --- | --- |
+| Argon | Wi-Fi (ESP32 coprocessor) and Thread | its own WebSocket; it also relays Thread nodes |
+| Xenon | Thread | an Argon on the same Thread network (Atom Connect) |
+
+## How it fits together
+
+On the Argon, the ESP32 keeps Particle's factory NCP firmware and only handles Wi-Fi. The nRF52840 talks to it the way Device OS does: AT commands at 921600 baud, then a 27.010 multiplexer whose second channel carries raw Ethernet frames. DHCP, IP, TCP, and the WebSocket all run in Zephyr on the nRF52840 (`src/ncp/`).
+
+Every board also runs OpenThread on the nRF52840 radio. A Xenon has no internet of its own, so it finds a gateway with a UDP probe to `ff03::1` port 4790 and opens a TCP session to it. The gateway attaches each node to the server with the node's own device token over its WebSocket, so every Xenon shows up as its own device, with its own variables, functions, and events (`src/atom/connect_*.cpp`, `handlers/ws` on the server).
+
+The wire protocol is the Arduino SDK's `firmware/sdk/src/DeviceOSProtocol.cpp`, compiled into this firmware unchanged.
+
+## Build
+
+Needs a Zephyr workspace (v4.5) with the `hal_nordic`, `openthread`, `mbedtls`, `tf-psa-crypto`, `cmsis_6`, and `picolibc` modules, plus the Zephyr SDK's `arm-zephyr-eabi` toolchain.
+
+```sh
+west build -b particle_argon -d build/argon firmware/atom-nrf
+west build -b particle_xenon -d build/xenon firmware/atom-nrf
+```
+
+The image to flash is `build/<board>/zephyr/atom-particle_<board>.bin`: `zephyr.bin` with the Particle module header's end address and CRC filled in by `scripts/particle_module.py`.
+
+## Flash
+
+Put the board in DFU mode (blinking yellow). From Device OS or Atom, open its USB serial port at 14400 baud. From Atom you can also type `atom dfu`. Or hold MODE, tap RESET, and release MODE when the LED blinks yellow. Then:
+
+```sh
+dfu-util -d 2b04:d00c -a 0 -s 0x30000:leave -D atom-particle_argon.bin   # Argon
+dfu-util -d 2b04:d00e -a 0 -s 0x30000:leave -D atom-particle_xenon.bin   # Xenon
+```
+
+The image goes where Device OS keeps its system firmware (0x30000–0xE4000), with settings in 0xE4000–0xF4000. The MBR, SoftDevice, and bootloader are untouched.
+
+## Set up a board
+
+The board shows up as a USB serial port named "Atom" with a shell (`atom>`).
+
+```text
+wifi cred add -s "<ssid>" -k 1 -p "<password>"     # Argon: saved and joined at every boot
+wifi connect -s "<ssid>" -k 1 -p "<password>"      # Argon: join now
+atom cloud set http://<server>:8000 <device token> # server URL and this device's token
+atom cloud status
+atom nodes                                         # Argon: Xenons it relays
+ot state                                           # Thread role
+```
+
+A Xenon only needs `atom cloud set <any url> <its device token>`; it uses the token through the gateway and ignores the URL.
+
+## Thread network
+
+Boards use the Thread network "atom" on channel 15, but no network key ships in the firmware: each board starts on a random key. The gateway's network becomes the site's network, and every node joins it with that key:
+
+```text
+atom mesh key                # on the Argon: prints the key
+atom mesh join <32 hex>      # on each Xenon
+```
+
+To pick the key yourself, run `atom mesh join <key>` on the Argon too. OpenThread keeps the dataset in flash, so this survives reboots and reflashing.
+
+Treat the key like a password. Anyone who has it can answer gateway discovery and collect the device tokens that nodes send in `node.hello`, which travel unencrypted over the Thread link; Thread's own link encryption is the only protection.
+
+## Limits
+
+- `wss://` servers need TLS, which this build does not have yet; use `ws://` or `http://` URLs.
+- Over-the-air updates are not implemented for these boards; the server is told so.
