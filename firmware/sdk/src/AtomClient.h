@@ -6,6 +6,7 @@
 
 #include <ctime>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <string>
 #include <vector>
@@ -309,8 +310,10 @@ class AtomClient {
   // Sampled into `channel` every telemetrySampleMs alongside "sys".
   bool watch(const char* channel, const char* field, WatchFn fn);
   // AlloyLogger's software oscilloscope: streams every GPIO the sketch configured on the "io"
-  // channel (gpioN level, gpioN_hz toggle rate). ESP32, ESP32-S3 and ESP32-C3 only.
+  // channel (gpioN level, gpioN_hz toggle rate). ESP32, ESP8266, nRF52 and RP2040 find the
+  // pins themselves; other chips scope the Arduino pins listed, as in scope({2, 3}).
   AtomClient& scope();
+  AtomClient& scope(std::initializer_list<uint8_t> pins);
   Telemetry& telemetry() { return telemetry_; }
 
  private:

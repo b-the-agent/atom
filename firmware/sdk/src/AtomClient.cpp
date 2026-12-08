@@ -1724,10 +1724,14 @@ AtomClient& AtomClient::scope() {
   return *this;
 }
 
+AtomClient& AtomClient::scope(std::initializer_list<uint8_t> pins) {
+  for (uint8_t pin : pins) scope_.watch(pin);
+  return scope();
+}
+
 void AtomClient::startScope() {
-  if (!AtomScope::supported()) {
-    telemetry_.log(LogLevel::Warn, "scope() is not supported on this chip");
-    return;
+  if (!AtomScope::discovers() && !scope_.watching()) {
+    telemetry_.log(LogLevel::Warn, "scope() can't find pins on this chip; list them: scope({2})");
   }
   scope_.begin();
 }

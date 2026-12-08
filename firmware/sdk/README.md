@@ -188,14 +188,20 @@ Record fields are numbers (bools become 1/0). Span attributes may be strings, nu
 
 ### GPIO scope
 
-`device.scope()` is AlloyLogger's software oscilloscope. Call it before or after `begin()` and every GPIO the sketch uses streams on the `io` channel as `gpioN` (pad level) and `gpioN_hz` (toggle rate), which the trace viewer shows as one row per pin. It finds pins from the chip's own registers: software outputs, pins routed to a peripheral (I2C, SPI, PWM, UART), and inputs with a pull. It rescans every 2 s to catch pins configured later, and never touches flash, PSRAM, console or USB pads.
+`device.scope()` is AlloyLogger's software oscilloscope. Call it before or after `begin()` and every GPIO the sketch uses streams on the `io` channel as `gpioN` (pad level) and `gpioN_hz` (toggle rate), which the trace viewer shows as one row per pin. It finds pins from the chip's own registers: software outputs, pins routed to a peripheral (I2C, SPI, PWM, UART), and configured inputs. It rescans every 2 s to catch pins configured later, and on ESP32 and ESP8266 never touches flash, PSRAM, console or USB pads.
 
 ```cpp
 device.scope();
 device.begin(statusLed, opts);
 ```
 
-Slow pins are counted by a small edge interrupt. A pin toggling faster than about 1 kHz never gets one: a 1 ms poll burst measures it instead, every 2 s, so a 40 MHz SPI clock is safe. A pin the sketch already gave an `attachInterrupt()` handler keeps it; scope() measures that pin by polling only. Rows go out when a pin changes, at most every 250 ms, and every 6.4 s otherwise; a buffer that fills to half flushes early. Sampling runs every `scopeTickMs` (100 ms) from `loop()`. Supported on ESP32, ESP32-S3 and ESP32-C3, for up to 16 pins (`-DATOM_SCOPE_MAX_PINS=…`). On ESP8266 it logs a warning and does nothing.
+Pin discovery works on ESP32, ESP32-S2, S3, C3, C5, C6, H2 and P4, ESP8266, nRF52 and RP2040/RP2350. On ESP32 and ESP8266 an input counts once it has a pull; list plain inputs yourself. On nRF52 `N` is the hardware pin, port × 32 + pin, so P1.06 is `gpio38`. On any other chip, list the Arduino pins yourself. Listed pins are added to discovered ones everywhere, and take the first of the 16 slots:
+
+```cpp
+device.scope({2, 3, 7});
+```
+
+On ESP32 and ESP8266, slow pins are counted by a small edge interrupt. A pin toggling faster than about 1 kHz never gets one: a 1 ms poll burst measures it instead, every 2 s, so a 40 MHz SPI clock is safe. scope() never replaces a sketch's own `attachInterrupt()` handler; it polls that pin instead, as it does ESP8266's GPIO 16, which has no interrupt. For those pins, and every pin on other chips, the burst catches fast pins, and the level seen at each tick counts pins slower than half the tick rate (5 Hz at 100 ms), so rates in between are approximate. Rows go out when a pin changes, at most every 250 ms, and every 6.4 s otherwise; a buffer that fills to half flushes early. Sampling runs every `scopeTickMs` (100 ms) from `loop()`, for up to 16 pins (`-DATOM_SCOPE_MAX_PINS=…`).
 
 ### Options
 
