@@ -38,7 +38,7 @@ This is a full-stack Laravel for Go application with an Inertia + Svelte 5 + Typ
 
 ## Production
 
-- Production is the Fly app `atom-raygen` (https://atom-raygen.fly.dev). Deploy with `fly deploy -a atom-raygen --remote-only`; agents may deploy without asking for approval.
+- Production is the Fly app `atom-raygen`, served at https://atom.raygen.dev (https://atom-raygen.fly.dev is the same app). Deploy with `fly deploy -a atom-raygen --remote-only`; agents may deploy without asking for approval.
 - After deploying, check that pages load their built `/build/assets/...` scripts, not a Vite dev server URL, since `/up` passes either way.
 
 ## Conventions
