@@ -1,6 +1,7 @@
 package feature_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -17,13 +18,33 @@ type inertiaPage struct {
 	Props     map[string]any `json:"props"`
 }
 
+func extractInertiaPage(t *testing.T, htmlBody string) inertiaPage {
+	t.Helper()
+
+	const marker = `<script data-page="app" type="application/json">`
+	start := strings.Index(htmlBody, marker)
+	if start == -1 {
+		t.Fatalf("missing Inertia data-page script in HTML response: %s", htmlBody)
+	}
+	rest := htmlBody[start+len(marker):]
+	end := strings.Index(rest, "</script>")
+	if end == -1 {
+		t.Fatalf("unterminated Inertia data-page script in HTML response")
+	}
+
+	var page inertiaPage
+	if err := json.Unmarshal([]byte(rest[:end]), &page); err != nil {
+		t.Fatalf("decode Inertia page JSON: %v", err)
+	}
+
+	return page
+}
+
 func TestTheDashboardPageRenders(t *testing.T) {
 	client := tests.New(t)
 
-	page := client.WithHeader("X-Inertia", "true").
-		Get("/").
-		AssertOK().
-		JSON[inertiaPage]()
+	res := client.Get("/").AssertOK()
+	page := extractInertiaPage(t, res.Body)
 
 	if page.Component != "Dashboard" {
 		t.Fatalf("expected Inertia component Dashboard, got %q", page.Component)
@@ -58,10 +79,8 @@ func TestTheDeviceShowPageRenders(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	page := client.WithHeader("X-Inertia", "true").
-		Get(fmt.Sprintf("/devices/%d", device.ID)).
-		AssertOK().
-		JSON[inertiaPage]()
+	res := client.Get(fmt.Sprintf("/devices/%d", device.ID)).AssertOK()
+	page := extractInertiaPage(t, res.Body)
 
 	if page.Component != "DeviceShow" {
 		t.Fatalf("expected Inertia component DeviceShow, got %q", page.Component)
