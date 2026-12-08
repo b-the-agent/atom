@@ -173,6 +173,22 @@ void testParseIncomingFrames() {
   assert(frame.functionCall.callId == "call_99");
   assert(frame.functionCall.name == "rgb");
   assert(frame.functionCall.arg == "cyan");
+  assert(!frame.functionCall.traceparent.valid);
+
+  // function.call with traceparent
+  assert(parseIncomingFrame(
+      R"({"type":"function.call","call_id":"c1","name":"rgb","arg":"","traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"})",
+      frame));
+  assert(frame.functionCall.traceparent.valid);
+  assert(frame.functionCall.traceparent.traceId == "4bf92f3577b34da6a3ce929d0e0e4736");
+  assert(frame.functionCall.traceparent.parentId == "00f067aa0ba902b7");
+  assert(frame.functionCall.traceparent.flags == 1);
+
+  // malformed traceparent is ignored, not fatal
+  assert(parseIncomingFrame(
+      R"({"type":"function.call","call_id":"c2","name":"rgb","traceparent":"garbage"})", frame));
+  assert(frame.type == IncomingFrameType::FunctionCall);
+  assert(!frame.functionCall.traceparent.valid);
 
   // event
   const std::string eventJson =
@@ -216,11 +232,38 @@ void testParseIncomingFrames() {
   assert(frame.otaUpdate.sha256 ==
          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
   assert(frame.otaUpdate.sizeBytes == 123456);
+  assert(!frame.otaUpdate.traceparent.valid);
+
+  assert(parseIncomingFrame(
+      R"({"type":"ota.update","deployment_id":2,"version":"0.3.0","url":"/x","traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00"})",
+      frame));
+  assert(frame.type == IncomingFrameType::OtaUpdate);
+  assert(frame.otaUpdate.traceparent.valid);
+  assert(frame.otaUpdate.traceparent.traceId == "0af7651916cd43dd8448eb211c80319c");
+  assert(frame.otaUpdate.traceparent.parentId == "b7ad6b7169203331");
+  assert(frame.otaUpdate.traceparent.flags == 0);
 
   // invalid json
   assert(!parseIncomingFrame("{broken", frame));
 
   pass("testParseIncomingFrames");
+}
+
+void testParseTraceparent() {
+  TraceParent tp;
+  assert(parseTraceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", tp));
+  assert(tp.valid && tp.flags == 1);
+  // Future versions may append fields.
+  assert(parseTraceparent("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-xyz", tp));
+  assert(!parseTraceparent("", tp));
+  assert(!tp.valid);
+  assert(!parseTraceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-x", tp));
+  assert(!parseTraceparent("ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", tp));
+  assert(!parseTraceparent("00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01", tp));
+  assert(!parseTraceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01", tp));
+  assert(!parseTraceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01", tp));
+  assert(!parseTraceparent("00_4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", tp));
+  pass("testParseTraceparent");
 }
 
 void testBuildOtaStatusFrame() {
@@ -294,6 +337,7 @@ int main() {
   testBuildPublishAndSubscribeFrames();
   testBuildVariableSetAndFunctionResultAndPing();
   testParseIncomingFrames();
+  testParseTraceparent();
   testBuildOtaStatusFrame();
   testBuildOtaDownloadUrl();
   testMatchEventPrefix();

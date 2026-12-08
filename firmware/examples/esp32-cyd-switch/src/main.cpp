@@ -633,6 +633,7 @@ void setup() {
   opts.enableSerialCli = true;
   opts.enableOta = true;
   opts.variableSyncIntervalMs = 5000;
+  device.scope();  // stream every GPIO this sketch uses (backlight, SPI, touch) on "io"
   device.begin(opts);
 
   drawStatusDot();

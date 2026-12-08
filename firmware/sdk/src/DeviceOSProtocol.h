@@ -26,7 +26,8 @@ struct DeviceValue {
   DeviceValue() = default;
   DeviceValue(int v) : type(ValueType::Int), intVal(static_cast<int64_t>(v)) {}
   DeviceValue(long v) : type(ValueType::Int), intVal(static_cast<int64_t>(v)) {}
-  DeviceValue(int64_t v) : type(ValueType::Int), intVal(v) {}
+  // long long (not int64_t) so the overload set also compiles on LP64 hosts, where int64_t is long.
+  DeviceValue(long long v) : type(ValueType::Int), intVal(static_cast<int64_t>(v)) {}
   DeviceValue(uint32_t v) : type(ValueType::Int), intVal(static_cast<int64_t>(v)) {}
   DeviceValue(float v) : type(ValueType::Double), doubleVal(static_cast<double>(v)) {}
   DeviceValue(double v) : type(ValueType::Double), doubleVal(v) {}
@@ -58,12 +59,21 @@ enum class IncomingFrameType {
   OtaUpdate
 };
 
+// W3C trace context carried by server frames: "00-<32 hex trace>-<16 hex span>-<2 hex flags>".
+struct TraceParent {
+  bool valid = false;
+  std::string traceId;   // 32 lowercase hex chars
+  std::string parentId;  // 16 lowercase hex chars
+  uint8_t flags = 0;
+};
+
 struct OtaUpdate {
   int64_t deploymentId = 0;
   std::string version;
   std::string url;
   std::string sha256;
   int64_t sizeBytes = 0;
+  TraceParent traceparent;
 };
 
 struct DeviceEvent {
@@ -83,6 +93,7 @@ struct FunctionCallFrame {
   std::string callId;
   std::string name;
   std::string arg;
+  TraceParent traceparent;
 };
 
 struct PresenceFrame {
@@ -133,6 +144,9 @@ std::string buildOtaStatusFrame(
     int progress,
     const std::string& error = "");
 std::string buildPingFrame();
+
+// Parses a W3C traceparent header. Returns false (and out.valid = false) when malformed.
+bool parseTraceparent(const std::string& header, TraceParent& out);
 
 // Incoming frame parser matching Go handlers/ws/ws.go wire protocol.
 bool parseIncomingFrame(const std::string& json, IncomingFrame& out);

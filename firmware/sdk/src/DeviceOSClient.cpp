@@ -2,7 +2,71 @@
 
 #include <algorithm>
 
+#ifdef ESP32
+#include <esp_system.h>
+#include <esp_timer.h>
+#endif
+
 namespace deviceos {
+
+namespace {
+
+constexpr size_t kMaxWatches = 16;
+
+uint32_t randomWord() {
+#if defined(ESP32)
+  return esp_random();
+#elif defined(ESP8266)
+  return ESP.random();
+#else
+  return static_cast<uint32_t>(random(0x7FFFFFFF)) ^ (micros() << 16);
+#endif
+}
+
+String resetReason() {
+#if defined(ESP32)
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:
+      return "power_on";
+    case ESP_RST_EXT:
+      return "external";
+    case ESP_RST_SW:
+      return "software";
+    case ESP_RST_PANIC:
+      return "panic";
+    case ESP_RST_INT_WDT:
+      return "interrupt_watchdog";
+    case ESP_RST_TASK_WDT:
+      return "task_watchdog";
+    case ESP_RST_WDT:
+      return "watchdog";
+    case ESP_RST_DEEPSLEEP:
+      return "deep_sleep";
+    case ESP_RST_BROWNOUT:
+      return "brownout";
+    case ESP_RST_SDIO:
+      return "sdio";
+    default:
+      return "unknown";
+  }
+#elif defined(ESP8266)
+  return ESP.getResetReason();
+#else
+  return "";
+#endif
+}
+
+uint32_t uptimeSeconds() {
+#if defined(ESP32)
+  return static_cast<uint32_t>(esp_timer_get_time() / 1000000);
+#elif defined(ESP8266)
+  return static_cast<uint32_t>(micros64() / 1000000);
+#else
+  return millis() / 1000;
+#endif
+}
+
+}  // namespace
 
 DeviceOSClient::DeviceOSClient() = default;
 
@@ -30,11 +94,14 @@ void DeviceOSClient::begin(const DeviceOSOptions& options) {
   hooks.onCloudConfigChanged = [this]() { this->stopWebSocket(); };
   wifi_->setCliHooks(hooks);
 
+  beginTelemetry();
+
   wifi_->begin(
       defaults,
       options_.autoStartPortalIfUnconfigured,
       options_.enableSerialCli,
       options_.cliStream);
+  trackWiFiTelemetry();
 }
 
 void DeviceOSClient::loop() {
@@ -42,7 +109,25 @@ void DeviceOSClient::loop() {
     return;
   }
 
+  const uint32_t loopStartMs = millis();
+  if (lastLoopMs_ != 0) {
+    loopMaxMs_ = std::max(loopMaxMs_, loopStartMs - lastLoopMs_);
+  }
+  lastLoopMs_ = loopStartMs;
+  if (telemetry_.enabled() && options_.telemetrySampleMs > 0 &&
+      loopStartMs - lastSampleMs_ >= options_.telemetrySampleMs) {
+    lastSampleMs_ = loopStartMs;
+    sampleTelemetry();
+  }
+
+  if (scopeEnabled_ && telemetry_.enabled() &&
+      loopStartMs - lastScopeMs_ >= options_.scopeTickMs) {
+    lastScopeMs_ = loopStartMs;
+    scope_.tick(telemetry_, loopStartMs, options_.scopeTickMs);
+  }
+
   wifi_->loop();
+  trackWiFiTelemetry();
 
   if (otaRebootAtMs_ != 0 && static_cast<int32_t>(millis() - otaRebootAtMs_) >= 0) {
     otaRebootAtMs_ = 0;
@@ -67,6 +152,10 @@ void DeviceOSClient::loop() {
 
   if (wsStarted_) {
     ws_.loop();
+  }
+
+  if (wsConnected_ && telemetry_.enabled()) {
+    flushTelemetry(millis());
   }
 
   if (otaRebootAtMs_ != 0) {
@@ -213,6 +302,14 @@ bool DeviceOSClient::unsubscribe(const String& prefix) {
   return true;
 }
 
+bool DeviceOSClient::watch(const char* channel, const char* field, WatchFn fn) {
+  if (!channel || !*channel || !field || !*field || !fn || watches_.size() >= kMaxWatches) {
+    return false;
+  }
+  watches_.push_back(Watch{channel, field, std::move(fn)});
+  return true;
+}
+
 bool DeviceOSClient::setWiFi(const String& ssid, const String& pass) {
   if (!wifi_) return false;
   stopWebSocket();
@@ -291,14 +388,23 @@ void DeviceOSClient::startWebSocketIfReady() {
     ws_.begin(parsed.host.c_str(), parsed.port, parsed.wsPath.c_str(), "");
   }
   wsStarted_ = true;
+  serverHost_ = parsed.host;
+  serverPort_ = parsed.port;
+  serverTls_ = parsed.ssl;
+  startCloudConnectSpan();
 }
 
 void DeviceOSClient::stopWebSocket() {
   if (!wsStarted_) return;
   ws_.disconnect();
   wsStarted_ = false;
+  flushing_ = false;
+  if (cloudSpan_.active()) {
+    cloudSpan_.fail("connection stopped").end();
+  }
   if (wsConnected_) {
     wsConnected_ = false;
+    telemetry_.log(LogLevel::Warn, "cloud disconnected");
     if (onDisconnectedCb_) {
       onDisconnectedCb_();
     }
@@ -314,7 +420,9 @@ void DeviceOSClient::handleWebSocketEvent(WStype_t type, uint8_t* payload, size_
       if (options_.cliStream) {
         options_.cliStream->println(F("[DeviceOS] Cloud WebSocket connected."));
       }
+      cloudSpan_.ok().end();
       sendHelloAndResubscribe();
+      flushing_ = true;
       if (onConnectedCb_) {
         onConnectedCb_();
       }
@@ -323,6 +431,10 @@ void DeviceOSClient::handleWebSocketEvent(WStype_t type, uint8_t* payload, size_
     case WStype_DISCONNECTED:
       if (wsConnected_) {
         wsConnected_ = false;
+        flushing_ = false;
+        telemetry_.log(LogLevel::Warn, "cloud disconnected");
+        // The WebSocket library reconnects on its own; time that as a new cloud.connect.
+        startCloudConnectSpan();
         if (options_.cliStream) {
           options_.cliStream->println(F("[DeviceOS] Cloud WebSocket disconnected."));
         }
@@ -365,15 +477,18 @@ void DeviceOSClient::handleIncomingText(const std::string& text) {
       break;
 
     case IncomingFrameType::FunctionCall: {
+      TelemetrySpan span = telemetry_.startSpan(
+          "function " + frame.functionCall.name, &frame.functionCall.traceparent);
+      span.set("function.name", frame.functionCall.name);
       const auto it = functions_.find(frame.functionCall.name);
       if (it == functions_.end()) {
-        sendRawFrame(buildFunctionResultFrame(
-            frame.functionCall.callId,
-            -1,
-            "unknown function: " + frame.functionCall.name));
+        const std::string error = "unknown function: " + frame.functionCall.name;
+        span.fail(error);
+        sendRawFrame(buildFunctionResultFrame(frame.functionCall.callId, -1, error));
         return;
       }
       const int rc = it->second(String(frame.functionCall.arg.c_str()));
+      span.set("function.return_value", rc).ok();
       sendRawFrame(buildFunctionResultFrame(frame.functionCall.callId, rc));
       break;
     }
@@ -387,11 +502,13 @@ void DeviceOSClient::handleIncomingText(const std::string& text) {
 
     case IncomingFrameType::OtaUpdate:
       if (!options_.enableOta) {
+        startOtaSpan(frame.otaUpdate).fail("OTA disabled on device");
         sendRawFrame(buildOtaStatusFrame(
             frame.otaUpdate.deploymentId, "failed", 0, "OTA disabled on device"));
         break;
       }
       if (otaInProgress_ || hasPendingOta_ || otaRebootAtMs_ != 0) {
+        startOtaSpan(frame.otaUpdate).fail("OTA already in progress");
         sendRawFrame(buildOtaStatusFrame(
             frame.otaUpdate.deploymentId, "failed", 0, "OTA already in progress"));
         break;
@@ -413,6 +530,7 @@ void DeviceOSClient::runPendingOta(const OtaUpdate& ota) {
   }
 
   otaInProgress_ = true;
+  TelemetrySpan span = startOtaSpan(ota);
   const DeviceOSConfigData& cfg = wifi_->config();
 
   auto progressCb = [this](const OtaProgress& p) {
@@ -430,11 +548,19 @@ void DeviceOSClient::runPendingOta(const OtaUpdate& ota) {
       options_.cliStream);
 
   otaInProgress_ = false;
+  if (res.ok) {
+    span.ok();
+  } else {
+    span.fail(res.error);
+  }
+  span.end();
 
   if (res.ok) {
     // Allow loop() to pump WebSocket traffic briefly so the "rebooting" frame flushes
     // over TCP before calling ESP.restart().
     otaRebootAtMs_ = millis() + 500;
+    // Send the ota.update span before the reboot clears RAM.
+    flushing_ = true;
   }
 }
 
@@ -479,6 +605,148 @@ void DeviceOSClient::syncVariables(bool forceAll) {
 bool DeviceOSClient::sendRawFrame(const std::string& json) {
   if (!wsConnected_) return false;
   return ws_.sendTXT(json.c_str(), json.length());
+}
+
+void DeviceOSClient::beginTelemetry() {
+  wifiSpan_.end();
+  cloudSpan_.end();
+  if (!options_.enableTelemetry) {
+    telemetry_.begin(Telemetry::Limits(), nullptr, nullptr);
+    return;
+  }
+  Telemetry::Limits limits;
+  limits.spans = options_.telemetrySpanCapacity;
+  limits.logs = options_.telemetryLogCapacity;
+  limits.records = options_.telemetryRecordCapacity;
+  telemetry_.begin(limits, []() { return static_cast<uint32_t>(millis()); }, randomWord);
+
+  const String reason = resetReason();
+  String body = "boot firmware " + options_.firmwareVersion;
+  TelemetryAttrs attrs;
+  attrs.emplace_back("firmware.version", DeviceValue(options_.firmwareVersion.c_str()));
+  if (reason.length() > 0) {
+    body += ", reset reason " + reason;
+    attrs.emplace_back("reset.reason", DeviceValue(reason.c_str()));
+  }
+  telemetry_.log(LogLevel::Info, body.c_str(), attrs);
+  if (scopeEnabled_) startScope();
+}
+
+DeviceOSClient& DeviceOSClient::scope() {
+  scopeEnabled_ = true;
+  if (telemetry_.enabled()) startScope();
+  return *this;
+}
+
+void DeviceOSClient::startScope() {
+  if (!DeviceOSScope::supported()) {
+    telemetry_.log(LogLevel::Warn, "scope() is not supported on this chip");
+    return;
+  }
+  scope_.begin();
+}
+
+void DeviceOSClient::trackWiFiTelemetry() {
+  if (!wifi_ || !telemetry_.enabled()) return;
+  const bool up = wifi_->isWiFiConnected();
+  if (up && !wifiWasUp_ && wifiSpan_.active()) {
+#ifdef DEVICEOS_HAS_WIFI
+    wifiSpan_.set("wifi.rssi", static_cast<int>(WiFi.RSSI()));
+    wifiSpan_.set("wifi.channel", static_cast<int>(WiFi.channel()));
+#endif
+    wifiSpan_.ok().end();
+  } else if (!up && wifiWasUp_) {
+    telemetry_.log(LogLevel::Warn, "wifi disconnected");
+  }
+  wifiWasUp_ = up;
+
+  if (wifi_->isPortalActive()) {
+    if (wifiSpan_.active()) wifiSpan_.fail("setup portal started").end();
+    return;
+  }
+  if (!up && !wifiSpan_.active() && DeviceOSConfig::hasWiFiCredentials(wifi_->config())) {
+    wifiSpan_ = telemetry_.startSpan("wifi.connect", nullptr, true);
+  }
+}
+
+void DeviceOSClient::startCloudConnectSpan() {
+  if (cloudSpan_.active()) {
+    cloudSpan_.fail("restarted").end();
+  }
+  cloudSpan_ = telemetry_.startSpan("cloud.connect", nullptr, true);
+  cloudSpan_.set("server.address", serverHost_);
+  cloudSpan_.set("server.port", static_cast<int>(serverPort_));
+  cloudSpan_.set("tls", serverTls_);
+}
+
+TelemetrySpan DeviceOSClient::startOtaSpan(const OtaUpdate& ota) {
+  TelemetrySpan span = telemetry_.startSpan("ota.update", &ota.traceparent);
+  span.set("ota.version", ota.version);
+  span.set("ota.size_bytes", DeviceValue(static_cast<long long>(ota.sizeBytes)));
+  span.set("ota.deployment_id", DeviceValue(static_cast<long long>(ota.deploymentId)));
+  return span;
+}
+
+void DeviceOSClient::sampleTelemetry() {
+  {
+    TelemetryRecord sys = telemetry_.record("sys");
+#if defined(ESP32) || defined(ESP8266)
+    sys.set("heap_free", ESP.getFreeHeap());
+#endif
+#ifdef ESP32
+    sys.set("heap_min", ESP.getMinFreeHeap());
+#endif
+    if (wifi_ && wifi_->isWiFiConnected()) {
+      sys.set("rssi", wifi_->rssi());
+    }
+    sys.set("uptime_s", uptimeSeconds());
+    sys.set("loop_max_ms", loopMaxMs_);
+    loopMaxMs_ = 0;
+    for (const Watch& w : watches_) {
+      if (w.channel == "sys") sys.set(w.field.c_str(), w.fn());
+    }
+  }
+
+  // One record per distinct watch channel, each channel handled at its first appearance.
+  for (size_t i = 0; i < watches_.size(); ++i) {
+    const std::string& channel = watches_[i].channel;
+    if (channel == "sys") continue;
+    bool seen = false;
+    for (size_t k = 0; k < i && !seen; ++k) {
+      seen = watches_[k].channel == channel;
+    }
+    if (seen) continue;
+    TelemetryRecord record = telemetry_.record(channel.c_str());
+    for (size_t j = i; j < watches_.size(); ++j) {
+      if (watches_[j].channel == channel) {
+        record.set(watches_[j].field.c_str(), watches_[j].fn());
+      }
+    }
+  }
+}
+
+// Sends at most one frame per loop() pass so a backlog never stalls the sketch.
+void DeviceOSClient::flushTelemetry(uint32_t now) {
+  // A buffer half full (a busy scope() or a fast log() loop) flushes early instead of dropping.
+  const auto halfFull = [](const TelemetryRing& ring) { return ring.size() * 2 >= ring.capacity(); };
+  if (!flushing_) {
+    if (now - lastFlushMs_ < options_.telemetryFlushMs && !halfFull(telemetry_.spans()) &&
+        !halfFull(telemetry_.logs()) && !halfFull(telemetry_.records())) {
+      return;
+    }
+    flushing_ = true;
+    lastFlushMs_ = now;
+  }
+  TelemetryFrame frame;
+  if (!telemetry_.nextFrame(now, options_.telemetryMaxFrameBytes, frame)) {
+    flushing_ = false;
+    return;
+  }
+  if (sendRawFrame(frame.json)) {
+    telemetry_.ack(frame);
+  } else {
+    flushing_ = false;
+  }
 }
 
 }  // namespace deviceos

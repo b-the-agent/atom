@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 namespace deviceos {
 
@@ -378,6 +379,38 @@ std::string buildPingFrame() {
   return R"({"type":"ping"})";
 }
 
+bool parseTraceparent(const std::string& header, TraceParent& out) {
+  out = TraceParent{};
+  // version(2) - trace-id(32) - parent-id(16) - flags(2); future versions may append "-...".
+  if (header.size() < 55 || header[2] != '-' || header[35] != '-' || header[52] != '-') {
+    return false;
+  }
+  const std::string version = header.substr(0, 2);
+  if (version == "ff" || (version == "00" && header.size() != 55) ||
+      (header.size() > 55 && header[55] != '-')) {
+    return false;
+  }
+  auto isLowerHex = [&header](size_t from, size_t len, bool& allZero) {
+    allZero = true;
+    for (size_t i = from; i < from + len; ++i) {
+      const char c = header[i];
+      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+      if (c != '0') allZero = false;
+    }
+    return true;
+  };
+  bool zero = false;
+  if (!isLowerHex(0, 2, zero) || !isLowerHex(53, 2, zero)) return false;
+  if (!isLowerHex(3, 32, zero) || zero) return false;
+  if (!isLowerHex(36, 16, zero) || zero) return false;
+
+  out.traceId = header.substr(3, 32);
+  out.parentId = header.substr(36, 16);
+  out.flags = static_cast<uint8_t>(std::strtoul(header.substr(53, 2).c_str(), nullptr, 16));
+  out.valid = true;
+  return true;
+}
+
 bool parseIncomingFrame(const std::string& json, IncomingFrame& out) {
   out = IncomingFrame{};
   JsonDocument doc;
@@ -436,6 +469,7 @@ bool parseIncomingFrame(const std::string& json, IncomingFrame& out) {
       serializeJson(doc["arg"], rawArg);
       out.functionCall.arg = rawArg;
     }
+    parseTraceparent(doc["traceparent"] | "", out.functionCall.traceparent);
     return true;
   }
 
@@ -465,6 +499,7 @@ bool parseIncomingFrame(const std::string& json, IncomingFrame& out) {
     out.otaUpdate.url = doc["url"] | "";
     out.otaUpdate.sha256 = doc["sha256"] | "";
     out.otaUpdate.sizeBytes = doc["size_bytes"] | static_cast<int64_t>(0);
+    parseTraceparent(doc["traceparent"] | "", out.otaUpdate.traceparent);
     return true;
   }
 
