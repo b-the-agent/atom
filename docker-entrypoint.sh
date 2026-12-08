@@ -8,4 +8,5 @@ if [ -d /data/firmware ] && [ ! -e /data/storage/firmware ]; then
 fi
 
 /app/server migrate --force
+/app/server devices:reset-presence
 exec /app/server serve --host 0.0.0.0 --port 8080
