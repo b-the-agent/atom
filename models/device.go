@@ -16,6 +16,7 @@ type Device struct {
 	Online          bool       `json:"online" db:",default"`
 	LastSeenAt      *time.Time `json:"last_seen_at"`
 	FunctionsJSON   string     `json:"-" db:"functions_json,default"`
+	ComponentsJSON  string     `json:"-" db:"components_json,default"`
 	MetadataJSON    string     `json:"-" db:"metadata_json,default"`
 	InfoJSON        string     `json:"-" db:"info_json,default"`
 	TagsJSON        string     `json:"-" db:"tags_json,default"`
@@ -30,6 +31,7 @@ type Device struct {
 	UpdatedAt            time.Time  `json:"updated_at"`
 
 	Functions     []string          `json:"functions" db:"-"`
+	Components    []DeviceComponent `json:"components" db:"-"`
 	Variables     map[string]any    `json:"variables" db:"-"`
 	VariableTypes map[string]string `json:"variable_types" db:"-"`
 	Metadata      map[string]any    `json:"metadata" db:"-"`
@@ -45,6 +47,69 @@ func (d *Device) DecodeTags() []string {
 	return tags
 }
 
+// DeviceComponent is one part of a device as its firmware describes it in
+// device.hello: a light, a sensor, a writable setting. States maps each role
+// (power, brightness, value) to the variable that holds it, and Function is
+// the remote function that controls it. Attrs holds the rest, such as unit,
+// min, max, step, kind and class.
+type DeviceComponent struct {
+	Name     string            `json:"name"`
+	Type     string            `json:"type"`
+	Function string            `json:"function,omitempty"`
+	States   map[string]string `json:"states"`
+	Options  []string          `json:"options,omitempty"`
+	Attrs    map[string]any    `json:"attrs,omitempty"`
+}
+
+// UnmarshalJSON reads the firmware's flat form, where attributes sit beside
+// name and type, as well as the stored form with an attrs object.
+func (c *DeviceComponent) UnmarshalJSON(data []byte) error {
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*c = DeviceComponent{States: map[string]string{}}
+	for key, value := range raw {
+		switch key {
+		case "name":
+			c.Name, _ = value.(string)
+		case "type":
+			c.Type, _ = value.(string)
+		case "function":
+			c.Function, _ = value.(string)
+		case "states":
+			states, _ := value.(map[string]any)
+			for role, variable := range states {
+				if name, ok := variable.(string); ok {
+					c.States[role] = name
+				}
+			}
+		case "options":
+			options, _ := value.([]any)
+			for _, option := range options {
+				if text, ok := option.(string); ok {
+					c.Options = append(c.Options, text)
+				}
+			}
+		case "attrs":
+			attrs, _ := value.(map[string]any)
+			for k, v := range attrs {
+				c.setAttr(k, v)
+			}
+		default:
+			c.setAttr(key, value)
+		}
+	}
+	return nil
+}
+
+func (c *DeviceComponent) setAttr(key string, value any) {
+	if c.Attrs == nil {
+		c.Attrs = map[string]any{}
+	}
+	c.Attrs[key] = value
+}
+
 // DecodeInfo returns what the device last reported about itself: chip and
 // network facts from its hello frame, and its latest "sys" telemetry sample.
 func (d *Device) DecodeInfo() map[string]any {
@@ -57,6 +122,12 @@ func (d *Device) Hydrate(variables map[string]any) {
 		_ = json.Unmarshal([]byte(d.FunctionsJSON), &fns)
 	}
 	d.Functions = fns
+
+	components := make([]DeviceComponent, 0)
+	if d.ComponentsJSON != "" {
+		_ = json.Unmarshal([]byte(d.ComponentsJSON), &components)
+	}
+	d.Components = components
 
 	d.Metadata = decodeObject[any](d.MetadataJSON)
 	d.Info = d.DecodeInfo()

@@ -7,6 +7,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/actions"
+	"app/eventbus"
 	"app/middleware"
 	"app/models"
 	"app/services"
@@ -82,6 +83,11 @@ func Update(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	services.From(r).Bus.BroadcastDeviceUpdate(eventbus.DeviceUpdate{
+		TeamID:    device.TeamID,
+		DeviceID:  device.ID,
+		Variables: map[string]any{key: val},
+	})
 
 	return web.JSON(map[string]any{
 		"key":   key,

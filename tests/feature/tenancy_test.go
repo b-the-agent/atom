@@ -391,3 +391,63 @@ func TestADeviceSocketDoesNotWatchItsTeammates(t *testing.T) {
 		}
 	}
 }
+
+func TestDeviceUpdatesStayInsideTheTeam(t *testing.T) {
+	app, srv := startLiveTestServer(t)
+	appCtx := app.Context(context.Background())
+	teamA, _ := newTeam(t, appCtx)
+	teamB, _ := newTeam(t, appCtx)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	connect := func(token string) *websocket.Conn {
+		conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/ws?token="+token, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.CloseNow() })
+		readFrameOfType(t, ctx, conn, "connected")
+
+		return conn
+	}
+	device := func(team models.Team, name string) (models.Device, *websocket.Conn) {
+		d := models.Device{
+			TeamID: team.ID, UID: "dev_" + name, Name: name, Fleet: "default", Platform: "generic",
+			FirmwareVersion: "1.0.0", FunctionsJSON: "[]", MetadataJSON: "{}",
+		}
+		if err := model.Create(appCtx, &d); err != nil {
+			t.Fatal(err)
+		}
+		_, token, err := actions.CreateToken(appCtx, team.ID, name, models.TokenScopeDevice, &d.ID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return d, connect(token)
+	}
+
+	dashboardB := connect(newToken(t, appCtx, teamB, models.TokenScopeAdmin))
+	_, connA := device(teamA, "theirs")
+	ours, connB := device(teamB, "ours")
+
+	hello := map[string]any{
+		"type":       "device.hello",
+		"variables":  map[string]any{"lamp": true},
+		"components": []map[string]any{{"name": "lamp", "type": "switch", "states": map[string]any{"power": "lamp"}}},
+	}
+	if err := wsjson.Write(ctx, connA, hello); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsjson.Write(ctx, connA, map[string]any{"type": "variable.set", "key": "lamp", "value": false}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := wsjson.Write(ctx, connB, hello); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := readFrameOfType(t, ctx, dashboardB, "device.update"); got["device_id"] != float64(ours.ID) {
+		t.Fatalf("team B's dashboard got another team's device update: %+v", got)
+	}
+}

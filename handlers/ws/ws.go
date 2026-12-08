@@ -29,38 +29,39 @@ import (
 )
 
 type clientFrame struct {
-	Type            string            `json:"type"`
-	Prefix          string            `json:"prefix,omitempty"`
-	Fleet           string            `json:"fleet,omitempty"`
-	Name            string            `json:"name,omitempty"`
-	Data            json.RawMessage   `json:"data,omitempty"`
-	ContentType     string            `json:"content_type,omitempty"`
-	TTL             int               `json:"ttl,omitempty"`
-	AckID           string            `json:"ack_id,omitempty"`
-	Private         bool              `json:"private,omitempty"`
-	Variables       map[string]any    `json:"variables,omitempty"`
-	VariableTypes   map[string]string `json:"variable_types,omitempty"`
-	Functions       []string          `json:"functions,omitempty"`
-	FirmwareVersion string            `json:"firmware_version,omitempty"`
-	System          map[string]any    `json:"system,omitempty"`
-	Info            map[string]any    `json:"info,omitempty"`
-	ResetReason     string            `json:"reset_reason,omitempty"`
-	ResetReasonData json.RawMessage   `json:"reset_reason_data,omitempty"`
-	SafeMode        bool              `json:"safe_mode,omitempty"`
-	Key             string            `json:"key,omitempty"`
-	Value           any               `json:"value,omitempty"`
-	CallID          string            `json:"call_id,omitempty"`
-	CommandID       string            `json:"command_id,omitempty"`
-	RequestID       string            `json:"request_id,omitempty"`
-	ReturnValue     any               `json:"return_value,omitempty"`
-	Error           string            `json:"error,omitempty"`
-	DeploymentID    int64             `json:"deployment_id,omitempty"`
-	Status          string            `json:"status,omitempty"`
-	Progress        int               `json:"progress,omitempty"`
-	Vitals          map[string]any    `json:"vitals,omitempty"`
-	Reason          string            `json:"reason,omitempty"`
-	SleepSeconds    int               `json:"sleep_seconds,omitempty"`
-	SetMode         string            `json:"set_mode,omitempty"`
+	Type            string                   `json:"type"`
+	Prefix          string                   `json:"prefix,omitempty"`
+	Fleet           string                   `json:"fleet,omitempty"`
+	Name            string                   `json:"name,omitempty"`
+	Data            json.RawMessage          `json:"data,omitempty"`
+	ContentType     string                   `json:"content_type,omitempty"`
+	TTL             int                      `json:"ttl,omitempty"`
+	AckID           string                   `json:"ack_id,omitempty"`
+	Private         bool                     `json:"private,omitempty"`
+	Variables       map[string]any           `json:"variables,omitempty"`
+	VariableTypes   map[string]string        `json:"variable_types,omitempty"`
+	Functions       []string                 `json:"functions,omitempty"`
+	Components      []models.DeviceComponent `json:"components,omitempty"`
+	FirmwareVersion string                   `json:"firmware_version,omitempty"`
+	System          map[string]any           `json:"system,omitempty"`
+	Info            map[string]any           `json:"info,omitempty"`
+	ResetReason     string                   `json:"reset_reason,omitempty"`
+	ResetReasonData json.RawMessage          `json:"reset_reason_data,omitempty"`
+	SafeMode        bool                     `json:"safe_mode,omitempty"`
+	Key             string                   `json:"key,omitempty"`
+	Value           any                      `json:"value,omitempty"`
+	CallID          string                   `json:"call_id,omitempty"`
+	CommandID       string                   `json:"command_id,omitempty"`
+	RequestID       string                   `json:"request_id,omitempty"`
+	ReturnValue     any                      `json:"return_value,omitempty"`
+	Error           string                   `json:"error,omitempty"`
+	DeploymentID    int64                    `json:"deployment_id,omitempty"`
+	Status          string                   `json:"status,omitempty"`
+	Progress        int                      `json:"progress,omitempty"`
+	Vitals          map[string]any           `json:"vitals,omitempty"`
+	Reason          string                   `json:"reason,omitempty"`
+	SleepSeconds    int                      `json:"sleep_seconds,omitempty"`
+	SetMode         string                   `json:"set_mode,omitempty"`
 
 	// telemetry frames
 	Now     int64                    `json:"now,omitempty"`
@@ -298,6 +299,20 @@ func writeLoop(
 		case frame := <-sub.Frames:
 			if !writeFrame(frame) {
 				return true
+			}
+		case update := <-sub.Updates:
+			frame := map[string]any{"type": "device.update", "device_id": update.DeviceID}
+			if update.Variables != nil {
+				frame["variables"] = update.Variables
+			}
+			if update.Functions != nil {
+				frame["functions"] = update.Functions
+			}
+			if update.Components != nil {
+				frame["components"] = update.Components
+			}
+			if !writeFrame(frame) {
+				return
 			}
 		case st := <-sub.OTAStatus:
 			if !writeFrame(map[string]any{
@@ -654,6 +669,7 @@ func (c *connection) handle(ctx context.Context, frame clientFrame) {
 			Functions:       frame.Functions,
 			Variables:       frame.Variables,
 			VariableTypes:   frame.VariableTypes,
+			Components:      frame.Components,
 			ResetReason:     frame.ResetReason,
 			ResetReasonData: decodeEventData(frame.ResetReasonData),
 			SafeMode:        frame.SafeMode,
@@ -662,6 +678,18 @@ func (c *connection) handle(ctx context.Context, frame clientFrame) {
 			c.send(errorFrame("failed to update device state"))
 			return
 		}
+
+		functions := frame.Functions
+		if functions == nil {
+			functions = []string{}
+		}
+		c.bus.BroadcastDeviceUpdate(eventbus.DeviceUpdate{
+			TeamID:     device.TeamID,
+			DeviceID:   device.ID,
+			Variables:  frame.Variables,
+			Functions:  functions,
+			Components: actions.HelloComponents(frame.Components),
+		})
 
 		c.bus.BroadcastPresence(eventbus.PresenceEvent{
 			TeamID:   device.TeamID,
@@ -711,7 +739,13 @@ func (c *connection) handle(ctx context.Context, frame clientFrame) {
 	case "variable.set":
 		if _, err := actions.UpsertVariable(ctx, device.ID, frame.Key, frame.Value); err != nil {
 			c.send(errorFrame(variableError(err)))
+			return
 		}
+		c.bus.BroadcastDeviceUpdate(eventbus.DeviceUpdate{
+			TeamID:    device.TeamID,
+			DeviceID:  device.ID,
+			Variables: map[string]any{frame.Key: frame.Value},
+		})
 
 	case "variable.value":
 		if frame.Error == "" {

@@ -78,6 +78,17 @@ type Reply struct {
 	Error string
 }
 
+// DeviceUpdate carries what changed about a device for open consoles: new
+// variable values, and after a device.hello its functions and components.
+// Nil fields did not change.
+type DeviceUpdate struct {
+	TeamID     int64                    `json:"-"`
+	DeviceID   int64                    `json:"device_id"`
+	Variables  map[string]any           `json:"variables,omitempty"`
+	Functions  []string                 `json:"functions,omitempty"`
+	Components []models.DeviceComponent `json:"components,omitempty"`
+}
+
 type Subscriber struct {
 	ID         string
 	Events     chan models.DeviceEvent
@@ -86,6 +97,7 @@ type Subscriber struct {
 	OTAUpdates chan OTAUpdate
 	OTAStatus  chan OTAStatusEvent
 	Info       chan InfoEvent
+	Updates    chan DeviceUpdate
 	// InfoRequests asks a device connection to report its info now.
 	InfoRequests chan struct{}
 
@@ -173,6 +185,7 @@ func (h *Hub) Register(teamID int64, deviceID *int64, deviceUID string) *Subscri
 		OTAUpdates:   make(chan OTAUpdate, 16),
 		OTAStatus:    make(chan OTAStatusEvent, 32),
 		Info:         make(chan InfoEvent, 16),
+		Updates:      make(chan DeviceUpdate, 64),
 		InfoRequests: make(chan struct{}, 1),
 		Frames:       make(chan map[string]any, 32),
 		teamID:       teamID,
@@ -284,6 +297,19 @@ func (h *Hub) BroadcastInfo(ev InfoEvent) {
 		}
 		select {
 		case s.Info <- ev:
+		default:
+		}
+	}
+}
+
+// BroadcastDeviceUpdate reaches people watching the team, like BroadcastInfo.
+func (h *Hub) BroadcastDeviceUpdate(update DeviceUpdate) {
+	for _, s := range h.teamSubscribers(update.TeamID) {
+		if s.deviceID != nil {
+			continue
+		}
+		select {
+		case s.Updates <- update:
 		default:
 		}
 	}

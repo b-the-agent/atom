@@ -201,6 +201,27 @@ type DeviceHello struct {
 	ResetReason     string
 	ResetReasonData string
 	SafeMode        bool
+	Components      []models.DeviceComponent
+}
+
+// maxComponents bounds what one device can store; real firmware announces a handful.
+const maxComponents = 64
+
+// HelloComponents keeps the components a hello can store: named and typed,
+// at most maxComponents of them.
+func HelloComponents(components []models.DeviceComponent) []models.DeviceComponent {
+	kept := make([]models.DeviceComponent, 0, len(components))
+	for _, c := range components {
+		if c.Name == "" || c.Type == "" {
+			continue
+		}
+		if len(kept) == maxComponents {
+			break
+		}
+		kept = append(kept, c)
+	}
+
+	return kept
 }
 
 func ApplyDeviceHello(ctx context.Context, device *models.Device, hello DeviceHello) error {
@@ -229,6 +250,8 @@ func ApplyDeviceHello(ctx context.Context, device *models.Device, hello DeviceHe
 	if hello.ResetReason != "" {
 		updates["last_reset_reason"] = hello.ResetReason
 	}
+	// A hello describes the whole device, so firmware without components clears the list.
+	updates["components_json"] = mustJSON(HelloComponents(hello.Components))
 
 	if err := model.Update(ctx, device, updates); err != nil {
 		return fmt.Errorf("update device from hello: %w", err)

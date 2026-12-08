@@ -109,10 +109,28 @@ func TestWebSocketPubSubPresenceAndFunctions(t *testing.T) {
 	if err := wsjson.Write(ctx, devConn, map[string]any{
 		"type":             "device.hello",
 		"firmware_version": "2.4.1",
-		"functions":        []string{"toggle"},
+		"functions":        []string{"toggle", "lamp"},
 		"variables":        map[string]any{"voltage": 3.3},
+		"components": []map[string]any{
+			{
+				"name": "lamp", "type": "light", "function": "lamp",
+				"states": map[string]any{"power": "lamp", "brightness": "lamp.brightness"},
+				"max":    100, "unit": "%",
+			},
+			{"name": "mode", "type": "state", "states": map[string]any{"value": "mode"}, "options": []string{"eco", "boost"}},
+			{"name": "", "type": "light"},
+			{"name": "nameless-type"},
+		},
 	}); err != nil {
 		t.Fatal(err)
+	}
+	// The console hears the new functions, components and variables at once.
+	update := readFrameOfType(t, ctx, obsConn, "device.update")
+	if update["device_id"] != float64(created.Device.ID) || len(update["components"].([]any)) != 2 {
+		t.Fatalf("unexpected device.update after hello: %+v", update)
+	}
+	if update["variables"].(map[string]any)["voltage"] != 3.3 {
+		t.Fatalf("hello variables missing from device.update: %+v", update)
 	}
 	// Wait for presence frame emitted by device.hello so DB update is committed.
 	readFrameOfType(t, ctx, obsConn, "presence")
@@ -129,6 +147,9 @@ func TestWebSocketPubSubPresenceAndFunctions(t *testing.T) {
 		t.Fatal(err)
 	}
 	readFrameOfType(t, ctx, devConn, "pong")
+	if changed := readFrameOfType(t, ctx, obsConn, "device.update"); changed["variables"].(map[string]any)["state"] != "open" {
+		t.Fatalf("variable.set did not reach the console: %+v", changed)
+	}
 
 	// Verify DB state updated by device.hello and variable.set.
 	updatedDev, err := model.Find[models.Device](appCtx, created.Device.ID)
@@ -137,6 +158,18 @@ func TestWebSocketPubSubPresenceAndFunctions(t *testing.T) {
 	}
 	if !updatedDev.Online || updatedDev.FirmwareVersion != "2.4.1" {
 		t.Fatalf("expected online device v2.4.1, got online=%v fw=%q", updatedDev.Online, updatedDev.FirmwareVersion)
+	}
+	updatedDev.Hydrate(nil)
+	if len(updatedDev.Components) != 2 {
+		t.Fatalf("expected the two well-formed components, got %+v", updatedDev.Components)
+	}
+	lamp := updatedDev.Components[0]
+	if lamp.Name != "lamp" || lamp.Type != "light" || lamp.Function != "lamp" ||
+		lamp.States["brightness"] != "lamp.brightness" || lamp.Attrs["max"] != 100.0 || lamp.Attrs["unit"] != "%" {
+		t.Fatalf("lamp component not stored as sent: %+v", lamp)
+	}
+	if mode := updatedDev.Components[1]; len(mode.Options) != 2 || mode.Options[1] != "boost" {
+		t.Fatalf("mode options not stored: %+v", mode)
 	}
 	vars, err := actions.LoadVariablesMap(appCtx, created.Device.ID)
 	if err != nil {

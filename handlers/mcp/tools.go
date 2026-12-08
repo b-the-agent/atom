@@ -44,7 +44,7 @@ var tools = []tool{
 	{
 		Name: "list_devices", Title: "List devices", Ability: middleware.Operate, ReadOnly: true,
 		Method: http.MethodGet, Path: "/devices",
-		Description: "List the team's devices with their fleet, platform, firmware version, online state, functions, variables, and the info they report about themselves.",
+		Description: "List the team's devices with their fleet, platform, firmware version, online state, functions, variables, components, and the info they report about themselves.",
 		Params: []param{
 			{Name: "fleet", Type: "string", Description: "Only devices in this fleet."},
 			{Name: "tag", Type: "string", Description: "Only devices with this tag."},
@@ -53,7 +53,7 @@ var tools = []tool{
 	{
 		Name: "get_device", Title: "Get a device", Ability: middleware.Operate, ReadOnly: true,
 		Method: http.MethodGet, Path: "/devices/{device}",
-		Description: "Get one device, including its variables, callable functions, metadata, and its latest reported info such as chip, memory, signal strength, and uptime.",
+		Description: "Get one device, including its variables, callable functions, metadata, its latest reported info such as chip, memory, signal strength, and uptime, and its components: each part the firmware announced (light, switch, fan, thermostat, cover, valve, servo, buzzer, sensor, binary_sensor, battery, counter, trigger, or a writable state), the variables that hold its state, the function that controls it, and attributes such as unit, min, max and options.",
 		Params:      []param{deviceParam},
 	},
 	{
