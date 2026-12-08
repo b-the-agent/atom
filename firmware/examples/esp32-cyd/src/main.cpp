@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <DeviceOS.h>
+#include <TFT_eSPI.h>
 
 namespace {
 
@@ -7,6 +8,7 @@ namespace {
 constexpr uint8_t kPinLedRed = 4;
 constexpr uint8_t kPinLedGreen = 16;
 constexpr uint8_t kPinLedBlue = 17;
+constexpr uint8_t kPinTftBacklight = 21;
 constexpr uint8_t kPinLdr = 34;
 constexpr uint8_t kPinBootButton = 0;
 
@@ -16,9 +18,11 @@ constexpr uint32_t kTelemetryIntervalMs = 15000;
 constexpr uint32_t kSensorSampleIntervalMs = 500;
 
 DeviceOS device;
+TFT_eSPI tft;
 
 int lightLevel = 0;
 String ledState = "off";
+String displayColor = "#000000";
 uint8_t curR = 0;
 uint8_t curG = 0;
 uint8_t curB = 0;
@@ -38,11 +42,50 @@ uint32_t lastButtonChangeMs = 0;
 uint32_t lastTelemetryMs = 0;
 uint32_t lastSensorSampleMs = 0;
 
+String formatHexColor(uint8_t r, uint8_t g, uint8_t b) {
+  char buf[8];
+  snprintf(buf, sizeof(buf), "#%02x%02x%02x", r, g, b);
+  return String(buf);
+}
+
+int hexNibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+  if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+  return -1;
+}
+
+bool parseHexByte(const String& s, int offset, uint8_t& out) {
+  const int hi = hexNibble(s[offset]);
+  const int lo = hexNibble(s[offset + 1]);
+  if (hi < 0 || lo < 0) {
+    return false;
+  }
+  out = static_cast<uint8_t>((hi << 4) | lo);
+  return true;
+}
+
+bool parseUint8Decimal(const String& raw, int& out) {
+  String s = raw;
+  s.trim();
+  if (s.length() == 0) {
+    return false;
+  }
+  for (size_t i = 0; i < s.length(); ++i) {
+    if (s[i] < '0' || s[i] > '9') {
+      return false;
+    }
+  }
+  out = constrain(s.toInt(), 0, 255);
+  return true;
+}
+
 // CYD RGB LED is active-LOW (255 = off, 0 = full brightness).
 void applyRgbHardware(uint8_t r, uint8_t g, uint8_t b) {
   analogWrite(kPinLedRed, 255 - r);
   analogWrite(kPinLedGreen, 255 - g);
   analogWrite(kPinLedBlue, 255 - b);
+  tft.fillScreen(tft.color565(r, g, b));
 }
 
 bool parseRgbColor(const String& rawArg, uint8_t& r, uint8_t& g, uint8_t& b, String& normalized) {
@@ -70,37 +113,73 @@ bool parseRgbColor(const String& rawArg, uint8_t& r, uint8_t& g, uint8_t& b, Str
     r = 0; g = 255; b = 255; normalized = "cyan";
     return true;
   }
-  if (arg == "yellow") {
-    r = 255; g = 255; b = 0; normalized = "yellow";
+  if (arg == "magenta") {
+    r = 255; g = 0; b = 255; normalized = "magenta";
     return true;
   }
-  if (arg == "magenta" || arg == "purple") {
-    r = 255; g = 0; b = 255; normalized = "magenta";
+  if (arg == "yellow") {
+    r = 255; g = 255; b = 0; normalized = "yellow";
     return true;
   }
   if (arg == "white" || arg == "on" || arg == "1") {
     r = 255; g = 255; b = 255; normalized = "white";
     return true;
   }
+  if (arg == "orange") {
+    r = 255; g = 165; b = 0; normalized = "orange";
+    return true;
+  }
+  if (arg == "purple") {
+    r = 128; g = 0; b = 128; normalized = "purple";
+    return true;
+  }
+  if (arg == "pink") {
+    r = 255; g = 105; b = 180; normalized = "pink";
+    return true;
+  }
 
-  // Parse "r,g,b" format (0-255 each).
+  // Parse hex colors: "#rrggbb" or "rrggbb".
+  String hex = arg;
+  if (hex.startsWith("#")) {
+    hex.remove(0, 1);
+  }
+  if (hex.length() == 6) {
+    uint8_t hr = 0, hg = 0, hb = 0;
+    if (parseHexByte(hex, 0, hr) && parseHexByte(hex, 2, hg) && parseHexByte(hex, 4, hb)) {
+      r = hr;
+      g = hg;
+      b = hb;
+      normalized = formatHexColor(r, g, b);
+      return true;
+    }
+  }
+
+  // Parse "r,g,b" format (0-255 each; binary 0/1 triples like "1,0,1" scale 1 -> 255).
   const int c1 = arg.indexOf(',');
   const int c2 = (c1 >= 0) ? arg.indexOf(',', c1 + 1) : -1;
-  if (c1 > 0 && c2 > c1 + 1 && c2 + 1 < static_cast<int>(arg.length())) {
-    const int pr = constrain(arg.substring(0, c1).toInt(), 0, 255);
-    const int pg = constrain(arg.substring(c1 + 1, c2).toInt(), 0, 255);
-    const int pb = constrain(arg.substring(c2 + 1).toInt(), 0, 255);
-    r = static_cast<uint8_t>(pr);
-    g = static_cast<uint8_t>(pg);
-    b = static_cast<uint8_t>(pb);
-    normalized = String(pr) + "," + String(pg) + "," + String(pb);
-    return true;
+  if (c1 > 0 && c2 > c1 + 1 && c2 + 1 < static_cast<int>(arg.length()) &&
+      arg.indexOf(',', c2 + 1) < 0) {
+    int pr = 0, pg = 0, pb = 0;
+    if (parseUint8Decimal(arg.substring(0, c1), pr) &&
+        parseUint8Decimal(arg.substring(c1 + 1, c2), pg) &&
+        parseUint8Decimal(arg.substring(c2 + 1), pb)) {
+      if (pr <= 1 && pg <= 1 && pb <= 1) {
+        pr *= 255;
+        pg *= 255;
+        pb *= 255;
+      }
+      r = static_cast<uint8_t>(pr);
+      g = static_cast<uint8_t>(pg);
+      b = static_cast<uint8_t>(pb);
+      normalized = String(pr) + "," + String(pg) + "," + String(pb);
+      return true;
+    }
   }
 
   return false;
 }
 
-int setLedColor(const String& arg) {
+int setRgbColor(const String& arg) {
   uint8_t r = 0, g = 0, b = 0;
   String normalized;
   if (!parseRgbColor(arg, r, g, b, normalized)) {
@@ -111,8 +190,10 @@ int setLedColor(const String& arg) {
   curG = g;
   curB = b;
   ledState = normalized;
+  displayColor = formatHexColor(curR, curG, curB);
   applyRgbHardware(curR, curG, curB);
   device.setVariable("led_state", ledState);
+  device.setVariable("display_color", displayColor);
   return 1;
 }
 
@@ -164,7 +245,7 @@ void updateBootButton() {
   if (buttonPressed && !longPressHandled && (now - buttonDownAtMs) >= kLongPressMs) {
     longPressHandled = true;
     Serial.println(F("[CYD] BOOT long-press (3s) -> launching Wi-Fi Captive Portal"));
-    setLedColor("magenta");
+    setRgbColor("magenta");
     device.startSetupPortal();
   }
 }
@@ -179,13 +260,20 @@ void setup() {
   pinMode(kPinLedRed, OUTPUT);
   pinMode(kPinLedGreen, OUTPUT);
   pinMode(kPinLedBlue, OUTPUT);
+  pinMode(kPinTftBacklight, OUTPUT);
   pinMode(kPinLdr, INPUT);
   pinMode(kPinBootButton, INPUT_PULLUP);
+  digitalWrite(kPinTftBacklight, HIGH);
+
+  tft.init();
+  tft.setRotation(1);
+  tft.fillScreen(TFT_BLACK);
   applyRgbHardware(0, 0, 0);
 
   // Live cloud variables (synced on device.hello + periodic interval).
   device.variable("light", &lightLevel);
   device.variable("led_state", &ledState);
+  device.variable("display_color", &displayColor);
   device.variable("rssi", []() -> DeviceOSValue {
     return DeviceOSValue(static_cast<int>(device.wifi().rssi()));
   });
@@ -201,7 +289,7 @@ void setup() {
     Serial.print(F("[CYD] fn rgb("));
     Serial.print(arg);
     Serial.println(')');
-    return setLedColor(arg);
+    return setRgbColor(arg);
   });
 
   device.function("blink", [](const String& arg) -> int {
@@ -225,20 +313,20 @@ void setup() {
   // Subscribe to global Event Bus prefix "cyd/".
   device.subscribe("cyd/", [](const DeviceOSEvent& ev) {
     Serial.printf("[CYD] Event %s: %s\n", ev.name.c_str(), ev.data.c_str());
-    if (ev.name == "cyd/led") {
-      setLedColor(String(ev.data.c_str()));
+    if (ev.name == "cyd/led" || ev.name == "cyd/rgb") {
+      setRgbColor(String(ev.data.c_str()));
     }
   });
 
   device.onConnected([]() {
     Serial.println(F("[CYD] Connected to DeviceOS Cloud!"));
-    setLedColor("green");
+    setRgbColor("green");
     device.publish("cyd/online", "ready");
   });
 
   device.onDisconnected([]() {
     Serial.println(F("[CYD] Disconnected from DeviceOS Cloud."));
-    setLedColor("red");
+    setRgbColor("red");
   });
 
   DeviceOSOptions opts;
@@ -250,7 +338,7 @@ void setup() {
   device.begin(opts);
 
   if (device.isPortalActive()) {
-    setLedColor("blue");
+    setRgbColor("blue");
   }
 }
 
@@ -276,7 +364,8 @@ void loop() {
                      ",\"rssi\":" + String(device.wifi().rssi()) +
                      ",\"free_heap\":" + String(ESP.getFreeHeap()) +
                      ",\"uptime_s\":" + String(now / 1000) +
-                     ",\"led\":\"" + ledState + "\"}";
+                     ",\"led\":\"" + ledState +
+                     "\",\"display_color\":\"" + displayColor + "\"}";
     device.publish("cyd/telemetry", payload);
   }
 }
