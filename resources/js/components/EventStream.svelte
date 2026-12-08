@@ -1,4 +1,5 @@
 <script lang="ts">
+    import CloudIcon from '@lucide/svelte/icons/cloud';
     import PauseIcon from '@lucide/svelte/icons/pause';
     import PlayIcon from '@lucide/svelte/icons/play';
     import SearchIcon from '@lucide/svelte/icons/search';
@@ -15,7 +16,14 @@
     import CodeBlock from '@/components/CodeBlock.svelte';
     import Tip from '@/components/Tip.svelte';
     import { publishEvent } from '@/lib/api';
-    import { formatEventPayload, formatEventTime } from '@/lib/format';
+    import {
+        base64ByteLength,
+        formatBytes,
+        formatEventPayload,
+        formatEventTime,
+        isBinaryContentType,
+        isSystemEvent,
+    } from '@/lib/format';
     import type { DeviceEvent } from '@/types/deviceos';
 
     interface Props {
@@ -91,7 +99,20 @@
     });
 
     const selected = $derived(events.find((ev) => keyOf(ev) === selectedKey) ?? null);
-    const selectedPayload = $derived(selected ? formatEventPayload(selected.data) : null);
+    const selectedPayload = $derived(selected ? formatEventPayload(selected.data, selected.content_type) : null);
+    const selectedBinary = $derived(selected !== null && isBinaryContentType(selected.content_type));
+    const selectedImage = $derived(
+        selected !== null && (selected.content_type === 'image/png' || selected.content_type === 'image/jpeg'),
+    );
+
+    const base64PreviewLength = 512;
+
+    function rowData(ev: DeviceEvent): string {
+        if (isBinaryContentType(ev.content_type)) {
+            return `${ev.content_type} · ${formatBytes(base64ByteLength(ev.data))}`;
+        }
+        return ev.data || '—';
+    }
 
     const columns = $derived(
         showDevice
@@ -221,8 +242,22 @@
                             class={`grid h-10 cursor-default items-center gap-4 rounded-none border-b border-line px-3 text-sm data-highlighted:bg-raised data-selected:bg-hover ${columns}`}
                             style={arrivedLive(ev) ? 'animation: row-arrive 900ms var(--ease-out)' : undefined}
                         >
-                            <span class="truncate font-mono text-fg">{ev.name}</span>
-                            <span class="hidden truncate font-mono text-xs text-fg-muted @xl:block">{ev.data || '—'}</span>
+                            {#if isSystemEvent(ev.name)}
+                                <span class="flex min-w-0 items-center gap-1.5 font-mono text-fg-muted" title="Published by Atom">
+                                    <CloudIcon size={12} class="shrink-0 text-fg-subtle" aria-label="System event" />
+                                    <span class="truncate">{ev.name}</span>
+                                </span>
+                            {:else}
+                                <span class="truncate font-mono text-fg">{ev.name}</span>
+                            {/if}
+                            <span
+                                class={[
+                                    'hidden truncate font-mono text-xs @xl:block',
+                                    isBinaryContentType(ev.content_type) ? 'text-fg-subtle' : 'text-fg-muted',
+                                ]}
+                            >
+                                {rowData(ev)}
+                            </span>
                             {#if showDevice}
                                 <span class="hidden truncate text-fg-muted @xl:block">{ev.source_name || 'API'}</span>
                             {/if}
@@ -245,6 +280,12 @@
         <TabsPanel value="inspect" class="p-3">
             {#if selected && selectedPayload}
                 <p class="font-mono text-base break-all text-fg">{selected.name}</p>
+                {#if isSystemEvent(selected.name)}
+                    <p class="mt-1 flex items-center gap-1.5 text-xs text-fg-muted">
+                        <CloudIcon size={12} aria-hidden="true" />
+                        System event, published by Atom
+                    </p>
+                {/if}
                 <dl class="mt-3 grid grid-cols-[5.5rem_minmax(0,1fr)] gap-y-1.5 text-sm">
                     <dt class="text-fg-muted">Published</dt>
                     <dd class="font-mono text-xs leading-5 tabular-nums">{fullTimestamp(selected.published_at)}</dd>
@@ -252,6 +293,14 @@
                     <dd class="truncate">{selected.source_name || 'API'}</dd>
                     <dt class="text-fg-muted">Fleet</dt>
                     <dd class="truncate">{selected.fleet || 'default'}</dd>
+                    <dt class="text-fg-muted">Type</dt>
+                    <dd class="truncate font-mono text-xs leading-5">{selected.content_type || 'text/plain'}</dd>
+                    {#if selectedBinary}
+                        <dt class="text-fg-muted">Size</dt>
+                        <dd class="font-mono text-xs leading-5 tabular-nums">
+                            {formatBytes(base64ByteLength(selected.data))}
+                        </dd>
+                    {/if}
                     <dt class="text-fg-muted">Visibility</dt>
                     <dd>{selected.private ? 'Private' : 'Public'}</dd>
                     {#if selected.ttl_seconds > 0}
@@ -259,10 +308,31 @@
                         <dd class="tabular-nums">{selected.ttl_seconds}s</dd>
                     {/if}
                 </dl>
-                <p class="mt-4 mb-1.5 text-xs font-medium text-fg-muted">
-                    {selectedPayload.isJson ? 'Data (JSON)' : 'Data'}
-                </p>
-                <CodeBlock code={selectedPayload.text} label="Copy data" class="max-h-80" />
+                {#if selectedImage}
+                    <p class="mt-4 mb-1.5 text-xs font-medium text-fg-muted">Image</p>
+                    <div class="flex justify-center rounded-md border border-line bg-chrome p-3">
+                        <img
+                            src={`data:${selected.content_type};base64,${selected.data}`}
+                            alt={`Image data of ${selected.name}`}
+                            class="max-h-60 max-w-full object-contain"
+                        />
+                    </div>
+                {/if}
+                {#if selectedBinary}
+                    <p class="mt-4 mb-1.5 text-xs font-medium text-fg-muted">
+                        Base64{selected.data.length > base64PreviewLength ? ', first 512 characters' : ''}
+                    </p>
+                    <CodeBlock
+                        code={selected.data.slice(0, base64PreviewLength)}
+                        label="Copy preview"
+                        class="max-h-40 [&_pre]:break-all [&_pre]:whitespace-pre-wrap"
+                    />
+                {:else}
+                    <p class="mt-4 mb-1.5 text-xs font-medium text-fg-muted">
+                        {selectedPayload.isJson ? 'Data (JSON)' : 'Data'}
+                    </p>
+                    <CodeBlock code={selectedPayload.text} label="Copy data" class="max-h-80" />
+                {/if}
             {:else}
                 <p class="py-10 text-center text-fg-muted">Select an event to read its payload.</p>
             {/if}

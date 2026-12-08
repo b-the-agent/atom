@@ -10,6 +10,9 @@
         if (status === 'failed') {
             return 'danger';
         }
+        if (status === 'deferred') {
+            return 'warn';
+        }
         return status === 'pending' ? 'idle' : 'busy';
     }
 

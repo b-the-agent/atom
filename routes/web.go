@@ -13,6 +13,7 @@ import (
 	"app/handlers/currentteam"
 	"app/handlers/dashboard"
 	"app/handlers/invitationacceptances"
+	"app/handlers/ledgerpages"
 	"app/handlers/oauthauthorizations"
 	"app/handlers/registrations"
 	"app/handlers/sessions"
@@ -42,6 +43,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		user.Middleware(middleware.ResolveTeam{}).Group(func(team *routing.Router) {
 			team.Get("/", dashboard.Index).Name("dashboard")
 			team.Get("/devices/{device}", dashboard.Show).Name("devices.show")
+			team.Get("/ledgers", ledgerpages.Index).Name("ledgers")
 			team.Get("/settings", settings.Show).Name("settings")
 			team.Get("/cli/login", cliauthorizations.Create).Name("cli-login")
 			team.Post("/cli/login", cliauthorizations.Store).

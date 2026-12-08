@@ -43,10 +43,18 @@ export function formatEventTime(iso: string): string {
     return `${hours}:${minutes}:${seconds}.${millis}`;
 }
 
-export function formatEventPayload(raw: string): { text: string; isJson: boolean } {
+export function formatEventPayload(raw: string, contentType = ''): { text: string; isJson: boolean } {
     const trimmed = raw.trim();
     if (!trimmed) {
         return { text: '(empty)', isJson: false };
+    }
+
+    if (contentType === 'application/json') {
+        try {
+            return { text: JSON.stringify(JSON.parse(trimmed), null, 2), isJson: true };
+        } catch {
+            return { text: raw, isJson: false };
+        }
     }
 
     if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
@@ -153,4 +161,39 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     } catch {
         return false;
     }
+}
+
+export function formatDuration(totalSeconds: number): string {
+    if (!Number.isFinite(totalSeconds) || totalSeconds < 0) {
+        return '—';
+    }
+    const days = Math.floor(totalSeconds / 86400);
+    const hours = Math.floor((totalSeconds % 86400) / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    if (days > 0) {
+        return `${days}d ${hours}h`;
+    }
+    if (hours > 0) {
+        return `${hours}h ${minutes}m`;
+    }
+    if (minutes > 0) {
+        return `${minutes}m ${Math.floor(totalSeconds % 60)}s`;
+    }
+    return `${Math.floor(totalSeconds)}s`;
+}
+
+const binaryContentTypes = new Set(['application/octet-stream', 'image/png', 'image/jpeg']);
+
+export function isBinaryContentType(contentType: string | undefined): boolean {
+    return binaryContentTypes.has(contentType ?? '');
+}
+
+export function base64ByteLength(data: string): number {
+    const clean = data.replace(/\s/g, '');
+    const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+    return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+}
+
+export function isSystemEvent(name: string): boolean {
+    return name.startsWith('atom/');
 }

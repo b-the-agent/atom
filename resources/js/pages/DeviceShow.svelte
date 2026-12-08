@@ -1,16 +1,22 @@
 <script lang="ts">
     import { router } from '@inertiajs/svelte';
+    import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
     import PencilIcon from '@lucide/svelte/icons/pencil';
+    import RainbowIcon from '@lucide/svelte/icons/rainbow';
+    import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
     import Trash2Icon from '@lucide/svelte/icons/trash-2';
     import { createConfirm } from '@ui-sdk/svelte/alert-dialog';
     import { Button } from '@ui-sdk/svelte/button';
+    import { Checkbox, CheckboxIndicator } from '@ui-sdk/svelte/checkbox';
     import { Field, FieldDescription, FieldLabel } from '@ui-sdk/svelte/field';
     import { Input } from '@ui-sdk/svelte/input';
+    import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/svelte/menu';
     import { Progress, ProgressIndicator, ProgressTrack } from '@ui-sdk/svelte/progress';
     import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ui-sdk/svelte/select';
     import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/svelte/tabs';
     import { Textarea } from '@ui-sdk/svelte/textarea';
     import { toast } from '@ui-sdk/svelte/toast';
+    import { Toggle, ToggleIcon } from '@ui-sdk/svelte/toggle';
     import CodeBlock from '@/components/CodeBlock.svelte';
     import ConfirmDialog, { type ConfirmRequest } from '@/components/ConfirmDialog.svelte';
     import CopyButton from '@/components/CopyButton.svelte';
@@ -18,21 +24,46 @@
     import DeviceTelemetry from '@/components/DeviceTelemetry.svelte';
     import EventStream from '@/components/EventStream.svelte';
     import PageHeader from '@/components/PageHeader.svelte';
-    import Status, { otaTone } from '@/components/Status.svelte';
+    import Status, { otaTone, type Tone } from '@/components/Status.svelte';
+    import VitalsPanel from '@/components/VitalsPanel.svelte';
     import AppShell from '@/layouts/AppShell.svelte';
-    import { deleteDevice, invokeDeviceFunction, setDeviceVariable, triggerDeviceOta, updateDevice } from '@/lib/api';
-    import { formatBytes, formatRelativeTime, formatVariableValue, parseVariableInput, shortSha } from '@/lib/format';
+    import {
+        ApiError,
+        deleteDevice,
+        invokeDeviceFunction,
+        listDeviceCommands,
+        listDeviceVitals,
+        readDeviceVariable,
+        requestDeviceVitals,
+        sendDeviceCommand,
+        setDeviceSignal,
+        setDeviceVariable,
+        triggerDeviceOta,
+        updateDevice,
+    } from '@/lib/api';
+    import {
+        formatBytes,
+        formatRelativeTime,
+        formatVariableValue,
+        parseVariableInput,
+        shortSha,
+    } from '@/lib/format';
     import { applyOtaFrame, isOtaActive, otaLabel } from '@/lib/ota';
     import { firmwareMain } from '@/lib/snippets';
     import { TelemetrySocket } from '@/lib/ws';
     import type {
         ConnectionState,
         Device,
+        DeviceCommand,
+        DeviceCommandRecord,
+        DeviceCommandStatus,
         DeviceEvent,
         DeviceShowProps,
+        DeviceVital,
         FirmwareRelease,
         OtaDeployment,
         OtaStatus,
+        VitalsPayload,
     } from '@/types/deviceos';
 
     type Invocation = {
@@ -65,6 +96,20 @@
 
     let selectedReleaseId = $state<string | null>(null);
     let flashing = $state(false);
+    let forceFlash = $state(false);
+
+    let commands = $state<DeviceCommandRecord[]>([]);
+    let vitals = $state<DeviceVital[]>([]);
+    let vitalsLoading = $state(true);
+    let vitalsRefreshing = $state(false);
+    let vitalsTimer: ReturnType<typeof setTimeout> | null = null;
+
+    let signaling = $state(false);
+    let signalPending = $state(false);
+
+    type VariableRead = { cached: boolean; at: string };
+    let variableReads = $state<Record<string, VariableRead>>({});
+    let readingVariable = $state<string | null>(null);
 
     let editing = $state(false);
     let editName = $state('');
@@ -124,17 +169,34 @@
             },
             onPresence: (frame) => {
                 if (frame.device_id === liveDevice.id || frame.uid === liveDevice.uid) {
-                    liveDevice = { ...liveDevice, online: frame.online, last_seen_at: new Date().toISOString() };
+                    liveDevice = {
+                        ...liveDevice,
+                        online: frame.online,
+                        last_seen_at: new Date().toISOString(),
+                        ...(frame.online ? { sleeping_until: null } : {}),
+                    };
+                    if (!frame.online) {
+                        signaling = false;
+                    }
                 }
             },
             onEvent: (event) => {
-                if (streamPaused) {
-                    return;
-                }
                 const fromDevice =
                     event.source_device_id === liveDevice.id ||
                     event.source_name === liveDevice.name ||
                     event.source_name === liveDevice.uid;
+                if (fromDevice && event.name === 'atom/device/diagnostics/update') {
+                    addVital(event);
+                } else if (fromDevice && event.name === 'atom/status/safe-mode') {
+                    liveDevice = { ...liveDevice, safe_mode: true };
+                } else if (fromDevice && event.name === 'atom/device/command') {
+                    applyCommandEvent(event);
+                } else if (fromDevice && event.name === 'atom/device/last_reset') {
+                    liveDevice = { ...liveDevice, last_reset_reason: event.data.split(',')[0].trim() };
+                }
+                if (streamPaused) {
+                    return;
+                }
                 if (fromDevice) {
                     prependEvent(event);
                 }
@@ -173,6 +235,222 @@
         socket?.updateSubscription(prefixFilter);
     });
 
+    $effect(() => {
+        void loadVitals(device.id);
+        return () => {
+            if (vitalsTimer !== null) {
+                clearTimeout(vitalsTimer);
+            }
+        };
+    });
+
+    $effect(() => {
+        void loadCommands(device.id);
+    });
+
+    async function loadCommands(deviceId: number) {
+        try {
+            commands = await listDeviceCommands(deviceId);
+        } catch {
+            // Without the history the State panel only shows commands sent from this page.
+        }
+    }
+
+    const commandNames: Record<DeviceCommand, string> = {
+        reset: 'Reset',
+        safe_mode: 'Safe mode',
+        factory_reset: 'Factory reset',
+        setup: 'Setup portal',
+        vitals: 'Vitals',
+    };
+
+    function applyCommandEvent(event: DeviceEvent) {
+        let record: DeviceCommandRecord;
+        try {
+            record = JSON.parse(event.data) as DeviceCommandRecord;
+        } catch {
+            return;
+        }
+        const known = commands.some((c) => c.command_id === record.command_id);
+        commands = known
+            ? commands.map((c) => (c.command_id === record.command_id ? record : c))
+            : [record, ...commands];
+
+        // Vitals requests answer every refresh; the vitals panel already shows their result.
+        if (record.command === 'vitals') {
+            return;
+        }
+        const name = commandNames[record.command];
+        if (record.status === 'deferred') {
+            toast.warning(`${name} is waiting on ${liveDevice.name}`, {
+                description: sentence(record.error) || 'The device will run it once it allows it.',
+            });
+        } else if (record.status === 'failed' || record.status === 'unsupported') {
+            toast.error(`${name} did not run on ${liveDevice.name}`, {
+                description: sentence(record.error) || undefined,
+            });
+        }
+    }
+
+    // Devices report reasons in lower case, as in "resets are disabled on the device".
+    function sentence(text: string): string {
+        return text ? text[0].toUpperCase() + text.slice(1) : text;
+    }
+
+    // The State panel shows a command until it finishes, and a failure for ten minutes after.
+    const shownCommand = $derived.by(() => {
+        const latest = commands.find((c) => c.command !== 'vitals');
+        if (!latest || latest.status === 'done') {
+            return null;
+        }
+        if (latest.status === 'sent' || latest.status === 'deferred') {
+            return latest;
+        }
+        const age = Date.now() - new Date(latest.updated_at).getTime();
+        return age < 10 * 60 * 1000 ? latest : null;
+    });
+
+    const commandStatusLabels: Record<DeviceCommandStatus, string> = {
+        sent: 'sent',
+        deferred: 'waiting',
+        done: 'done',
+        failed: 'failed',
+        unsupported: 'not supported',
+    };
+
+    const commandTones: Record<DeviceCommandStatus, Tone> = {
+        sent: 'busy',
+        deferred: 'warn',
+        done: 'live',
+        failed: 'danger',
+        unsupported: 'danger',
+    };
+
+    async function loadVitals(deviceId: number) {
+        try {
+            vitals = await listDeviceVitals(deviceId, 50);
+        } catch {
+            // The panel shows its empty state; the page is still usable.
+        } finally {
+            vitalsLoading = false;
+        }
+    }
+
+    function addVital(event: DeviceEvent) {
+        let payload: VitalsPayload;
+        try {
+            payload = JSON.parse(event.data) as VitalsPayload;
+        } catch {
+            return;
+        }
+        vitals = [
+            { id: -event.id, device_id: liveDevice.id, payload, created_at: event.published_at },
+            ...vitals,
+        ].slice(0, 50);
+        vitalsRefreshing = false;
+        if (vitalsTimer !== null) {
+            clearTimeout(vitalsTimer);
+            vitalsTimer = null;
+        }
+    }
+
+    // The diagnostics event can miss a filtered socket, so re-read the stored rows shortly after asking.
+    async function refreshVitals() {
+        vitalsRefreshing = true;
+        try {
+            await requestDeviceVitals(liveDevice.id);
+            vitalsTimer = setTimeout(() => {
+                vitalsTimer = null;
+                void loadVitals(liveDevice.id).then(() => (vitalsRefreshing = false));
+            }, 3000);
+        } catch (err) {
+            vitalsRefreshing = false;
+            toast.error('Vitals were not requested', { description: failureReason(err) });
+        }
+    }
+
+    function failureReason(err: unknown): string {
+        if (err instanceof ApiError && err.status === 503) {
+            return `${liveDevice.name} is offline. Try again once it reconnects.`;
+        }
+        return err instanceof Error ? err.message : 'The server did not accept the request.';
+    }
+
+    async function toggleSignal(next: boolean) {
+        signalPending = true;
+        try {
+            await setDeviceSignal(liveDevice.id, next);
+            signaling = next;
+            toast.success(next ? `${liveDevice.name} is signaling` : `${liveDevice.name} stopped signaling`);
+        } catch (err) {
+            toast.error('Signal was not sent', { description: failureReason(err) });
+        } finally {
+            signalPending = false;
+        }
+    }
+
+    const commandConfirmations: Partial<Record<DeviceCommand, () => ConfirmRequest>> = {
+        safe_mode: () => ({
+            title: `Restart ${liveDevice.name} in safe mode?`,
+            description:
+                'The device restarts without running its application. It stays connected for updates and commands until its next normal reset.',
+            action: 'Enter safe mode',
+        }),
+        factory_reset: () => ({
+            title: `Factory reset ${liveDevice.name}?`,
+            description:
+                'The device clears its saved Wi-Fi and cloud credentials, then restarts. It cannot reconnect until it is set up again.',
+            action: 'Factory reset',
+            destructive: true,
+        }),
+    };
+
+
+    async function runCommand(command: DeviceCommand) {
+        const request = commandConfirmations[command]?.();
+        if (request && !(await confirm(request))) {
+            return;
+        }
+        try {
+            const sent = await sendDeviceCommand(liveDevice.id, command);
+            if (!commands.some((c) => c.command_id === sent.command_id)) {
+                const now = new Date().toISOString();
+                commands = [
+                    {
+                        id: 0,
+                        device_id: liveDevice.id,
+                        command_id: sent.command_id,
+                        command,
+                        status: sent.status,
+                        error: '',
+                        completed_at: null,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                    ...commands,
+                ];
+            }
+            toast.success(`Sent ${commandNames[command].toLowerCase()} to ${liveDevice.name}`);
+        } catch (err) {
+            toast.error('Command was not sent', { description: failureReason(err) });
+        }
+    }
+
+    async function readVariable(key: string) {
+        readingVariable = key;
+        try {
+            const res = await readDeviceVariable(liveDevice.id, key);
+            liveVariables = { ...liveVariables, [key]: res.value };
+            variableReads = { ...variableReads, [key]: { cached: res.cached, at: new Date().toISOString() } };
+        } catch (err) {
+            toast.error(`Could not read ${key}`, {
+                description: err instanceof Error ? err.message : 'The server did not answer.',
+            });
+        } finally {
+            readingVariable = null;
+        }
+    }
+
     function prependEvent(event: DeviceEvent) {
         if (liveEvents.some((e) => e.id === event.id && e.published_at === event.published_at)) {
             return;
@@ -199,6 +477,18 @@
     const variableEntries = $derived(Object.entries(liveVariables).sort(([a], [b]) => a.localeCompare(b)));
     const metadataEntries = $derived(Object.entries(liveDevice.metadata ?? {}));
     const declaredFunctions = $derived(liveDevice.functions ?? []);
+
+    const asleepUntil = $derived.by(() => {
+        if (liveDevice.online || !liveDevice.sleeping_until) {
+            return null;
+        }
+        const until = new Date(liveDevice.sleeping_until);
+        return until.getTime() > Date.now() ? until : null;
+    });
+
+    function humanize(reason: string): string {
+        return reason ? reason.replaceAll('_', ' ').replace(/^./, (c) => c.toUpperCase()) : '—';
+    }
     const origin = $derived(typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000');
 
     const otaStages: { key: OtaStatus; label: string }[] = [
@@ -211,6 +501,7 @@
     const stageRank: Record<OtaStatus, number> = {
         failed: -1,
         pending: 0,
+        deferred: 0,
         downloading: 1,
         flashing: 2,
         rebooting: 3,
@@ -260,12 +551,10 @@ atom.subscribe('', (event) => {
 
         flashing = true;
         try {
-            const res = await triggerDeviceOta(liveDevice.id, releaseId);
-            if (res.deployment) {
-                liveDeployments = [res.deployment, ...liveDeployments.filter((d) => d.id !== res.deployment.id)].slice(
-                    0,
-                    25,
-                );
+            const res = await triggerDeviceOta(liveDevice.id, releaseId, forceFlash);
+            // A device can answer (for example with deferred) before this response arrives; keep its newer status.
+            if (res.deployment && !liveDeployments.some((d) => d.id === res.deployment.id)) {
+                liveDeployments = [res.deployment, ...liveDeployments].slice(0, 25);
             }
             const release = releaseById.get(releaseId);
             const version = release ? `v${release.version}` : 'the release';
@@ -421,7 +710,43 @@ atom.subscribe('', (event) => {
     {connectionState}
 >
     <PageHeader title={liveDevice.name || 'Device'}>
+        {#snippet meta()}
+            {#if !liveDevice.online}
+                <span id="offline-hint">Signal and commands need the device online.</span>
+            {/if}
+        {/snippet}
         {#snippet actions()}
+            <Toggle
+                pressed={signaling}
+                onPressedChange={(next, details) => {
+                    details.cancel();
+                    void toggleSignal(next);
+                }}
+                disabled={!liveDevice.online || signalPending}
+                focusableWhenDisabled
+                aria-describedby={liveDevice.online ? undefined : 'offline-hint'}
+            >
+                <ToggleIcon><RainbowIcon /></ToggleIcon>
+                Signal
+            </Toggle>
+            <!-- Not returning the promise: the menu closes before the confirmation opens. -->
+            <Menu onAction={(value) => void runCommand(value as DeviceCommand)}>
+                <MenuTrigger
+                    disabled={!liveDevice.online}
+                    focusableWhenDisabled
+                    aria-describedby={liveDevice.online ? undefined : 'offline-hint'}
+                >
+                    Commands
+                    <ChevronDownIcon aria-hidden="true" />
+                </MenuTrigger>
+                <MenuContent align="end" class="w-56">
+                    <MenuItem value="reset">Reset</MenuItem>
+                    <MenuItem value="safe_mode">Safe mode…</MenuItem>
+                    <MenuItem value="setup">Open setup portal</MenuItem>
+                    <MenuSeparator />
+                    <MenuItem value="factory_reset" destructive>Factory reset…</MenuItem>
+                </MenuContent>
+            </Menu>
             <Button onclick={() => (editing = !editing)} aria-pressed={editing}>
                 <PencilIcon aria-hidden="true" />
                 Edit
@@ -491,17 +816,52 @@ atom.subscribe('', (event) => {
                 <h2 id="state-heading" class="panel-title mb-3">State</h2>
                 <dl class="grid grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-y-2">
                     <dt class="text-fg-muted">Status</dt>
-                    <dd>
+                    <dd class="flex flex-wrap items-center gap-2">
                         <Status tone={liveDevice.online ? 'live' : 'idle'} pulse>
-                            {liveDevice.online ? 'Online' : 'Offline'}
+                            {liveDevice.online ? 'Online' : asleepUntil ? 'Asleep' : 'Offline'}
                         </Status>
+                        {#if liveDevice.safe_mode}
+                            <span class="rounded-sm border border-warn/50 px-1.5 text-xs leading-5 text-warn">
+                                Safe mode
+                            </span>
+                        {/if}
                     </dd>
+                    {#if asleepUntil}
+                        <dt class="text-fg-muted">Asleep until</dt>
+                        <dd class="truncate font-mono text-xs leading-5" title={asleepUntil.toLocaleString()}>
+                            {asleepUntil.toDateString() === new Date().toDateString()
+                                ? asleepUntil.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+                                : asleepUntil.toLocaleString(undefined, {
+                                      month: 'short',
+                                      day: 'numeric',
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                  })}
+                        </dd>
+                    {/if}
                     <dt class="text-fg-muted">Last seen</dt>
                     <dd class="truncate" title={formatDate(liveDevice.last_seen_at)}>
                         {liveDevice.online ? 'Connected now' : formatRelativeTime(liveDevice.last_seen_at)}
                     </dd>
                     <dt class="text-fg-muted">Firmware</dt>
                     <dd class="font-mono text-xs">v{liveDevice.firmware_version || '0.0.0'}</dd>
+                    <dt class="text-fg-muted">Last reset</dt>
+                    <dd class="truncate">{humanize(liveDevice.last_reset_reason)}</dd>
+                    {#if liveDevice.last_disconnect_reason}
+                        <dt class="text-fg-muted">Disconnect</dt>
+                        <dd class="truncate">{humanize(liveDevice.last_disconnect_reason)}</dd>
+                    {/if}
+                    {#if shownCommand}
+                        <dt class="text-fg-muted">Command</dt>
+                        <dd class="min-w-0">
+                            <Status tone={commandTones[shownCommand.status]}>
+                                {commandNames[shownCommand.command]} {commandStatusLabels[shownCommand.status]}
+                            </Status>
+                            {#if shownCommand.error}
+                                <p class="mt-0.5 text-xs text-pretty text-fg-muted">{sentence(shownCommand.error)}</p>
+                            {/if}
+                        </dd>
+                    {/if}
                     {#if latestDeployment && latestDeployment.status !== 'succeeded'}
                         <dt class="text-fg-muted">Update</dt>
                         <dd>
@@ -516,7 +876,7 @@ atom.subscribe('', (event) => {
                 </dl>
             </section>
 
-            <section aria-labelledby="metadata-heading" class="sm:col-span-2 xl:col-span-1">
+            <section aria-labelledby="metadata-heading">
                 <h2 id="metadata-heading" class="panel-title mb-3">Metadata</h2>
                 {#if metadataEntries.length === 0}
                     <p class="text-fg-muted">
@@ -533,6 +893,14 @@ atom.subscribe('', (event) => {
             </section>
         </div>
     {/if}
+
+    <VitalsPanel
+        {vitals}
+        loading={vitalsLoading}
+        refreshing={vitalsRefreshing}
+        online={liveDevice.online}
+        onRefresh={() => void refreshVitals()}
+    />
 
     <div class="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_23rem]">
         <Tabs defaultValue="events" class="min-w-0">
@@ -600,6 +968,15 @@ atom.subscribe('', (event) => {
                         >
                             {flashing ? 'Sending…' : 'Flash device'}
                         </Button>
+                        <label class="basis-full items-start">
+                            <Checkbox bind:checked={forceFlash} class="mt-0.5"><CheckboxIndicator /></Checkbox>
+                            <span>
+                                Force
+                                <span class="block text-xs text-fg-muted">
+                                    Install even if the device has updates disabled
+                                </span>
+                            </span>
+                        </label>
                     </form>
 
                     {#if chosenRelease}
@@ -686,6 +1063,8 @@ atom.subscribe('', (event) => {
                                                     <span class="text-danger">{dep.error_message}</span>
                                                 {:else if dep.status === 'pending'}
                                                     Waiting for the device
+                                                {:else if dep.status === 'deferred'}
+                                                    Waiting for the device to enable updates
                                                 {:else if isOtaActive(dep.status)}
                                                     {Math.round(dep.progress)}%
                                                 {:else}
@@ -738,23 +1117,68 @@ atom.subscribe('', (event) => {
                 {#if variableEntries.length === 0}
                     <p class="px-4 py-5 text-fg-muted">This device has not reported any variables.</p>
                 {:else}
-                    <ul>
-                        {#each variableEntries as [key, value] (key)}
-                            <li class="flex items-baseline justify-between gap-4 border-b border-line px-4 py-2">
-                                <button
-                                    type="button"
-                                    class="shrink-0 cursor-pointer font-mono text-xs text-fg underline-offset-4 hover:underline"
-                                    title="Edit this variable"
-                                    onclick={() => editVariable(key, value)}
-                                >
-                                    {key}
-                                </button>
-                                <span class="min-w-0 text-end font-mono text-xs break-all whitespace-pre-wrap text-fg-muted">
-                                    {formatVariableValue(value)}
-                                </span>
-                            </li>
-                        {/each}
-                    </ul>
+                    <div class="scroll-thin overflow-x-auto">
+                        <table class="data-table table-fixed">
+                            <thead>
+                                <tr>
+                                    <th class="w-[34%]">Name</th>
+                                    <th class="w-16">Type</th>
+                                    <th>Value</th>
+                                    <th class="w-10"><span class="sr-only">Read live</span></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {#each variableEntries as [key, value] (key)}
+                                    {@const read = variableReads[key]}
+                                    <tr>
+                                        <td class="truncate">
+                                            <button
+                                                type="button"
+                                                class="max-w-full cursor-pointer truncate font-mono text-xs text-fg underline-offset-4 hover:underline"
+                                                title="Edit this variable"
+                                                onclick={() => editVariable(key, value)}
+                                            >
+                                                {key}
+                                            </button>
+                                        </td>
+                                        <td class="font-mono text-xs text-fg-subtle">
+                                            {liveDevice.variable_types?.[key] ?? '—'}
+                                        </td>
+                                        <td class="font-mono text-xs text-fg-muted">
+                                            <div class="flex min-w-0 items-baseline gap-1.5">
+                                                <span class="truncate" title={formatVariableValue(value)}>
+                                                    {formatVariableValue(value)}
+                                                </span>
+                                                {#if read}
+                                                    <span
+                                                        class={['shrink-0 font-sans', read.cached ? 'text-warn' : 'text-fg-subtle']}
+                                                        title={read.cached
+                                                            ? 'The device did not answer, so this is the last value it reported'
+                                                            : `Read from the device at ${new Date(read.at).toLocaleTimeString()}`}
+                                                    >
+                                                        {read.cached ? 'cached' : 'live'}
+                                                    </span>
+                                                {/if}
+                                            </div>
+                                        </td>
+                                        <td class="px-1!">
+                                            <Button
+                                                data-variant="ghost"
+                                                data-size="sm"
+                                                aria-label={`Read ${key} from the device`}
+                                                title={`Read ${key} from the device`}
+                                                disabled={readingVariable !== null}
+                                                focusableWhenDisabled
+                                                onclick={() => void readVariable(key)}
+                                            >
+                                                <RefreshCwIcon aria-hidden="true" class={readingVariable === key ? 'animate-spin' : ''} />
+                                            </Button>
+                                        </td>
+                                    </tr>
+                                {/each}
+                            </tbody>
+                        </table>
+                    </div>
                 {/if}
                 <form onsubmit={setVariable} class="flex flex-col gap-2 p-4">
                     <div class="flex gap-2">

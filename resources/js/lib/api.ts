@@ -1,5 +1,14 @@
 import type {
     CreateDeviceInput,
+    CreateLedgerInput,
+    DeviceCommand,
+    DeviceCommandRecord,
+    DeviceCommandStatus,
+    DeviceVital,
+    Ledger,
+    LedgerInstance,
+    LedgerSetMode,
+    VariableReadResponse,
     CreateDeviceResponse,
     CreateTokenInput,
     CreateTokenResponse,
@@ -17,7 +26,7 @@ import type {
 } from '@/types/deviceos';
 import { currentTeamId, xsrfToken } from '@/lib/session';
 
-class ApiError extends Error {
+export class ApiError extends Error {
     status: number;
 
     constructor(message: string, status: number) {
@@ -185,10 +194,14 @@ export async function deleteFirmwareRelease(releaseId: number): Promise<void> {
     });
 }
 
-export async function triggerDeviceOta(deviceId: number, releaseId: number): Promise<TriggerDeviceOtaResponse> {
+export async function triggerDeviceOta(
+    deviceId: number,
+    releaseId: number,
+    force = false,
+): Promise<TriggerDeviceOtaResponse> {
     return requestJson<TriggerDeviceOtaResponse>(`/api/v1/devices/${deviceId}/ota`, {
         method: 'POST',
-        body: JSON.stringify({ release_id: releaseId }),
+        body: JSON.stringify({ release_id: releaseId, force }),
     });
 }
 
@@ -208,6 +221,90 @@ export async function createToken(input: CreateTokenInput): Promise<CreateTokenR
 
 export async function deleteToken(tokenId: number): Promise<void> {
     await requestJson<void>(`/api/v1/tokens/${tokenId}`, {
+        method: 'DELETE',
+    });
+}
+
+export async function readDeviceVariable(deviceId: number, key: string): Promise<VariableReadResponse> {
+    return requestJson<VariableReadResponse>(`/api/v1/devices/${deviceId}/variables/${encodeURIComponent(key)}`);
+}
+
+export async function setDeviceSignal(deviceId: number, signal: boolean): Promise<void> {
+    await requestJson<void>(`/api/v1/devices/${deviceId}/signal`, {
+        method: 'PUT',
+        body: JSON.stringify({ signal }),
+    });
+}
+
+export async function sendDeviceCommand(
+    deviceId: number,
+    command: DeviceCommand,
+): Promise<{ command_id: string; status: DeviceCommandStatus }> {
+    return await requestJson<{ command_id: string; status: DeviceCommandStatus }>(
+        `/api/v1/devices/${deviceId}/commands`,
+        {
+            method: 'POST',
+            body: JSON.stringify({ command }),
+        },
+    );
+}
+
+export async function listDeviceCommands(deviceId: number): Promise<DeviceCommandRecord[]> {
+    const res = await requestJson<{ commands: DeviceCommandRecord[] }>(`/api/v1/devices/${deviceId}/commands`);
+    return res.commands ?? [];
+}
+
+export async function listDeviceVitals(deviceId: number, limit = 50): Promise<DeviceVital[]> {
+    const res = await requestJson<{ vitals: DeviceVital[] }>(`/api/v1/devices/${deviceId}/vitals?limit=${limit}`);
+    return res.vitals ?? [];
+}
+
+export async function requestDeviceVitals(deviceId: number): Promise<void> {
+    await requestJson<void>(`/api/v1/devices/${deviceId}/vitals`, { method: 'POST' });
+}
+
+export async function listLedgers(): Promise<Ledger[]> {
+    const res = await requestJson<{ ledgers: Ledger[] }>('/api/v1/ledgers');
+    return res.ledgers ?? [];
+}
+
+export async function createLedger(input: CreateLedgerInput): Promise<Ledger> {
+    const res = await requestJson<{ ledger: Ledger }>('/api/v1/ledgers', {
+        method: 'POST',
+        body: JSON.stringify(input),
+    });
+    return res.ledger;
+}
+
+export async function deleteLedger(name: string): Promise<void> {
+    await requestJson<void>(`/api/v1/ledgers/${encodeURIComponent(name)}`, { method: 'DELETE' });
+}
+
+export async function listLedgerInstances(name: string): Promise<LedgerInstance[]> {
+    const res = await requestJson<{ instances: LedgerInstance[] }>(
+        `/api/v1/ledgers/${encodeURIComponent(name)}/instances`,
+    );
+    return res.instances ?? [];
+}
+
+export async function putLedgerInstance(
+    name: string,
+    scope: string,
+    data: Record<string, unknown>,
+    setMode: LedgerSetMode,
+): Promise<LedgerInstance> {
+    const res = await requestJson<{ instance: LedgerInstance }>(
+        `/api/v1/ledgers/${encodeURIComponent(name)}/instances/${encodeURIComponent(scope)}`,
+        {
+            method: 'PUT',
+            body: JSON.stringify({ data, set_mode: setMode }),
+        },
+    );
+    return res.instance;
+}
+
+export async function deleteLedgerInstance(name: string, scope: string): Promise<void> {
+    await requestJson<void>(`/api/v1/ledgers/${encodeURIComponent(name)}/instances/${encodeURIComponent(scope)}`, {
         method: 'DELETE',
     });
 }

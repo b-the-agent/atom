@@ -9,17 +9,25 @@ export type Device = {
     last_seen_at: string | null;
     functions: string[];
     variables: Record<string, unknown>;
+    variable_types: Record<string, VariableType>;
     metadata: Record<string, unknown>;
     info: Record<string, unknown>;
     info_updated_at: string | null;
+    last_reset_reason: string;
+    safe_mode: boolean;
+    last_disconnect_reason: string;
+    sleeping_until: string | null;
     created_at: string;
     updated_at: string;
 };
+
+export type VariableType = 'bool' | 'int' | 'double' | 'string';
 
 export type DeviceEvent = {
     id: number;
     name: string;
     data: string;
+    content_type: string;
     source_device_id: number | null;
     source_name: string;
     fleet: string;
@@ -42,7 +50,7 @@ export type FirmwareRelease = {
     updated_at: string;
 };
 
-export type OtaStatus = 'pending' | 'downloading' | 'flashing' | 'rebooting' | 'succeeded' | 'failed';
+export type OtaStatus = 'pending' | 'deferred' | 'downloading' | 'flashing' | 'rebooting' | 'succeeded' | 'failed';
 
 export type OtaDeployment = {
     id: number;
@@ -51,6 +59,7 @@ export type OtaDeployment = {
     device_id: number;
     status: OtaStatus;
     progress: number;
+    force?: boolean;
     error_message: string;
     started_at: string | null;
     completed_at: string | null;
@@ -121,6 +130,7 @@ export type TriggerDeviceOtaResponse = {
 export type RolloutFleetOtaInput = {
     release_id: number;
     online_only: boolean;
+    force?: boolean;
 };
 
 export type RolloutFleetOtaResponse = {
@@ -162,6 +172,105 @@ export type FunctionCallResponse = {
     name: string;
     return_value: number | string | boolean | Record<string, unknown> | null;
     error?: string;
+};
+
+export type VariableReadResponse = {
+    key: string;
+    value: unknown;
+    cached: boolean;
+};
+
+export type DeviceCommand = 'reset' | 'safe_mode' | 'factory_reset' | 'setup' | 'vitals';
+
+/** `sent` until the device answers; `deferred` while it waits, for example with resets disabled. */
+export type DeviceCommandStatus = 'sent' | 'deferred' | 'done' | 'failed' | 'unsupported';
+
+export type DeviceCommandRecord = {
+    id: number;
+    device_id: number;
+    command_id: string;
+    command: DeviceCommand;
+    status: DeviceCommandStatus;
+    error: string;
+    completed_at: string | null;
+    created_at: string;
+    updated_at: string;
+};
+
+/** Particle's diagnostics layout; a device may leave out any key. */
+export type DeviceVitals = {
+    system?: {
+        uptime?: number;
+        memory?: { total?: number; used?: number; free?: number };
+        reset_reason?: string;
+        loop_max_ms?: number;
+    };
+    network?: {
+        signal?: { at?: string; rssi?: number; strength?: number; quality?: number };
+        connection?: { status?: string; attempts?: number; disconnects?: number };
+        ip?: { address?: string; gateway?: string };
+        ssid?: string;
+    };
+    cloud?: {
+        connection?: { status?: string; attempts?: number; disconnects?: number };
+        coap?: { round_trip?: number };
+        publishes?: { sent?: number; rate_limited?: number };
+    };
+    power?: { source?: string; battery?: { charge?: number; state?: string } };
+};
+
+export type VitalsPayload = {
+    device?: DeviceVitals;
+    service?: { cloud?: { uptime?: number; publish?: { sent?: number } } };
+};
+
+export type DeviceVital = {
+    id: number;
+    device_id: number;
+    payload: VitalsPayload;
+    created_at: string;
+};
+
+export type LedgerScope = 'device' | 'fleet' | 'team';
+
+export type LedgerDirection = 'cloud_to_device' | 'device_to_cloud';
+
+export type Ledger = {
+    id: number;
+    name: string;
+    description: string;
+    scope: LedgerScope;
+    direction: LedgerDirection;
+    created_at: string;
+    updated_at: string;
+};
+
+export type LedgerInstance = {
+    id: number;
+    ledger_id: number;
+    scope: string;
+    data: Record<string, unknown>;
+    updated_by: string;
+    created_at: string;
+    updated_at: string;
+};
+
+export type CreateLedgerInput = {
+    name: string;
+    description: string;
+    scope: LedgerScope;
+    direction: LedgerDirection;
+};
+
+export type LedgerSetMode = 'replace' | 'merge';
+
+export type LedgerDevice = Pick<Device, 'id' | 'uid' | 'name' | 'fleet'>;
+
+export type LedgersProps = {
+    ledgers: Ledger[];
+    devices: LedgerDevice[];
+    fleets: string[];
+    canManage: boolean;
 };
 
 export type DashboardProps = {

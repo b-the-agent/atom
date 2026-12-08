@@ -104,3 +104,38 @@ func TestTheDeviceShowPageRenders(t *testing.T) {
 	_, stranger := newTeam(t, client.Context())
 	client.ActingAs(&stranger).Get(fmt.Sprintf("/devices/%d", device.ID)).AssertNotFound()
 }
+
+func TestTheLedgersPageRenders(t *testing.T) {
+	client := tests.New(t)
+	team, owner := newTeam(t, client.Context())
+	other, _ := newTeam(t, client.Context())
+
+	for _, ledger := range []models.Ledger{
+		{TeamID: team.ID, Name: "config", Scope: models.LedgerScopeFleet, Direction: models.LedgerCloudToDevice},
+		{TeamID: other.ID, Name: "secret", Scope: models.LedgerScopeTeam, Direction: models.LedgerCloudToDevice},
+	} {
+		if err := model.Create(client.Context(), &ledger); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	client.Get("/ledgers").AssertRedirect("/login")
+
+	page := extractInertiaPage(t, client.ActingAs(&owner).Get("/ledgers").AssertOK().Body)
+	if page.Component != "Ledgers" {
+		t.Fatalf("expected Inertia component Ledgers, got %q", page.Component)
+	}
+	ledgers, _ := page.Props["ledgers"].([]any)
+	if len(ledgers) != 1 || ledgers[0].(map[string]any)["name"] != "config" {
+		t.Fatalf("expected only the team's own ledger, got %v", page.Props["ledgers"])
+	}
+	if page.Props["canManage"] != true {
+		t.Errorf("expected the owner to manage ledgers, got %v", page.Props["canManage"])
+	}
+
+	member := newMember(t, client.Context(), team, models.RoleMember)
+	page = extractInertiaPage(t, client.ActingAs(&member).Get("/ledgers").AssertOK().Body)
+	if page.Props["canManage"] != false {
+		t.Errorf("expected a member not to manage ledgers, got %v", page.Props["canManage"])
+	}
+}

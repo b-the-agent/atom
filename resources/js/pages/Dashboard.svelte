@@ -69,6 +69,7 @@
     let registerOpen = $state(false);
     let uploadOpen = $state(false);
     let rolloutOnlineOnly = $state(true);
+    let rolloutForce = $state(false);
     let rollingOutReleaseId = $state<number | null>(null);
     let socket: TelemetrySocket | null = null;
 
@@ -249,6 +250,7 @@
             const res = await rolloutFleetOta(fleet, {
                 release_id: release.id,
                 online_only: rolloutOnlineOnly,
+                force: rolloutForce,
             });
             const incoming = res.deployments ?? [];
             if (incoming.length) {
@@ -415,6 +417,8 @@
                                                 ? 'Update pending'
                                                 : `${otaLabel(ota.status)} ${Math.round(ota.progress)}%`}
                                         </span>
+                                    {:else if ota?.status === 'deferred'}
+                                        <span class="ms-2 text-xs text-warn">Update deferred</span>
                                     {:else if ota?.status === 'failed'}
                                         <span class="ms-2 text-xs text-danger">Update failed</span>
                                     {/if}
@@ -633,6 +637,8 @@
                                 <td>
                                     {#if dep.status === 'pending'}
                                         <span class="text-fg-muted">Waiting for the device</span>
+                                    {:else if dep.status === 'deferred'}
+                                        <span class="text-fg-muted">Waiting for the device to enable updates</span>
                                     {:else if active}
                                         <div class="flex items-center gap-3">
                                             <Progress
@@ -693,6 +699,13 @@
             <label>
                 <Switch bind:checked={rolloutOnlineOnly}><SwitchThumb /></Switch>
                 Only devices that are online now
+            </label>
+            <label class="items-start">
+                <Switch bind:checked={rolloutForce} class="mt-0.5"><SwitchThumb /></Switch>
+                <span>
+                    Force
+                    <span class="block text-xs text-fg-muted">Install even if the device has updates disabled</span>
+                </span>
             </label>
             <div class="flex justify-end gap-2">
                 <AlertDialogClose>Cancel</AlertDialogClose>

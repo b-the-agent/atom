@@ -7,6 +7,7 @@
 <script lang="ts">
     import { inertia, page, router } from '@inertiajs/svelte';
     import ActivityIcon from '@lucide/svelte/icons/activity';
+    import BookOpenTextIcon from '@lucide/svelte/icons/book-open-text';
     import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
     import CpuIcon from '@lucide/svelte/icons/cpu';
     import PackageIcon from '@lucide/svelte/icons/package';
@@ -20,7 +21,7 @@
     import type { Auth, ConnectionState } from '@/types/deviceos';
 
     interface Props {
-        active: Section | 'settings';
+        active: NavId | 'settings';
         crumbs: Crumb[];
         /** Pages without a live socket leave this out and the indicator is hidden. */
         connectionState?: ConnectionState;
@@ -32,10 +33,14 @@
 
     let { active, crumbs, connectionState, samePage = false, scope, children }: Props = $props();
 
-    const sections: { id: Section; label: string; icon: Component }[] = [
+    // Ledgers is its own page; the other sections are parts of the dashboard.
+    type NavId = Section | 'ledgers';
+
+    const sections: { id: NavId; label: string; icon: Component; page?: string }[] = [
         { id: 'devices', label: 'Devices', icon: CpuIcon },
         { id: 'events', label: 'Events', icon: ActivityIcon },
         { id: 'firmware', label: 'Firmware', icon: PackageIcon },
+        { id: 'ledgers', label: 'Ledgers', icon: BookOpenTextIcon, page: '/ledgers' },
     ];
 
     const signedIn = $derived(Boolean((page.props.auth as Auth | undefined)?.user));
@@ -49,12 +54,17 @@
         }
     });
 
-    function sectionHref(id: Section): string {
+    function sectionHref(id: NavId): string {
+        const page = sections.find((s) => s.id === id)?.page;
+        if (page) {
+            return page;
+        }
         return samePage ? `#${id}` : `/#${id}`;
     }
 
-    function visitSection(event: MouseEvent, id: Section) {
-        if (samePage || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) {
+    function visitSection(event: MouseEvent, id: NavId) {
+        const isPage = Boolean(sections.find((s) => s.id === id)?.page);
+        if ((samePage && !isPage) || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) {
             return;
         }
         event.preventDefault();
@@ -165,7 +175,7 @@
                         active === item.id ? 'border-fg text-fg' : 'border-transparent text-fg-muted',
                     ]}
                 >
-                    <item.icon size={16} strokeWidth={1.75} aria-hidden="true" />
+                    <item.icon size={16} strokeWidth={1.75} aria-hidden="true" class="max-[420px]:hidden" />
                     {item.label}
                 </a>
             {/each}
@@ -180,7 +190,7 @@
                     ]}
                 >
                     <SettingsIcon size={16} strokeWidth={1.75} aria-hidden="true" />
-                    Settings
+                    <span class="max-[420px]:sr-only">Settings</span>
                 </a>
             {/if}
         </nav>
