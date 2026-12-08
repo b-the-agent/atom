@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/cliauthorizations"
 	"app/handlers/currentteam"
 	"app/handlers/dashboard"
 	"app/handlers/invitationacceptances"
@@ -41,6 +42,9 @@ func Web(route *routing.Router, cfg *config.Config) {
 			team.Get("/", dashboard.Index).Name("dashboard")
 			team.Get("/devices/{device}", dashboard.Show).Name("devices.show")
 			team.Get("/settings", settings.Show).Name("settings")
+			team.Get("/cli/login", cliauthorizations.Create).Name("cli-login")
+			team.Post("/cli/login", cliauthorizations.Store).
+				Middleware(laravelmiddleware.ThrottlePerMinute(10).WithBucket("cli-login-approvals"))
 			team.Delete("/settings/members/{member}", teammembers.Destroy)
 
 			manage := team.Middleware(middleware.Require{Ability: middleware.Manage})

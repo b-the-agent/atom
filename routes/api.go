@@ -3,9 +3,12 @@ package routes
 import (
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	laravelmiddleware "go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/clilogins"
+	"app/handlers/clilogintokens"
 	"app/handlers/deviceevents"
 	"app/handlers/devicefunctions"
 	"app/handlers/deviceota"
@@ -26,6 +29,11 @@ func API(route *routing.Router, cfg *config.Config) {
 	route.Get("/version", version).Without(middleware.Authenticate{})
 
 	route.Prefix("/v1").Group(func(v1 *routing.Router) {
+		v1.Post("/cli-logins", clilogins.Store).
+			Without(middleware.Authenticate{}).
+			Middleware(laravelmiddleware.ThrottlePerMinute(10).WithBucket("cli-logins"))
+		v1.Post("/cli-login-tokens", clilogintokens.Store).Without(middleware.Authenticate{})
+
 		manage := v1.Middleware(middleware.Require{Ability: middleware.Manage})
 		manage.Get("/tokens", tokens.Index)
 		manage.Post("/tokens", tokens.Store)

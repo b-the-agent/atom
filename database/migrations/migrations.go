@@ -17,4 +17,5 @@ var All = []db.Migration{
 	{Name: "2026_12_08_000008_delete_orphaned_rows", Run: deleteOrphanedRows},
 	{Name: "2026_12_08_000009_add_info_to_devices_table", Run: addInfoToDevicesTable},
 	{Name: "2026_12_08_000010_create_device_telemetry_tables", Run: createDeviceTelemetryTables},
+	{Name: "2026_12_08_000010_create_cli_logins_table", Run: createCLILoginsTable},
 }
