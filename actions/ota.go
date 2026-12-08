@@ -123,6 +123,7 @@ func CreateOTADeployment(ctx context.Context, device models.Device, release mode
 		URL:          OTAUpdateURL(release.ID),
 		SHA256:       release.SHA256,
 		SizeBytes:    release.SizeBytes,
+		Traceparent:  eventbus.Traceparent(ctx),
 	})
 
 	return dep, dispatched, nil
@@ -257,5 +258,6 @@ func HandleDeviceHelloOTA(ctx context.Context, device *models.Device, firmwareVe
 		URL:          OTAUpdateURL(rel.ID),
 		SHA256:       rel.SHA256,
 		SizeBytes:    rel.SizeBytes,
+		Traceparent:  eventbus.Traceparent(ctx),
 	})
 }

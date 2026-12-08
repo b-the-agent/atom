@@ -9,6 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"go.laravel.com/tracing"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
 	"app/models"
 )
 
@@ -24,9 +28,10 @@ type PresenceEvent struct {
 }
 
 type FunctionCall struct {
-	CallID string `json:"call_id"`
-	Name   string `json:"name"`
-	Arg    string `json:"arg"`
+	CallID      string `json:"call_id"`
+	Name        string `json:"name"`
+	Arg         string `json:"arg"`
+	Traceparent string `json:"traceparent,omitempty"`
 }
 
 type FunctionResult struct {
@@ -41,6 +46,7 @@ type OTAUpdate struct {
 	URL          string `json:"url"`
 	SHA256       string `json:"sha256"`
 	SizeBytes    int64  `json:"size_bytes"`
+	Traceparent  string `json:"traceparent,omitempty"`
 }
 
 type OTAStatusEvent struct {
@@ -247,7 +253,17 @@ func (h *Hub) IsDeviceOnline(deviceID int64) bool {
 	return len(h.deviceConns[deviceID]) > 0
 }
 
-func (h *Hub) CallFunction(ctx context.Context, deviceID int64, name, arg string, timeout time.Duration) (FunctionResult, error) {
+func (h *Hub) CallFunction(ctx context.Context, deviceID int64, name, arg string, timeout time.Duration) (res FunctionResult, err error) {
+	ctx, span := tracing.Start(ctx, "invoke function "+name, "device.id", deviceID, "function.name", name)
+	defer func() {
+		if err != nil {
+			span.SetStatus(codes.Error, err.Error())
+		} else if res.Error != "" {
+			span.SetStatus(codes.Error, res.Error)
+		}
+		span.End()
+	}()
+
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
@@ -275,9 +291,10 @@ func (h *Hub) CallFunction(ctx context.Context, deviceID int64, name, arg string
 	}()
 
 	call := FunctionCall{
-		CallID: callID,
-		Name:   name,
-		Arg:    arg,
+		CallID:      callID,
+		Name:        name,
+		Arg:         arg,
+		Traceparent: Traceparent(ctx),
 	}
 
 	select {
@@ -320,4 +337,15 @@ func randomID(prefix string) string {
 	_, _ = rand.Read(b[:])
 
 	return prefix + hex.EncodeToString(b[:])
+}
+
+// Traceparent is the W3C trace context of the span in ctx, sent to a device
+// with a function call or OTA update so the device's span joins the trace.
+func Traceparent(ctx context.Context) string {
+	sc := trace.SpanContextFromContext(ctx)
+	if !sc.IsValid() {
+		return ""
+	}
+
+	return "00-" + sc.TraceID().String() + "-" + sc.SpanID().String() + "-" + sc.TraceFlags().String()
 }

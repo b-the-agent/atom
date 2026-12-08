@@ -8,10 +8,12 @@ import (
 	"go.laravel.com/config"
 
 	"app/eventbus"
+	"app/telemetry"
 )
 
 type Services struct {
-	Bus *eventbus.Hub
+	Bus       *eventbus.Hub
+	Telemetry *telemetry.Exporter
 
 	uiTokenMu sync.Mutex
 	uiToken   string
@@ -19,7 +21,8 @@ type Services struct {
 
 func New(env *config.Env, app *laravel.App) Services {
 	return Services{
-		Bus: eventbus.New(),
+		Bus:       eventbus.New(),
+		Telemetry: telemetry.NewExporter(config.FromEnv(env).Tracing),
 	}
 }
 

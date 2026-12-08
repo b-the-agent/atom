@@ -15,6 +15,8 @@ This is a full-stack Laravel for Go application with an Inertia + React + TypeSc
 - `database/` — Migrations, seeders, and factories.
 - `resources/js/pages/` — Inertia React page components.
 - `tests/feature/` — Feature and direct component tests using `tests.New(t)`.
+- `telemetry/` — Exports server log lines and device telemetry (spans, logs, sensor channels) as OTLP next to Laravel's own traces.
+- `observe/` — The trace viewer and its OpenTelemetry collector, deployed to an Amp Box. Read `observe/AGENTS.md` to query production traces, logs, errors, and devices.
 
 ## Commands
 

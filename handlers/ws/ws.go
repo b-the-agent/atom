@@ -12,12 +12,15 @@ import (
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
+	"go.laravel.com/tracing"
+	"go.opentelemetry.io/otel/trace"
 
 	"app/actions"
 	"app/eventbus"
 	"app/middleware"
 	"app/models"
 	"app/services"
+	"app/telemetry"
 )
 
 type clientFrame struct {
@@ -38,6 +41,13 @@ type clientFrame struct {
 	DeploymentID    int64           `json:"deployment_id,omitempty"`
 	Status          string          `json:"status,omitempty"`
 	Progress        int             `json:"progress,omitempty"`
+
+	// telemetry frames
+	Now     int64                    `json:"now,omitempty"`
+	Spans   []telemetry.DeviceSpan   `json:"spans,omitempty"`
+	Logs    []telemetry.DeviceLog    `json:"logs,omitempty"`
+	Records []telemetry.DeviceRecord `json:"records,omitempty"`
+	Dropped telemetry.Dropped        `json:"dropped"`
 }
 
 func Handler() http.Handler {
@@ -118,7 +128,9 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		handleFrame(appCtx, bus, sub, token, device, frame, send)
+		traceFrame(appCtx, sub, device, frame, func(ctx context.Context) {
+			handleFrame(ctx, bus, sub, token, device, frame, send)
+		})
 	}
 }
 
@@ -158,10 +170,11 @@ func writeLoop(ctx context.Context, conn *websocket.Conn, sub *eventbus.Subscrib
 			}
 		case call := <-sub.Functions:
 			if !writeFrame(map[string]any{
-				"type":    "function.call",
-				"call_id": call.CallID,
-				"name":    call.Name,
-				"arg":     call.Arg,
+				"type":        "function.call",
+				"call_id":     call.CallID,
+				"name":        call.Name,
+				"arg":         call.Arg,
+				"traceparent": call.Traceparent,
 			}) {
 				return
 			}
@@ -173,6 +186,7 @@ func writeLoop(ctx context.Context, conn *websocket.Conn, sub *eventbus.Subscrib
 				"url":           upd.URL,
 				"sha256":        upd.SHA256,
 				"size_bytes":    upd.SizeBytes,
+				"traceparent":   upd.Traceparent,
 			}) {
 				return
 			}
@@ -190,6 +204,25 @@ func writeLoop(ctx context.Context, conn *websocket.Conn, sub *eventbus.Subscrib
 			}
 		}
 	}
+}
+
+// traceFrame gives each frame a trace of its own. The frames arrive inside
+// one HTTP request that lasts as long as the connection, and without this
+// every query they run would pile up under that hours-long span. Pings and
+// telemetry come every few seconds and only add noise, so they stay out.
+func traceFrame(ctx context.Context, sub *eventbus.Subscriber, device *models.Device, frame clientFrame, handle func(context.Context)) {
+	if frame.Type == "ping" || frame.Type == "telemetry" {
+		handle(ctx)
+		return
+	}
+
+	attrs := []any{"ws.client_id", sub.ID}
+	if device != nil {
+		attrs = append(attrs, "device.id", device.ID, "device.name", device.Name)
+	}
+	ctx, span := tracing.Start(trace.ContextWithSpanContext(ctx, trace.SpanContext{}), "ws "+frame.Type, attrs...)
+	defer span.End()
+	handle(ctx)
 }
 
 func handleFrame(
@@ -302,6 +335,19 @@ func handleFrame(
 		if _, err := actions.UpsertVariable(ctx, device.ID, frame.Key, frame.Value); err != nil {
 			send(errorFrame("failed to save variable"))
 		}
+
+	case "telemetry":
+		if device == nil {
+			send(errorFrame("telemetry requires a device-scoped token"))
+			return
+		}
+		services.From(ctx).Telemetry.ExportDevice(*device, telemetry.DeviceBatch{
+			Now:     frame.Now,
+			Spans:   frame.Spans,
+			Logs:    frame.Logs,
+			Records: frame.Records,
+			Dropped: frame.Dropped,
+		}, time.Now())
 
 	case "function.result":
 		if frame.CallID == "" {

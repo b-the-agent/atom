@@ -29,7 +29,8 @@ type eventListResp struct {
 	Events []models.DeviceEvent `json:"events"`
 }
 
-func startLiveTestServer(t *testing.T) (*laravel.App, *httptest.Server) {
+// startLiveTestServer takes extra environment variables as name, value pairs.
+func startLiveTestServer(t *testing.T, env ...string) (*laravel.App, *httptest.Server) {
 	t.Helper()
 
 	dbPath := filepath.Join(t.TempDir(), "live.sqlite")
@@ -41,6 +42,9 @@ func startLiveTestServer(t *testing.T) (*laravel.App, *httptest.Server) {
 	t.Setenv("QUEUE_CONNECTION", "sync")
 	t.Setenv("BROADCAST_CONNECTION", "discard")
 	t.Setenv("OTEL_SDK_DISABLED", "true")
+	for i := 0; i+1 < len(env); i += 2 {
+		t.Setenv(env[i], env[i+1])
+	}
 
 	app, err := laravel.New(bootstrap.Options())
 	if err != nil {

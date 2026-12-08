@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"log/slog"
 	"net/url"
 	"os"
 
@@ -23,6 +24,7 @@ import (
 	"app/resources"
 	"app/routes"
 	"app/services"
+	"app/telemetry"
 )
 
 func Options() laravel.Options {
@@ -63,7 +65,29 @@ func Options() laravel.Options {
 		Jobs:      jobs.All,
 
 		Services: laravel.BuildServices(services.New),
+
+		LogHandler: exportLogs,
 	}
+}
+
+// exportLogs sends info and higher log lines to the OTLP collector next to
+// the traces, when one is configured.
+func exportLogs(next slog.Handler, env *config.Env) (slog.Handler, error) {
+	cfg := config.FromEnv(env)
+	exporter := telemetry.NewExporter(cfg.Tracing)
+	if !exporter.Enabled(telemetry.Logs) {
+		return next, nil
+	}
+
+	service := cfg.Tracing.ServiceName
+	if service == "" {
+		service = cfg.Tracing.ResourceAttributes["service.name"]
+	}
+	if service == "" {
+		service = cfg.App.Name
+	}
+
+	return slog.NewMultiHandler(next, web.LogHandler(telemetry.NewLogHandler(exporter, service))), nil
 }
 
 func share(r *web.Request) (inertia.Props, error) {
