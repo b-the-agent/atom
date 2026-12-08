@@ -140,7 +140,7 @@ func TestAnMCPClientSignsInWithOAuth(t *testing.T) {
 	if len(tools) == 0 {
 		t.Fatal("expected the signed-in client to list tools")
 	}
-	client.AssertDatabaseHas("api_tokens", map[string]any{"name": "Claude Code (MCP)", "scope": models.TokenScopeFleet, "created_by": member.ID})
+	client.AssertDatabaseHas("api_tokens", map[string]any{"name": "Claude Code", "scope": models.TokenScopeFleet, "created_by": member.ID})
 
 	stolen := approve(t, browser, query, true).Query().Get("code")
 	if guess := redeem(client, registered.ClientID, stolen, strings.Repeat("w", 50)); guess.Error != "invalid_grant" {

@@ -41,7 +41,7 @@
 
 <AuthLayout
     title={`Connect ${client.name}`}
-    description={`${client.name} wants to control ${auth.team?.name} over MCP. ${reach}`}
+    description={`${client.name} wants to control ${auth.team?.name}. ${reach}`}
 >
     <dl class="panel grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 px-4 py-3">
         <dt class="text-fg-muted">Returns to</dt>

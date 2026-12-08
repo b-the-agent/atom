@@ -115,7 +115,7 @@ func RedeemOAuthCode(ctx context.Context, clientID, plaintext, redirectURI, veri
 		return "", ErrOAuthGrantInvalid
 	}
 
-	token, _, err := createMemberToken(ctx, code.UserID, code.TeamID, client.Name+" (MCP)")
+	token, _, err := createMemberToken(ctx, code.UserID, code.TeamID, client.Name)
 	if db.IsNotFound(err) {
 		return "", ErrOAuthGrantInvalid
 	}
