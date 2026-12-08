@@ -1,6 +1,7 @@
 .git
 node_modules
-packages/
+packages/*/node_modules
+packages/*/dist
 observe/
 firmware/
 docs/

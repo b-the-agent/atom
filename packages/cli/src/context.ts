@@ -12,7 +12,6 @@ export interface CommandContext {
   env: Record<string, string | undefined>;
   stdout: (text: string) => void;
   stderr: (text: string) => void;
-  prompt?: (question: string) => Promise<string>;
   fetchImpl?: typeof fetch;
   WebSocketImpl?: WebSocketConstructor;
   signal?: AbortSignal;

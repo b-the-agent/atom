@@ -10,7 +10,8 @@
     "dev": "bun run ./src/cli.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "build:bin": "bun build ./src/cli.ts --compile --outfile ./dist/atom"
+    "build:bin": "bun build ./src/cli.ts --compile --outfile ./dist/atom",
+    "build:release": "bun run ./scripts/release.ts"
   },
   "dependencies": {
     "@diy-deviceos/sdk": "file:../sdk"

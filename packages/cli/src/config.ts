@@ -74,7 +74,7 @@ export async function resolveConfig(opts: {
   const configPath = getConfigPath(env);
   const file = await readConfig(configPath);
 
-  let url = 'http://localhost:8080';
+  let url = 'https://atom.raygen.dev';
   let urlSource: ResolvedConfig['source']['url'] = 'default';
   if (opts.flagUrl) {
     url = opts.flagUrl.replace(/\/+$/, '');

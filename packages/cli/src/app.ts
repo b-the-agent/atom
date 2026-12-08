@@ -1,6 +1,10 @@
 import { DeviceOSError, type WebSocketConstructor } from '@diy-deviceos/sdk';
 import { getFlag, hasFlag, parseArgs } from './args.js';
-import { runConfigCommand, runLoginCommand } from './commands/config.js';
+import {
+  runConfigCommand,
+  runLoginCommand,
+  runUpdateCommand,
+} from './commands/config.js';
 import {
   runCallCommand,
   runDevicesCommand,
@@ -19,13 +23,13 @@ import { resolveConfig } from './config.js';
 import { createClientFromContext, type CommandContext } from './context.js';
 import { createStyle } from './format.js';
 import { CLI_VERSION, formatMainHelp } from './help.js';
+import { CLI_BUILD } from './update.js';
 
 export interface RunCliOptions {
   env?: Record<string, string | undefined>;
   isTTY?: boolean;
   stdout?: (text: string) => void;
   stderr?: (text: string) => void;
-  prompt?: (question: string) => Promise<string>;
   fetchImpl?: typeof fetch;
   WebSocketImpl?: WebSocketConstructor;
   signal?: AbortSignal;
@@ -54,9 +58,11 @@ export async function runCli(
 
   if (!cmd && hasFlag(args, 'version')) {
     if (json) {
-      stdout(`${JSON.stringify({ version: CLI_VERSION })}\n`);
+      stdout(
+        `${JSON.stringify({ version: CLI_VERSION, ...(CLI_BUILD ? { build: CLI_BUILD } : {}) })}\n`,
+      );
     } else {
-      stdout(`atom v${CLI_VERSION}\n`);
+      stdout(`atom v${CLI_VERSION}${CLI_BUILD ? ` (build ${CLI_BUILD})` : ''}\n`);
     }
     return 0;
   }
@@ -81,7 +87,6 @@ export async function runCli(
     env,
     stdout,
     stderr,
-    prompt: opts.prompt,
     fetchImpl: opts.fetchImpl,
     WebSocketImpl: opts.WebSocketImpl,
     signal: opts.signal,
@@ -104,6 +109,8 @@ export async function runCli(
         return await runConfigCommand(ctx);
       case 'login':
         return await runLoginCommand(ctx);
+      case 'update':
+        return await runUpdateCommand(ctx);
       case 'status':
         return await runStatusCommand(ctx);
       case 'tokens':

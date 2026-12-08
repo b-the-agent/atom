@@ -61,6 +61,7 @@ const sampleDeployment = {
 
 let server: Server<unknown>;
 let baseUrl: string;
+let cliLoginPolls = 0;
 let tmpDir: string;
 let configPath: string;
 const recorded: RecordedReq[] = [];
@@ -138,6 +139,29 @@ beforeAll(async () => {
         body,
       });
 
+      if (req.method === 'POST' && url.pathname === '/api/v1/cli-logins') {
+        cliLoginPolls = 0;
+        return Response.json(
+          {
+            code: 'BCDF-GHJK',
+            secret: 'cli_secret',
+            verification_uri_complete: `${baseUrl}/cli/login?code=BCDF-GHJK`,
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+            interval: 0,
+          },
+          { status: 201 },
+        );
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/cli-login-tokens') {
+        cliLoginPolls += 1;
+        if (cliLoginPolls < 2) {
+          return Response.json({ status: 'pending' }, { status: 202 });
+        }
+        return Response.json(
+          { token: 'dos_from_browser_5678', team: { id: 3, name: 'Workshop' } },
+          { status: 201 },
+        );
+      }
       if (req.method === 'GET' && url.pathname === '/api/version') {
         return Response.json({ laravel: '0.1.0-test' });
       }
@@ -347,10 +371,27 @@ describe('CLI config, login, status, tokens', () => {
     expect(JSON.parse(ver.stdout)).toEqual({ version: '0.1.0' });
   });
 
-  it('sets/shows config and saves a token via login', async () => {
-    const missing = await execCli(['login', '--url', baseUrl, '--json']);
-    expect(missing.code).not.toBe(0);
+  it('signs in by approving a code in the browser', async () => {
+    const opened: string[][] = [];
+    const login = await execCli(['login', '--url', baseUrl, '--json'], {
+      isTTY: true,
+      spawnImpl: async (cmd) => {
+        opened.push(cmd);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+    expect(login.code).toBe(0);
+    expect(login.stderr).toContain('BCDF-GHJK');
+    expect(opened[0]?.at(-1)).toBe(`${baseUrl}/cli/login?code=BCDF-GHJK`);
+    expect(cliLoginPolls).toBe(2);
+    expect(JSON.parse(login.stdout).team.name).toBe('Workshop');
 
+    const status = await execCli(['status', '--json']);
+    expect(status.code).toBe(0);
+    expect(recorded.at(-1)?.auth).toBe('Bearer dos_from_browser_5678');
+  });
+
+  it('sets/shows config and saves a token via login', async () => {
     const login = await execCli([
       'login',
       '--url',

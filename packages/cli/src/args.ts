@@ -52,6 +52,7 @@ const BOOLEAN_FLAGS = new Set([
   'help',
   'json',
   'no-color',
+  'no-browser',
   'private',
   'sse',
   'watch',

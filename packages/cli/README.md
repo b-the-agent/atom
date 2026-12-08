@@ -4,7 +4,16 @@ Ergonomic, zero-bloat terminal CLI for **Atom** (DIY DeviceOS) built with Bun an
 
 Manage devices, variables, remote functions, live pub/sub event streams, firmware releases, OTA deployments (with live progress bars), USB serial provisioning, and simulated test devices — all from your terminal, with crisp ANSI tables and `--json` output on every command.
 
-## Installation & Build
+## Installation
+
+```bash
+curl -fsSL https://atom.raygen.dev/cli/install.sh | sh
+atom login
+```
+
+The installer puts `atom` in `~/.local/bin` (`ATOM_INSTALL_DIR` changes that). Before every command, an installed `atom` checks the HTTPS server it is configured for (config file or `ATOM_URL`, not a one-off `--url`) and replaces itself with the server's build when they differ, then runs the command on the new build. Set `ATOM_NO_UPDATE=1` to skip the check, or run `atom update` to update without running anything else.
+
+## Development
 
 ```bash
 cd packages/cli
@@ -16,9 +25,10 @@ bun run dev -- --help
 # Compile a standalone single-file binary for macOS / Linux
 bun run build:bin
 ./dist/atom --help
-```
 
-You can also link or copy `./dist/atom` into your `PATH` (e.g. `/usr/local/bin/atom`).
+# Build the binaries and manifest the server hosts under /cli (the Dockerfile runs this)
+bun run build:release
+```
 
 ## Configuration
 
@@ -30,8 +40,13 @@ Precedence (highest to lowest):
 3. Config file: `~/.config/atom/config.json`
 
 ```bash
-# Sign in to the dashboard, create a token under Team settings → API tokens, then:
-atom login --url http://localhost:8080 --token <your-token>
+# Prints a code and opens the browser, where you approve it while signed in to Atom.
+# The CLI gets a token for your current team that reaches as far as your role does.
+atom login
+atom login --url http://localhost:8080 --no-browser
+
+# Or save a token from Team settings → API tokens
+atom login --token <your-token>
 
 # Or configure directly
 atom config set --url http://localhost:8080 --token <your-token>
