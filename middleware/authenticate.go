@@ -126,7 +126,7 @@ func rejectStalePage(r *web.Request, next web.Next) *web.Response {
 }
 
 func viaToken(r *web.Request, raw string, next web.Next) *web.Response {
-	token, err := findToken(r, raw)
+	caller, err := TokenCaller(r, raw)
 	if db.IsNotFound(err) {
 		return web.Abort(http.StatusUnauthorized)
 	}
@@ -134,12 +134,24 @@ func viaToken(r *web.Request, raw string, next web.Next) *web.Response {
 		return web.Fail(err)
 	}
 
-	team, err := model.Find[models.Team](r, token.TeamID)
+	return next(withCaller(r, caller))
+}
+
+// TokenCaller is the caller a raw API token acts as. A gateway socket uses it
+// for each device it relays, since those devices never make a request of
+// their own.
+func TokenCaller(ctx context.Context, raw string) (Caller, error) {
+	token, err := findToken(ctx, raw)
 	if err != nil {
-		return web.Fail(err)
+		return Caller{}, err
 	}
 
-	return next(withCaller(r, Caller{Team: team, Token: &token}))
+	team, err := model.Find[models.Team](ctx, token.TeamID)
+	if err != nil {
+		return Caller{}, err
+	}
+
+	return Caller{Team: team, Token: &token}, nil
 }
 
 func findToken(ctx context.Context, raw string) (models.APIToken, error) {

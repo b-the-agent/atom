@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -51,6 +53,11 @@ type clientFrame struct {
 	Logs    []telemetry.DeviceLog    `json:"logs,omitempty"`
 	Records []telemetry.DeviceRecord `json:"records,omitempty"`
 	Dropped telemetry.Dropped        `json:"dropped"`
+
+	// Atom Connect: a gateway relays devices that have no network of their own.
+	Node  string          `json:"node,omitempty"`
+	Token string          `json:"token,omitempty"`
+	Frame json.RawMessage `json:"frame,omitempty"`
 }
 
 func Handler() http.Handler {
@@ -122,7 +129,19 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 	connCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	go writeLoop(connCtx, conn, sub, writeCh, caller, cancel)
+	write := func(payload any) bool {
+		wCtx, wCancel := context.WithTimeout(connCtx, 10*time.Second)
+		defer wCancel()
+
+		return wsjson.Write(wCtx, conn, payload) == nil
+	}
+	go func() {
+		writeLoop(connCtx, sub, caller, writeCh, write)
+		cancel()
+	}()
+
+	gw := &gateway{caller: caller, nodes: map[string]*node{}, closeConn: cancel}
+	defer gw.detachAll(appCtx, bus)
 
 	var lastFrame atomic.Int64
 	lastFrame.Store(time.Now().UnixNano())
@@ -135,50 +154,48 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 		}
 		lastFrame.Store(time.Now().UnixNano())
 
-		traceFrame(appCtx, sub, device, frame, func(ctx context.Context) {
-			handleFrame(ctx, bus, sub, caller, device, frame, send)
-		})
+		switch frame.Type {
+		case "node.attach", "node.detach", "node.frame":
+			gw.handle(connCtx, appCtx, bus, frame, send, write)
+		default:
+			traceFrame(appCtx, sub, device, frame, func(ctx context.Context) {
+				handleFrame(ctx, bus, sub, caller, device, frame, send)
+			})
+		}
 	}
 }
 
+// writeLoop sends what the bus delivers to sub, and anything queued on
+// writeCh, until ctx ends or the caller loses access (it returns false), or
+// a write fails (it returns true).
 func writeLoop(
 	ctx context.Context,
-	conn *websocket.Conn,
 	sub *eventbus.Subscriber,
-	writeCh <-chan any,
 	caller middleware.Caller,
-	cancel context.CancelFunc,
-) {
-	defer cancel()
-
+	writeCh <-chan any,
+	writeFrame func(any) bool,
+) (writeFailed bool) {
 	recheck := time.NewTicker(services.From(ctx).StreamRecheck)
 	defer recheck.Stop()
-
-	writeFrame := func(payload any) bool {
-		wCtx, wCancel := context.WithTimeout(ctx, 10*time.Second)
-		defer wCancel()
-
-		return wsjson.Write(wCtx, conn, payload) == nil
-	}
 
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-recheck.C:
 			if !caller.StillAuthorized(ctx) {
-				return
+				return false
 			}
 		case frame := <-writeCh:
 			if !writeFrame(frame) {
-				return
+				return true
 			}
 		case ev := <-sub.Events:
 			if !writeFrame(map[string]any{
 				"type":  "event",
 				"event": ev,
 			}) {
-				return
+				return true
 			}
 		case p := <-sub.Presence:
 			if !writeFrame(map[string]any{
@@ -187,7 +204,7 @@ func writeLoop(
 				"uid":       p.UID,
 				"online":    p.Online,
 			}) {
-				return
+				return true
 			}
 		case call := <-sub.Functions:
 			if !writeFrame(map[string]any{
@@ -197,7 +214,7 @@ func writeLoop(
 				"arg":         call.Arg,
 				"traceparent": call.Traceparent,
 			}) {
-				return
+				return true
 			}
 		case upd := <-sub.OTAUpdates:
 			if !writeFrame(map[string]any{
@@ -209,11 +226,11 @@ func writeLoop(
 				"size_bytes":    upd.SizeBytes,
 				"traceparent":   upd.Traceparent,
 			}) {
-				return
+				return true
 			}
 		case <-sub.InfoRequests:
 			if !writeFrame(map[string]any{"type": "device.info.request"}) {
-				return
+				return true
 			}
 		case info := <-sub.Info:
 			if !writeFrame(map[string]any{
@@ -222,7 +239,7 @@ func writeLoop(
 				"info":       info.Info,
 				"updated_at": info.UpdatedAt,
 			}) {
-				return
+				return true
 			}
 		case st := <-sub.OTAStatus:
 			if !writeFrame(map[string]any{
@@ -234,9 +251,225 @@ func writeLoop(
 				"progress":      st.Progress,
 				"error":         st.Error,
 			}) {
-				return
+				return true
 			}
 		}
+	}
+}
+
+// gateway tracks the devices one socket relays (Atom Connect). Each node
+// attaches with its own device token, from the gateway's team, and acts as
+// that device: it is online as itself and its frames go through the same
+// handling as a device's own socket, wrapped as
+// {"type":"node.frame","node":id,"frame":{...}}.
+type gateway struct {
+	caller    middleware.Caller
+	closeConn context.CancelFunc
+
+	mu    sync.Mutex
+	nodes map[string]*node
+}
+
+type node struct {
+	caller middleware.Caller
+	device *models.Device
+	sub    *eventbus.Subscriber
+	send   func(any)
+	cancel context.CancelFunc
+
+	// mu keeps a frame from marking the device online after detach has
+	// marked it offline: a revocation detaches from another goroutine.
+	mu   sync.Mutex
+	gone bool
+}
+
+// maxNodesPerGateway bounds what one socket can attach; a Thread network
+// this large would already be split across several gateways.
+const maxNodesPerGateway = 64
+
+func (g *gateway) handle(connCtx, appCtx context.Context, bus *eventbus.Hub, frame clientFrame, send func(any), write func(any) bool) {
+	if g.caller.Token == nil || g.caller.Token.DeviceID == nil {
+		send(errorFrame("only a device can relay nodes"))
+		return
+	}
+	if frame.Node == "" {
+		send(errorFrame("node is required"))
+		return
+	}
+
+	switch frame.Type {
+	case "node.attach":
+		g.attach(connCtx, appCtx, bus, frame, send, write)
+
+	case "node.detach":
+		g.detach(appCtx, bus, frame.Node, nil)
+
+	case "node.frame":
+		g.mu.Lock()
+		n, ok := g.nodes[frame.Node]
+		g.mu.Unlock()
+		if !ok {
+			send(nodeError(frame.Node, "node is not attached"))
+			return
+		}
+		var inner clientFrame
+		if err := json.Unmarshal(frame.Frame, &inner); err != nil || inner.Type == "" {
+			n.send(errorFrame("invalid frame"))
+			return
+		}
+		if strings.HasPrefix(inner.Type, "node.") {
+			n.send(errorFrame("nodes cannot attach nodes"))
+			return
+		}
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if n.gone {
+			send(nodeError(frame.Node, "node is not attached"))
+			return
+		}
+		traceFrame(appCtx, n.sub, n.device, inner, func(ctx context.Context) {
+			handleFrame(ctx, bus, n.sub, n.caller, n.device, inner, n.send)
+		})
+	}
+}
+
+func (g *gateway) attach(connCtx, appCtx context.Context, bus *eventbus.Hub, frame clientFrame, send func(any), write func(any) bool) {
+	id := frame.Node
+	caller, err := middleware.TokenCaller(connCtx, frame.Token)
+	if err != nil || caller.Token.Scope != models.TokenScopeDevice || caller.Token.DeviceID == nil {
+		send(nodeError(id, "node token is not a valid device token"))
+		return
+	}
+	if caller.Team.ID != g.caller.Team.ID {
+		send(nodeError(id, "node belongs to another team"))
+		return
+	}
+	device, err := model.Query[models.Device]().
+		WhereEq("team_id", caller.Team.ID).
+		WhereEq("id", *caller.Token.DeviceID).
+		First(connCtx)
+	if err != nil {
+		send(nodeError(id, "device not found"))
+		return
+	}
+
+	g.mu.Lock()
+	existing, ok := g.nodes[id]
+	var claimedBy string
+	for other, n := range g.nodes {
+		if other != id && n.device.ID == device.ID {
+			claimedBy = other
+		}
+	}
+	full := len(g.nodes) >= maxNodesPerGateway && !ok
+	g.mu.Unlock()
+
+	if ok && existing.device.ID == device.ID {
+		// A node that reconnects to the gateway (after a reset, say)
+		// attaches again; keep its session so it never flaps offline.
+		if !write(attachedFrame(id, existing)) {
+			g.closeConn()
+		}
+		return
+	}
+	if claimedBy != "" {
+		send(nodeError(id, "device is already attached as node "+claimedBy))
+		return
+	}
+	if full {
+		send(nodeError(id, "too many nodes on this gateway"))
+		return
+	}
+	if ok {
+		g.detach(appCtx, bus, id, nil)
+	}
+
+	wrap := func(inner any) map[string]any {
+		return map[string]any{"type": "node.frame", "node": id, "frame": inner}
+	}
+	nodeCtx, cancel := context.WithCancel(connCtx)
+	n := &node{
+		caller: caller,
+		device: &device,
+		sub:    bus.Register(caller.Team.ID, &device.ID, device.UID),
+		send:   func(inner any) { send(wrap(inner)) },
+		cancel: cancel,
+	}
+	markDeviceOnline(appCtx, bus, n.device, true)
+	g.mu.Lock()
+	g.nodes[id] = n
+	g.mu.Unlock()
+
+	// Written before the pump starts so the gateway hears node.attached
+	// before any presence or call for the node.
+	if !write(attachedFrame(id, n)) {
+		g.closeConn()
+		return
+	}
+
+	go func() {
+		writeFailed := writeLoop(nodeCtx, n.sub, n.caller, nil, func(inner any) bool { return write(wrap(inner)) })
+		switch {
+		case writeFailed:
+			// The socket is broken, not just this node.
+			g.closeConn()
+		case nodeCtx.Err() == nil:
+			// The node's token was revoked: drop only this node.
+			if g.detach(appCtx, bus, id, n) && !write(map[string]any{"type": "node.detached", "node": id}) {
+				g.closeConn()
+			}
+		}
+	}()
+}
+
+func attachedFrame(id string, n *node) map[string]any {
+	return map[string]any{
+		"type":      "node.attached",
+		"node":      id,
+		"device_id": n.device.ID,
+		"client_id": n.sub.ID,
+	}
+}
+
+// detach drops node id, and reports whether it did; when only is set, it
+// drops id only if id still belongs to that node.
+func (g *gateway) detach(ctx context.Context, bus *eventbus.Hub, id string, only *node) bool {
+	g.mu.Lock()
+	n, ok := g.nodes[id]
+	if !ok || (only != nil && n != only) {
+		g.mu.Unlock()
+		return false
+	}
+	delete(g.nodes, id)
+	g.mu.Unlock()
+
+	n.cancel()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.gone = true
+	if bus.Unregister(n.sub) {
+		markDeviceOnline(ctx, bus, n.device, false)
+	}
+	return true
+}
+
+func (g *gateway) detachAll(ctx context.Context, bus *eventbus.Hub) {
+	g.mu.Lock()
+	ids := make([]string, 0, len(g.nodes))
+	for id := range g.nodes {
+		ids = append(ids, id)
+	}
+	g.mu.Unlock()
+	for _, id := range ids {
+		g.detach(ctx, bus, id, nil)
+	}
+}
+
+func nodeError(id, message string) map[string]any {
+	return map[string]any{
+		"type":    "error",
+		"node":    id,
+		"message": message,
 	}
 }
 
