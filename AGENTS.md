@@ -44,6 +44,17 @@ This is a full-stack Laravel for Go application with an Inertia + Svelte 5 + Typ
 - Write expressive, direct, idiomatic Go. Favor clear domain names, short cohesive functions, and shallow structure over layers of indirection (no speculative repositories or abstract wrappers). Use comments sparingly—only for a non-obvious *why*, never to narrate what the code does.
 - Keep tests straightforward and focused on app behavior. Write HTTP feature tests (`client.Get`, `client.Post`, etc.) with subsystem fakes (`queuetest.New`, `mailtest.New`, etc.), and test jobs, listeners, and scheduled logic directly in their own test files. Verify changes with real tests rather than throwaway scripts, and do not test framework behavior itself.
 
+## Console UI
+
+The console is Svelte 5 on Inertia, built from `@ui-sdk/svelte` components and themed in `resources/css/app.css`.
+
+- Before using ui-sdk, read `node_modules/@ui-sdk/svelte/docs/llms.txt` and the page of each component you use under `docs/components/`. The skill that ships in `node_modules/@ui-sdk/core/skills/ui-sdk/` covers building a component ui-sdk lacks.
+- Use a ui-sdk component for every control: buttons, inputs, selects, menus, dialogs, tabs, toasts. Pass `class` to them as a string; a class array reaches them unjoined.
+- Colors, type sizes and radii come from the `@theme` tokens in `app.css` (`bg-canvas`, `text-fg-muted`, `border-line`, `text-signal`). Do not use Tailwind palette colors such as `zinc` or `cyan`.
+- Green (`signal`) means live or online and nothing else. Primary actions are the white `data-variant="solid"` button; `destructive` is for deletes.
+- Geist Mono is for IDs, versions, hashes, payloads and timestamps. Labels and headings are Geist Sans in sentence case.
+- Pages render inside `layouts/AppShell.svelte`; sign-in and other signed-out pages use `layouts/AuthLayout.svelte`. Tables use the `data-table` class, bordered groups use `panel`.
+
 ## Skills
 
 Load the relevant skill under `.agents/skills/` when working on these areas:
