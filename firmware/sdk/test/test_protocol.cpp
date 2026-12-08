@@ -20,6 +20,24 @@ void pass(const char* name) {
   std::cout << "  [PASS] " << name << "\n";
 }
 
+void testProvisioning() {
+  const std::string body = buildProvisionBody("3C:71:BF:A2:10:04", "", "esp32", "1.2.0");
+  JsonDocument doc;
+  assert(!deserializeJson(doc, body));
+  assert(std::string(doc["hardware_id"] | "") == "3C:71:BF:A2:10:04");
+  assert(doc["name"].isNull());
+  assert(std::string(doc["platform"] | "") == "esp32");
+  assert(std::string(doc["firmware_version"] | "") == "1.2.0");
+
+  assert(parseProvisionToken(R"({"device":{"id":4},"token":"dos_abc","approval":"quarantined"})") == "dos_abc");
+  assert(parseProvisionToken(R"({"message":"This device was denied"})").empty());
+  assert(parseProvisionToken("not json").empty());
+
+  assert(buildOtaDownloadUrl("wss://atom.raygen.dev/", "/api/v1/provisions") ==
+         "https://atom.raygen.dev/api/v1/provisions");
+  pass("provisioning body, token, and URL");
+}
+
 void testParseServerUrl() {
   {
     auto p = parseServerUrl("http://192.168.1.10:8000", "dos_abc123");
@@ -925,6 +943,7 @@ void testJsonFields() {
 int main() {
   std::cout << "Running Atom protocol unit tests...\n";
   testParseServerUrl();
+  testProvisioning();
   testBuildHelloFrame();
   testBuildPublishAndSubscribeFrames();
   testBuildVariableSetAndFunctionResultAndPing();

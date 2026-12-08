@@ -4,6 +4,8 @@
 #include <cstring>
 
 #ifdef ESP32
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 #include <driver/gpio.h>
 #include <esp_idf_version.h>
 #include <esp_sleep.h>
@@ -11,7 +13,9 @@
 #include <soc/soc_caps.h>
 #endif
 #ifdef ESP8266
+#include <ESP8266HTTPClient.h>
 #include <Ticker.h>
+#include <WiFiClientSecure.h>
 #endif
 
 namespace atom {
@@ -965,6 +969,10 @@ void AtomClient::startWebSocketIfReady() {
   if (!wifi_) return;
   const AtomConfigData& cfg = wifi_->config();
   if (!AtomConfig::hasCloudCredentials(cfg)) {
+    if (cfg.deviceToken.length() == 0 && cfg.serverUrl.length() > 0 &&
+        options_.provisioningKey.length() > 0) {
+      provision();
+    }
     return;
   }
 
@@ -1016,6 +1024,71 @@ void AtomClient::startWebSocketIfReady() {
   ++cloudAttempts_;
   setCloudStatus(particle::cloud_status_connecting);
   startCloudConnectSpan();
+}
+
+// Registers this device with its fleet's provisioning key and stores the device token it gets
+// back, like a Particle device coming online in a product. Tried at most every 30 s.
+void AtomClient::provision() {
+  constexpr uint32_t kProvisionRetryMs = 30000;
+  const uint32_t now = millis();
+  if (lastProvisionMs_ != 0 && now - lastProvisionMs_ < kProvisionRetryMs) return;
+  lastProvisionMs_ = now == 0 ? 1 : now;
+
+  const AtomConfigData& cfg = wifi_->config();
+  const std::string serverUrl(cfg.serverUrl.c_str());
+  const std::string url = buildOtaDownloadUrl(serverUrl, "/api/v1/provisions");
+  if (url.empty()) return;
+
+#if defined(ESP32)
+  const char* platform = "esp32";
+#elif defined(ESP8266)
+  const char* platform = "esp8266";
+#else
+  const char* platform = "";
+#endif
+  const String name = cfg.deviceName.length() > 0 ? cfg.deviceName : options_.defaultDeviceName;
+  const std::string body = buildProvisionBody(
+      std::string(WiFi.macAddress().c_str()),
+      std::string(name.c_str()),
+      platform,
+      std::string(options_.firmwareVersion.c_str()));
+
+  HTTPClient http;
+  WiFiClient plainClient;
+  WiFiClientSecure secureClient;
+  bool began = false;
+  if (url.rfind("https://", 0) == 0) {
+    secureClient.setInsecure();
+#ifdef ESP8266
+    secureClient.setBufferSizes(16384, 512);
+#endif
+    began = http.begin(secureClient, url.c_str());
+  } else {
+    began = http.begin(plainClient, url.c_str());
+  }
+  if (!began) return;
+
+  http.addHeader("Authorization", String("Bearer ") + options_.provisioningKey);
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("Accept", "application/json");
+  const int status = http.POST(String(body.c_str()));
+  const String response = status > 0 ? http.getString() : String();
+  http.end();
+
+  const std::string token = status == 201 ? parseProvisionToken(std::string(response.c_str())) : "";
+  if (token.empty()) {
+    if (options_.cliStream) {
+      options_.cliStream->print(F("[Atom] Provisioning failed: HTTP "));
+      options_.cliStream->println(status);
+    }
+    telemetry_.log(LogLevel::Warn, "provisioning failed");
+    return;
+  }
+
+  if (options_.cliStream) {
+    options_.cliStream->println(F("[Atom] Provisioned. Approve this device in its fleet if it waits in quarantine."));
+  }
+  wifi_->setCloud(cfg.serverUrl, String(token.c_str()));
 }
 
 void AtomClient::stopWebSocket() {

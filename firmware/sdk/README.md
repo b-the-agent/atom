@@ -295,6 +295,18 @@ device.begin(statusLed);
 
 `config()` also has `token`, `wifi(ssid, pass)`, `serialCli`, `serialBaud` (0 leaves Serial alone), `log(stream)`, `ota`, `stateSyncInterval`, `heartbeatInterval`, `telemetry`, `telemetryFlushInterval` and `telemetrySampleInterval`. The version and server defaults come from build flags; a `#define FIRMWARE_VERSION` in the sketch does not reach the SDK, so in the Arduino IDE set it with `firmwareVersion()`. A `AtomOptions` struct still works: `device.begin(statusLed, opts)` replaces the whole configuration with it.
 
+### Provisioning a fleet of devices
+
+Instead of a token per device, build one firmware for a whole fleet with the fleet's provisioning key, from Team settings → API tokens → Provisioning:
+
+```cpp
+device.config()
+    .server("https://atom.raygen.dev")
+    .provisioningKey("dos_…");
+```
+
+A device with no stored token posts its Wi-Fi MAC address to `POST /api/v1/provisions` on first connect and stores the device token it gets back, like a Particle device coming online in a product. Unless the fleet approves new devices automatically, the device then waits in quarantine: the server refuses its socket with 403 until someone approves it on the fleet's page (or `atom fleet approve`). A failed attempt is retried every 30 seconds. A device that provisions again, after its storage was erased, gets a new token and goes back into quarantine; a denied device can't provision again.
+
 If the sketch or another library already defines one of the short names (`State`, `Button` and `Color` are common), add `-DATOM_NO_GLOBAL_NAMES` and write `atom::Button`, `atom::State`, `atom::Color::Red` and so on.
 
 ## Core API

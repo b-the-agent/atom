@@ -448,6 +448,28 @@ ParsedServerURL parseServerUrl(const std::string& serverUrl, const std::string& 
   return result;
 }
 
+std::string buildProvisionBody(
+    const std::string& hardwareId,
+    const std::string& name,
+    const std::string& platform,
+    const std::string& firmwareVersion) {
+  JsonDocument doc;
+  doc["hardware_id"] = hardwareId;
+  if (!name.empty()) doc["name"] = name;
+  if (!platform.empty()) doc["platform"] = platform;
+  if (!firmwareVersion.empty()) doc["firmware_version"] = firmwareVersion;
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+std::string parseProvisionToken(const std::string& body) {
+  JsonDocument doc;
+  if (deserializeJson(doc, body)) return "";
+  const char* token = doc["token"] | "";
+  return token;
+}
+
 std::string buildOtaDownloadUrl(const std::string& serverUrl, const std::string& otaUrl) {
   std::string target = trimWhitespace(otaUrl);
   if (target.empty()) {

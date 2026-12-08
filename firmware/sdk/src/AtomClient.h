@@ -63,6 +63,10 @@ struct AtomOptions {
   String defaultWifiPass;
   String defaultServerUrl = ATOM_SERVER_URL;
   String defaultDeviceToken;
+  // A fleet's provisioning key. A device with no token trades it for one on first connect and
+  // keeps that token; it then waits in quarantine until someone approves it, unless the fleet
+  // approves new devices automatically.
+  String provisioningKey;
   String defaultFleet;
   String defaultDeviceName;
   bool autoStartPortalIfUnconfigured = true;
@@ -150,6 +154,7 @@ class AtomSettings {
   AtomSettings& name(const String& v) { return apply(o_.defaultDeviceName, v); }
   AtomSettings& server(const String& v) { return apply(o_.defaultServerUrl, v); }
   AtomSettings& token(const String& v) { return apply(o_.defaultDeviceToken, v); }
+  AtomSettings& provisioningKey(const String& v) { return apply(o_.provisioningKey, v); }
   AtomSettings& fleet(const String& v) { return apply(o_.defaultFleet, v); }
   AtomSettings& wifi(const String& ssid, const String& pass) {
     o_.defaultWifiSsid = ssid;
@@ -589,6 +594,7 @@ class AtomClient : public ComponentHost {
   };
 
   void startWebSocketIfReady();
+  void provision();
   void stopWebSocket();
   void handleWebSocketEvent(WStype_t type, uint8_t* payload, size_t length);
   void handleIncomingText(const std::string& text);
@@ -650,6 +656,7 @@ class AtomClient : public ComponentHost {
   WebSocketsClient ws_;
 
   bool wsStarted_ = false;
+  uint32_t lastProvisionMs_ = 0;
   bool wsConnected_ = false;
   uint32_t lastVarSyncMs_ = 0;
   uint32_t lastPingMs_ = 0;

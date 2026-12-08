@@ -382,6 +382,16 @@ ParsedServerURL parseServerUrl(const std::string& serverUrl, const std::string& 
 // Resolves an OTA binary URL (relative path or absolute URL) against the configured server URL.
 std::string buildOtaDownloadUrl(const std::string& serverUrl, const std::string& otaUrl);
 
+// Body for POST /api/v1/provisions, which trades a fleet's provisioning key for a device token.
+std::string buildProvisionBody(
+    const std::string& hardwareId,
+    const std::string& name,
+    const std::string& platform,
+    const std::string& firmwareVersion);
+
+// The device token in a provisioning response, or "" when the body has none.
+std::string parseProvisionToken(const std::string& body);
+
 // Outgoing frame builders matching Go handlers/ws/ws.go wire protocol.
 // info is what the console shows under Device info, such as chip, ip, and reset_reason.
 std::string buildHelloFrame(
