@@ -3,9 +3,14 @@ import type {
     CreateDeviceResponse,
     Device,
     DeviceEvent,
+    FirmwareRelease,
     FunctionCallResponse,
     PublishEventInput,
+    RolloutFleetOtaInput,
+    RolloutFleetOtaResponse,
+    TriggerDeviceOtaResponse,
     UpdateDeviceInput,
+    UploadFirmwareReleaseInput,
 } from '@/types/deviceos';
 
 class ApiError extends Error {
@@ -24,7 +29,7 @@ async function requestJson<T>(url: string, token: string, init: RequestInit = {}
     if (token) {
         headers.set('Authorization', `Bearer ${token}`);
     }
-    if (init.body !== undefined && !headers.has('Content-Type')) {
+    if (init.body !== undefined && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
         headers.set('Content-Type', 'application/json');
     }
 
@@ -151,6 +156,55 @@ export async function invokeDeviceFunction(
         {
             method: 'POST',
             body: JSON.stringify(payload),
+        },
+    );
+}
+
+export async function uploadFirmwareRelease(
+    token: string,
+    input: UploadFirmwareReleaseInput,
+): Promise<{ release: FirmwareRelease }> {
+    const formData = new FormData();
+    formData.append('file', input.file);
+    formData.append('version', input.version);
+    formData.append('platform', input.platform);
+    formData.append('fleet', input.fleet);
+    formData.append('notes', input.notes ?? '');
+
+    return requestJson<{ release: FirmwareRelease }>('/api/v1/releases', token, {
+        method: 'POST',
+        body: formData,
+    });
+}
+
+export async function deleteFirmwareRelease(token: string, releaseId: number): Promise<void> {
+    await requestJson<void>(`/api/v1/releases/${releaseId}`, token, {
+        method: 'DELETE',
+    });
+}
+
+export async function triggerDeviceOta(
+    token: string,
+    deviceId: number,
+    releaseId: number,
+): Promise<TriggerDeviceOtaResponse> {
+    return requestJson<TriggerDeviceOtaResponse>(`/api/v1/devices/${deviceId}/ota`, token, {
+        method: 'POST',
+        body: JSON.stringify({ release_id: releaseId }),
+    });
+}
+
+export async function rolloutFleetOta(
+    token: string,
+    fleet: string,
+    input: RolloutFleetOtaInput,
+): Promise<RolloutFleetOtaResponse> {
+    return requestJson<RolloutFleetOtaResponse>(
+        `/api/v1/fleets/${encodeURIComponent(fleet)}/ota`,
+        token,
+        {
+            method: 'POST',
+            body: JSON.stringify(input),
         },
     );
 }

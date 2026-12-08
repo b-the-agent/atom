@@ -102,6 +102,30 @@ export function parseVariableInput(raw: string): unknown {
     return raw;
 }
 
+export function formatBytes(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes < 0) {
+        return '0 B';
+    }
+    if (bytes < 1024) {
+        return `${bytes} B`;
+    }
+    const units = ['KB', 'MB', 'GB'];
+    let value = bytes / 1024;
+    let unitIndex = 0;
+    while (value >= 1024 && unitIndex < units.length - 1) {
+        value /= 1024;
+        unitIndex += 1;
+    }
+    return `${value < 10 ? value.toFixed(2) : value.toFixed(1)} ${units[unitIndex]}`;
+}
+
+export function shortSha(sha256: string, length = 12): string {
+    if (!sha256) {
+        return '—';
+    }
+    return sha256.slice(0, length);
+}
+
 export async function copyToClipboard(text: string): Promise<boolean> {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         try {

@@ -6,13 +6,16 @@
         deleteDevice,
         invokeDeviceFunction,
         setDeviceVariable,
+        triggerDeviceOta,
         updateDevice,
     } from '@/lib/api';
     import {
         copyToClipboard,
+        formatBytes,
         formatRelativeTime,
         formatVariableValue,
         parseVariableInput,
+        shortSha,
     } from '@/lib/format';
     import { TelemetrySocket } from '@/lib/ws';
     import type {
@@ -20,7 +23,11 @@
         Device,
         DeviceEvent,
         DeviceShowProps,
+        FirmwareRelease,
         FunctionCallResponse,
+        OtaDeployment,
+        OtaStatus,
+        OtaStatusFrame,
         PresenceFrame,
     } from '@/types/deviceos';
 
@@ -39,15 +46,25 @@
         variables = {},
         recentEvents = [],
         apiToken,
+        releases = [],
+        deployments = [],
     }: DeviceShowProps = $props();
 
     let liveDevice = $state<Device>({} as Device);
     let liveVariables = $state<Record<string, unknown>>({});
     let liveEvents = $state<DeviceEvent[]>([]);
+    let liveReleases = $state<FirmwareRelease[]>([]);
+    let liveDeployments = $state<OtaDeployment[]>([]);
     let connectionState = $state<ConnectionState>('disconnected');
     let prefixFilter = $state('');
     let firehosePaused = $state(false);
     let socket: TelemetrySocket | null = null;
+
+    // OTA update state
+    let selectedReleaseId = $state<string>('');
+    let flashingOta = $state(false);
+    let otaError = $state<string | null>(null);
+    let otaNotice = $state<string | null>(null);
 
     // Edit device form state
     let editing = $state(false);
@@ -104,6 +121,18 @@
     });
 
     $effect(() => {
+        liveReleases = releases.map((r) => ({ ...r }));
+        if (!selectedReleaseId && releases.length > 0) {
+            const matching = releases.find((r) => r.platform === device.platform);
+            selectedReleaseId = String((matching ?? releases[0]).id);
+        }
+    });
+
+    $effect(() => {
+        liveDeployments = deployments.map((d) => ({ ...d }));
+    });
+
+    $effect(() => {
         const token = apiToken;
         if (!token) {
             connectionState = 'disconnected';
@@ -138,6 +167,12 @@
                 }
                 prependEvent(event);
             },
+            onOtaStatus: (frame: OtaStatusFrame) => {
+                if (frame.device_id !== liveDevice.id) {
+                    return;
+                }
+                applyOtaFrame(frame);
+            },
         });
 
         socket = ws;
@@ -160,6 +195,136 @@
             return;
         }
         liveEvents = [event, ...liveEvents].slice(0, 200);
+    }
+
+    function applyOtaFrame(frame: OtaStatusFrame) {
+        const now = new Date().toISOString();
+        const isTerminal = frame.status === 'succeeded' || frame.status === 'failed';
+        const existingIndex = liveDeployments.findIndex((d) => d.id === frame.deployment_id);
+
+        if (existingIndex >= 0) {
+            const existing = liveDeployments[existingIndex];
+            const updated: OtaDeployment = {
+                ...existing,
+                status: frame.status,
+                progress: frame.progress,
+                error_message: frame.error ?? (frame.status === 'failed' ? existing.error_message : ''),
+                started_at: existing.started_at ?? now,
+                completed_at: isTerminal ? now : existing.completed_at,
+                updated_at: now,
+            };
+            liveDeployments = [
+                updated,
+                ...liveDeployments.filter((d) => d.id !== frame.deployment_id),
+            ].slice(0, 25);
+        } else {
+            const created: OtaDeployment = {
+                id: frame.deployment_id,
+                uid: `ota-${frame.deployment_id}`,
+                release_id: frame.release_id,
+                device_id: frame.device_id,
+                status: frame.status,
+                progress: frame.progress,
+                error_message: frame.error ?? '',
+                started_at: now,
+                completed_at: isTerminal ? now : null,
+                created_at: now,
+                updated_at: now,
+            };
+            liveDeployments = [created, ...liveDeployments].slice(0, 25);
+        }
+
+        if (frame.status === 'succeeded') {
+            const rel = liveReleases.find((r) => r.id === frame.release_id);
+            if (rel) {
+                liveDevice = { ...liveDevice, firmware_version: rel.version };
+            }
+        }
+    }
+
+    const releaseById = $derived.by(() => {
+        const map = new Map<number, FirmwareRelease>();
+        for (const r of liveReleases) {
+            map.set(r.id, r);
+        }
+        return map;
+    });
+
+    const sortedReleases = $derived.by(() => {
+        return [...liveReleases].sort((a, b) => {
+            const aMatch = a.platform === liveDevice.platform ? 0 : 1;
+            const bMatch = b.platform === liveDevice.platform ? 0 : 1;
+            if (aMatch !== bMatch) {
+                return aMatch - bMatch;
+            }
+            return b.id - a.id;
+        });
+    });
+
+    const latestDeployment = $derived(liveDeployments[0] ?? null);
+
+    const isDeploymentActive = $derived(
+        latestDeployment !== null &&
+            (latestDeployment.status === 'pending' ||
+                latestDeployment.status === 'downloading' ||
+                latestDeployment.status === 'flashing' ||
+                latestDeployment.status === 'rebooting'),
+    );
+
+    const otaStages: { key: OtaStatus; label: string }[] = [
+        { key: 'downloading', label: 'Downloading' },
+        { key: 'flashing', label: 'Flashing' },
+        { key: 'rebooting', label: 'Rebooting' },
+        { key: 'succeeded', label: 'Succeeded' },
+    ];
+
+    function otaStageRank(status: OtaStatus): number {
+        switch (status) {
+            case 'pending':
+                return 0;
+            case 'downloading':
+                return 1;
+            case 'flashing':
+                return 2;
+            case 'rebooting':
+                return 3;
+            case 'succeeded':
+                return 4;
+            case 'failed':
+                return -1;
+        }
+    }
+
+    async function handleFlashOta(e: SubmitEvent) {
+        e.preventDefault();
+        const releaseId = Number(selectedReleaseId);
+        if (!releaseId) {
+            otaError = 'Select a firmware release to flash.';
+            return;
+        }
+
+        flashingOta = true;
+        otaError = null;
+        otaNotice = null;
+
+        try {
+            const res = await triggerDeviceOta(apiToken, liveDevice.id, releaseId);
+            if (res.deployment) {
+                liveDeployments = [
+                    res.deployment,
+                    ...liveDeployments.filter((d) => d.id !== res.deployment.id),
+                ].slice(0, 25);
+            }
+            const rel = releaseById.get(releaseId);
+            const versionLabel = rel ? `v${rel.version}` : `release #${releaseId}`;
+            otaNotice = res.dispatched
+                ? `Dispatched OTA ${versionLabel} to ${liveDevice.name}.`
+                : `Queued OTA ${versionLabel} — device is offline and will flash on reconnect.`;
+        } catch (err) {
+            otaError = err instanceof Error ? err.message : 'Failed to trigger OTA update';
+        } finally {
+            flashingOta = false;
+        }
     }
 
     const variableEntries = $derived(
@@ -549,6 +714,219 @@ await node.publish('telemetry/heartbeat', {
 
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
             <div class="lg:col-span-6 space-y-6">
+                <!-- Over-the-Air (OTA) Updates Panel -->
+                <section class="rounded-xl border border-zinc-800 bg-zinc-900/70 overflow-hidden">
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/90 px-4 py-3">
+                        <div>
+                            <div class="flex items-center gap-2">
+                                <h2 class="text-sm font-semibold text-zinc-100">Over-the-Air (OTA) Updates</h2>
+                                <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
+                                    v{liveDevice.firmware_version || '0.0.0'}
+                                </span>
+                            </div>
+                            <p class="mt-0.5 text-xs text-zinc-500">
+                                Flash firmware releases via <span class="font-mono">POST /devices/{liveDevice.id}/ota</span>
+                            </p>
+                        </div>
+                        {#if latestDeployment}
+                            <StatusBadge
+                                kind="ota"
+                                status={latestDeployment.status}
+                                progress={latestDeployment.progress}
+                                compact
+                            />
+                        {/if}
+                    </div>
+
+                    <div class="p-4 space-y-4">
+                        {#if sortedReleases.length === 0}
+                            <div class="rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-4 py-5 text-center">
+                                <p class="font-mono text-xs text-zinc-400">
+                                    No firmware releases available yet.
+                                </p>
+                                <p class="mt-1 text-xs text-zinc-500">
+                                    Upload a <span class="font-mono">.bin</span> release from the
+                                    <Link href="/" class="text-cyan-400 hover:text-cyan-300 underline underline-offset-2">
+                                        Fleet Dashboard
+                                    </Link>
+                                    to flash this device over the air.
+                                </p>
+                            </div>
+                        {:else}
+                            <form onsubmit={handleFlashOta} class="space-y-2.5">
+                                <label for="ota-release-select" class="block font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                                    Target Firmware Release
+                                </label>
+                                <div class="flex flex-col gap-2 sm:flex-row">
+                                    <select
+                                        id="ota-release-select"
+                                        bind:value={selectedReleaseId}
+                                        class="flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-2 font-mono text-xs text-zinc-100 focus:border-cyan-500/60 focus:outline-none"
+                                    >
+                                        {#each sortedReleases as rel (rel.id)}
+                                            <option value={String(rel.id)}>
+                                                v{rel.version} · {rel.platform}{rel.platform === liveDevice.platform ? ' ★' : ''} · {formatBytes(rel.size_bytes)} — {rel.filename}
+                                            </option>
+                                        {/each}
+                                    </select>
+                                    <button
+                                        type="submit"
+                                        disabled={flashingOta || !selectedReleaseId}
+                                        class="shrink-0 rounded-md bg-cyan-400 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-cyan-300 disabled:opacity-50 cursor-pointer"
+                                    >
+                                        {flashingOta ? 'Flashing…' : 'Flash OTA'}
+                                    </button>
+                                </div>
+                                {#if selectedReleaseId}
+                                    {@const chosen = releaseById.get(Number(selectedReleaseId))}
+                                    {#if chosen}
+                                        <p class="font-mono text-[11px] text-zinc-500">
+                                            sha256:{shortSha(chosen.sha256)} · fleet:{chosen.fleet || 'default'}
+                                            {#if chosen.notes}
+                                                · {chosen.notes}
+                                            {/if}
+                                        </p>
+                                    {/if}
+                                {/if}
+                            </form>
+                        {/if}
+
+                        {#if otaNotice}
+                            <p class="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                                {otaNotice}
+                            </p>
+                        {/if}
+
+                        {#if otaError}
+                            <p class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                                {otaError}
+                            </p>
+                        {/if}
+
+                        {#if latestDeployment}
+                            {@const activeRel = releaseById.get(latestDeployment.release_id)}
+                            {@const rank = otaStageRank(latestDeployment.status)}
+                            {@const clampedPct = Math.max(
+                                latestDeployment.status === 'succeeded'
+                                    ? 100
+                                    : latestDeployment.status === 'pending'
+                                      ? 6
+                                      : 4,
+                                Math.min(100, latestDeployment.progress),
+                            )}
+                            <div
+                                class={`rounded-lg border p-3.5 space-y-3 ${
+                                    latestDeployment.status === 'failed'
+                                        ? 'border-rose-500/30 bg-rose-500/5'
+                                        : latestDeployment.status === 'succeeded'
+                                          ? 'border-emerald-500/30 bg-emerald-500/5'
+                                          : 'border-cyan-500/30 bg-cyan-500/5'
+                                }`}
+                            >
+                                <div class="flex items-center justify-between gap-2">
+                                    <div class="font-mono text-xs">
+                                        <span class="text-zinc-400">Deployment #{latestDeployment.id}</span>
+                                        <span class="mx-1.5 text-zinc-600">→</span>
+                                        <span class="font-semibold text-zinc-100">
+                                            {activeRel ? `v${activeRel.version}` : `release #${latestDeployment.release_id}`}
+                                        </span>
+                                    </div>
+                                    <span class="font-mono text-xs font-semibold text-zinc-200">
+                                        {Math.round(latestDeployment.status === 'succeeded' ? 100 : latestDeployment.progress)}%
+                                    </span>
+                                </div>
+
+                                <div class="relative h-2.5 w-full overflow-hidden rounded-full bg-zinc-800/90">
+                                    <div
+                                        class={`relative h-full overflow-hidden rounded-full transition-all duration-300 ${
+                                            latestDeployment.status === 'failed'
+                                                ? 'bg-rose-500'
+                                                : latestDeployment.status === 'succeeded'
+                                                  ? 'bg-emerald-400'
+                                                  : latestDeployment.status === 'flashing'
+                                                    ? 'bg-amber-400'
+                                                    : latestDeployment.status === 'rebooting'
+                                                      ? 'bg-violet-400'
+                                                      : 'bg-cyan-400'
+                                        }`}
+                                        style={`width: ${clampedPct}%`}
+                                    >
+                                        {#if isDeploymentActive}
+                                            <span class="ota-progress-shimmer absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/35 to-transparent"></span>
+                                        {/if}
+                                    </div>
+                                </div>
+
+                                <div class="grid grid-cols-4 gap-1.5 font-mono text-[10px]">
+                                    {#each otaStages as stage, idx (stage.key)}
+                                        {@const stepRank = idx + 1}
+                                        {@const reached = rank >= stepRank}
+                                        {@const current = latestDeployment.status === stage.key}
+                                        <div
+                                            class={`rounded px-2 py-1 text-center border transition-colors ${
+                                                latestDeployment.status === 'failed'
+                                                    ? 'border-zinc-800 bg-zinc-900/60 text-zinc-500'
+                                                    : current
+                                                      ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200 font-semibold'
+                                                      : reached
+                                                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                                                        : 'border-zinc-800/80 bg-zinc-950/50 text-zinc-600'
+                                            }`}
+                                        >
+                                            {stage.label}
+                                        </div>
+                                    {/each}
+                                </div>
+
+                                {#if latestDeployment.status === 'failed' && latestDeployment.error_message}
+                                    <p class="font-mono text-xs text-rose-300">
+                                        error: {latestDeployment.error_message}
+                                    </p>
+                                {/if}
+                            </div>
+                        {/if}
+
+                        {#if liveDeployments.length > 0}
+                            <div class="space-y-2 pt-2 border-t border-zinc-800/80">
+                                <p class="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                                    Recent OTA History ({liveDeployments.length})
+                                </p>
+                                <div class="divide-y divide-zinc-800/70 rounded-lg border border-zinc-800/80 bg-zinc-950/50 overflow-hidden">
+                                    {#each liveDeployments.slice(0, 8) as dep (dep.id)}
+                                        {@const rel = releaseById.get(dep.release_id)}
+                                        <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 font-mono text-xs">
+                                            <div class="min-w-0">
+                                                <span class="text-zinc-200">
+                                                    {rel ? `v${rel.version}` : `release #${dep.release_id}`}
+                                                </span>
+                                                {#if rel}
+                                                    <span class="ml-1.5 text-[11px] text-zinc-500">{rel.platform}</span>
+                                                {/if}
+                                                {#if dep.status === 'failed' && dep.error_message}
+                                                    <p class="mt-0.5 truncate text-[11px] text-rose-300" title={dep.error_message}>
+                                                        {dep.error_message}
+                                                    </p>
+                                                {/if}
+                                            </div>
+                                            <div class="flex items-center gap-2.5 shrink-0">
+                                                <StatusBadge
+                                                    kind="ota"
+                                                    status={dep.status}
+                                                    progress={dep.progress}
+                                                    compact
+                                                />
+                                                <span class="text-[11px] text-zinc-500">
+                                                    {formatRelativeTime(dep.completed_at ?? dep.updated_at)}
+                                                </span>
+                                            </div>
+                                        </div>
+                                    {/each}
+                                </div>
+                            </div>
+                        {/if}
+                    </div>
+                </section>
+
                 <!-- Variables Panel -->
                 <section class="rounded-xl border border-zinc-800 bg-zinc-900/70 overflow-hidden">
                     <div class="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/90 px-4 py-3">

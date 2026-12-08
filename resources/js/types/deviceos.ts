@@ -26,6 +26,36 @@ export type DeviceEvent = {
     published_at: string;
 };
 
+export type FirmwareRelease = {
+    id: number;
+    uid: string;
+    version: string;
+    platform: string;
+    fleet: string;
+    filename: string;
+    sha256: string;
+    size_bytes: number;
+    notes: string;
+    created_at: string;
+    updated_at: string;
+};
+
+export type OtaStatus = 'pending' | 'downloading' | 'flashing' | 'rebooting' | 'succeeded' | 'failed';
+
+export type OtaDeployment = {
+    id: number;
+    uid: string;
+    release_id: number;
+    device_id: number;
+    status: OtaStatus;
+    progress: number;
+    error_message: string;
+    started_at: string | null;
+    completed_at: string | null;
+    created_at: string;
+    updated_at: string;
+};
+
 export type Stats = {
     total_devices: number;
     online_devices: number;
@@ -47,12 +77,46 @@ export type EventFrame = {
     event: DeviceEvent;
 };
 
+export type OtaStatusFrame = {
+    type: 'ota.status';
+    deployment_id: number;
+    device_id: number;
+    release_id: number;
+    status: OtaDeployment['status'];
+    progress: number;
+    error?: string;
+};
+
 export type ServerFrame =
     | { type: 'connected'; [key: string]: unknown }
     | EventFrame
     | PresenceFrame
+    | OtaStatusFrame
     | { type: 'pong' }
     | { type: 'error'; message?: string; error?: string };
+
+export type UploadFirmwareReleaseInput = {
+    file: File;
+    version: string;
+    platform: string;
+    fleet: string;
+    notes?: string;
+};
+
+export type TriggerDeviceOtaResponse = {
+    deployment: OtaDeployment;
+    dispatched: boolean;
+};
+
+export type RolloutFleetOtaInput = {
+    release_id: number;
+    online_only: boolean;
+};
+
+export type RolloutFleetOtaResponse = {
+    deployments: OtaDeployment[];
+    dispatched_count: number;
+};
 
 export type CreateDeviceInput = {
     name: string;
@@ -96,6 +160,8 @@ export type DashboardProps = {
     stats: Stats;
     apiToken: string;
     fleets: string[];
+    releases?: FirmwareRelease[];
+    deployments?: OtaDeployment[];
 };
 
 export type DeviceShowProps = {
@@ -103,4 +169,6 @@ export type DeviceShowProps = {
     variables: Record<string, unknown>;
     recentEvents: DeviceEvent[];
     apiToken: string;
+    releases?: FirmwareRelease[];
+    deployments?: OtaDeployment[];
 };
