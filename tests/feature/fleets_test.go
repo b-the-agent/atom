@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -330,5 +331,81 @@ func TestAbortingARolloutPutsTheFleetBackOnItsRelease(t *testing.T) {
 	latest, err := model.Query[models.OTADeployment]().WhereEq("device_id", probe.ID).OrderByDesc("id").First(ctx)
 	if err != nil || latest.ReleaseID != v1.ID || latest.Status != models.OTAStatusPending {
 		t.Fatalf("expected the device to be sent back to 1.0.0, got %+v (%v)", latest, err)
+	}
+}
+
+func TestLockingADeviceToARelease(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	team, _ := newTeam(t, ctx)
+	other, _ := newTeam(t, ctx)
+	authed := client.WithToken(newToken(t, ctx, team, models.TokenScopeAdmin))
+	outsider := client.WithToken(newToken(t, ctx, other, models.TokenScopeAdmin))
+
+	v1 := newRelease(t, ctx, team, "1.0.0", "home")
+	v2 := newRelease(t, ctx, team, "2.0.0", "home")
+	argon := models.FirmwareRelease{TeamID: team.ID, UID: "rel_argon", Version: "9.0.0", Platform: "argon", Fleet: "home", Filename: "fw.bin", StoragePath: "x", SHA256: "0"}
+	if err := model.Create(ctx, &argon); err != nil {
+		t.Fatal(err)
+	}
+	probe := authed.PostJSON("/api/v1/devices", map[string]any{
+		"name": "probe", "fleet": "home", "platform": "esp32", "firmware_version": "2.0.0",
+	}).AssertCreated().JSON[deviceCreateResp]().Device
+	authed.PatchJSON(fmt.Sprintf("/api/v1/devices/%d", probe.ID), map[string]any{"development": true}).AssertOK()
+	authed.PutJSON("/api/v1/fleets/home/firmware", map[string]any{"release_id": v2.ID}).AssertOK()
+	lockURL := fmt.Sprintf("/api/v1/devices/%d/firmware-lock", probe.ID)
+
+	outsider.PutJSON(lockURL, map[string]any{"release_id": v1.ID}).AssertNotFound()
+	authed.PutJSON(lockURL, map[string]any{"release_id": argon.ID}).AssertStatus(http.StatusUnprocessableEntity)
+
+	// A lock wins over development, and the device starts installing the locked release.
+	locked := authed.PutJSON(lockURL, map[string]any{"release_id": v1.ID}).AssertOK().JSON[struct {
+		Device     models.Device         `json:"device"`
+		Deployment *models.OTADeployment `json:"deployment"`
+	}]()
+	if locked.Device.LockedReleaseID == nil || *locked.Device.LockedReleaseID != v1.ID || locked.Deployment == nil || locked.Deployment.ReleaseID != v1.ID {
+		t.Fatalf("expected the device locked to and updating to 1.0.0, got %+v", locked)
+	}
+	authed.PostJSON(fmt.Sprintf("/api/v1/devices/%d/ota", probe.ID), map[string]any{"release_id": v2.ID}).
+		AssertStatus(http.StatusUnprocessableEntity)
+
+	// Unlocking withdraws the queued 1.0.0, and the development device keeps its firmware.
+	authed.DeleteJSON(lockURL).AssertOK()
+	withdrawn, err := model.Find[models.OTADeployment](ctx, locked.Deployment.ID)
+	if err != nil || withdrawn.Status != models.OTAStatusFailed {
+		t.Fatalf("expected the locked update withdrawn, got %q (%v)", withdrawn.Status, err)
+	}
+	if n, _ := model.Query[models.OTADeployment]().WhereEq("device_id", probe.ID).WhereEq("status", models.OTAStatusPending).Count(ctx); n != 0 {
+		t.Fatalf("expected nothing queued after unlocking a development device, got %d", n)
+	}
+
+	// Locking a device a rollout wave is updating takes it out of the wave.
+	v3 := newRelease(t, ctx, team, "3.0.0", "home")
+	worker := authed.PostJSON("/api/v1/devices", map[string]any{
+		"name": "worker", "fleet": "home", "platform": "esp32", "firmware_version": "2.0.0",
+	}).AssertCreated().JSON[deviceCreateResp]().Device
+	online, _ := model.Find[models.Device](ctx, worker.ID)
+	if err := model.Update(ctx, &online, db.Values{"online": true}); err != nil {
+		t.Fatal(err)
+	}
+	rollout := authed.PostJSON("/api/v1/rollouts", map[string]any{
+		"release_id": v3.ID, "waves": []map[string]any{{"rest": true, "checks": []string{"manual"}}},
+	}).AssertCreated().JSON[rolloutResp]().Rollout
+	if deps := deploymentsOf(t, ctx, worker.ID); len(deps) != 1 || deps[0].ReleaseID != v3.ID {
+		t.Fatalf("expected the rollout to offer 3.0.0, got %+v", deps)
+	}
+	authed.PutJSON(fmt.Sprintf("/api/v1/devices/%d/firmware-lock", worker.ID), map[string]any{"release_id": v1.ID}).AssertOK()
+	if deps := deploymentsOf(t, ctx, worker.ID); len(deps) != 1 || deps[0].ReleaseID != v1.ID {
+		t.Fatalf("expected only the locked 1.0.0 queued, got %+v", deps)
+	}
+	wave, err := model.Query[models.RolloutWave]().WhereEq("rollout_id", rollout.ID).First(ctx)
+	if err != nil || slices.Contains(wave.MemberIDs.V, worker.ID) {
+		t.Fatalf("expected the locked device out of the wave, got %v (%v)", wave.MemberIDs.V, err)
+	}
+
+	// Renaming the fleet carries its rollout along.
+	authed.PatchJSON("/api/v1/fleets/home", map[string]any{"name": "house"}).AssertOK()
+	if renamed, _ := model.Find[models.Rollout](ctx, rollout.ID); renamed.Fleet != "house" {
+		t.Fatalf("expected the rollout renamed with its fleet, got %q", renamed.Fleet)
 	}
 }

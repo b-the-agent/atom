@@ -13,6 +13,7 @@ import (
 	"app/handlers/clilogintokens"
 	"app/handlers/devicecommands"
 	"app/handlers/deviceevents"
+	"app/handlers/devicefirmwarelocks"
 	"app/handlers/devicefunctions"
 	"app/handlers/deviceinfo"
 	"app/handlers/deviceota"
@@ -103,6 +104,8 @@ func API(route *routing.Router, cfg *config.Config) {
 		operate.Get("/ota", otadeployments.Index)
 		operate.Get("/devices/{device}/ota", deviceota.Index)
 		operate.Post("/devices/{device}/ota", deviceota.Store)
+		operate.Put("/devices/{device}/firmware-lock", devicefirmwarelocks.Update)
+		operate.Delete("/devices/{device}/firmware-lock", devicefirmwarelocks.Destroy)
 		operate.Get("/fleets", fleets.Index)
 		operate.Post("/fleets", fleets.Store)
 		operate.Get("/fleets/{fleet}", fleets.Show)

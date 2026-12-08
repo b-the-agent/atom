@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"go.laravel.com/db"
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
@@ -117,7 +118,16 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	var fleet *models.Fleet
+	found, err := middleware.Scoped[models.Fleet](r).WhereEq("name", device.Fleet).With("firmware_release").First(r)
+	if err == nil {
+		fleet = &found
+	} else if !db.IsNotFound(err) {
+		return web.Fail(err)
+	}
+
 	return inertia.Render("DeviceShow", inertia.Props{
+		"fleet":        fleet,
 		"device":       device,
 		"variables":    device.Variables,
 		"recentEvents": deviceEvents,

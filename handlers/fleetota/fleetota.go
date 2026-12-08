@@ -55,6 +55,9 @@ func Store(r *web.Request) *web.Response {
 	deployments := make([]models.OTADeployment, 0, len(devices))
 	dispatchedCount := 0
 	for _, dev := range devices {
+		if dev.LockedReleaseID != nil {
+			continue
+		}
 		dep, dispatched, err := actions.CreateOTADeployment(r, dev, release, form.Force, nil)
 		if err != nil {
 			return web.Fail(err)

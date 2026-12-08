@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"go.laravel.com/db"
 	"go.laravel.com/model"
@@ -15,6 +16,7 @@ var (
 	ErrFleetHasDevices   = errors.New("move or delete this fleet's devices first")
 	ErrFleetPlatform     = errors.New("this release is built for a different platform than the fleet")
 	ErrFleetRolloutGoing = errors.New("a rollout is in progress in this fleet; let it finish or abort it first")
+	ErrDevicePlatform    = errors.New("this release is built for a different platform than the device")
 )
 
 var activeOTAStatuses = []string{
@@ -241,17 +243,27 @@ func SyncDeviceFirmware(ctx context.Context, device models.Device) (*models.OTAD
 	if err != nil || release == nil {
 		return nil, err
 	}
-	going, err := rolloutGoverns(ctx, device.TeamID, device.Fleet)
-	if err != nil || going {
-		return nil, err
+	if device.LockedReleaseID == nil {
+		going, err := rolloutGoverns(ctx, device.TeamID, device.Fleet)
+		if err != nil || going {
+			return nil, err
+		}
 	}
 
 	return deployTargetRelease(ctx, device, *release)
 }
 
-// TargetRelease is the release device should run: its fleet's released
-// firmware, or none for a development device.
+// TargetRelease is the release device should run: the one it is locked to,
+// else its fleet's released firmware, or none for a development device.
 func TargetRelease(ctx context.Context, device models.Device) (*models.FirmwareRelease, error) {
+	if device.LockedReleaseID != nil {
+		release, err := model.Find[models.FirmwareRelease](ctx, *device.LockedReleaseID)
+		if err != nil {
+			return nil, fmt.Errorf("load locked release: %w", err)
+		}
+
+		return &release, nil
+	}
 	if device.Development {
 		return nil, nil
 	}
@@ -306,8 +318,8 @@ func deployTargetRelease(ctx context.Context, device models.Device, release mode
 }
 
 // WithdrawTargetFirmware cancels device's queued update to the release it
-// should run, before that changes: it becomes a development device or leaves
-// its fleet.
+// should run, before that changes: it becomes a development device, leaves
+// its fleet, or is locked or unlocked.
 func WithdrawTargetFirmware(ctx context.Context, device models.Device) error {
 	release, err := TargetRelease(ctx, device)
 	if err != nil || release == nil {
@@ -325,4 +337,72 @@ func WithdrawTargetFirmware(ctx context.Context, device models.Device) error {
 	}
 
 	return nil
+}
+
+// LockDeviceFirmware pins device to release and starts updating it, like
+// Particle's "lock and flash now". A nil release unlocks it, and it follows its
+// fleet again.
+func LockDeviceFirmware(ctx context.Context, device *models.Device, release *models.FirmwareRelease) (*models.OTADeployment, error) {
+	if release != nil && !platformMatches(device.Platform, release.Platform) {
+		return nil, ErrDevicePlatform
+	}
+	if err := WithdrawTargetFirmware(ctx, *device); err != nil {
+		return nil, err
+	}
+	if release != nil {
+		if err := withdrawOtherUpdates(ctx, device.ID, release.ID); err != nil {
+			return nil, err
+		}
+	}
+
+	var releaseID *int64
+	if release != nil {
+		releaseID = &release.ID
+	}
+	if err := model.Update(ctx, device, db.Values{"locked_release_id": releaseID}); err != nil {
+		return nil, fmt.Errorf("lock device firmware: %w", err)
+	}
+
+	return SyncDeviceFirmware(ctx, *device)
+}
+
+// withdrawOtherUpdates cancels device's queued updates to any release but
+// releaseID, so a lock wins over a manual flash, a fleet deploy, or a rollout
+// wave already under way. The device leaves the wave instead of counting as
+// one of its failures.
+func withdrawOtherUpdates(ctx context.Context, deviceID, releaseID int64) error {
+	queued, err := model.Query[models.OTADeployment]().
+		WhereEq("device_id", deviceID).
+		WhereNe("release_id", releaseID).
+		WhereIn("status", []string{models.OTAStatusPending, models.OTAStatusDeferred}).
+		Get(ctx)
+	if err != nil {
+		return fmt.Errorf("load queued updates: %w", err)
+	}
+
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		for _, dep := range queued {
+			if dep.RolloutWaveID == nil {
+				err := model.Update(ctx, &dep, db.Values{"status": models.OTAStatusFailed, "error_message": "withdrawn: the device was locked to another release"})
+				if err != nil {
+					return fmt.Errorf("withdraw update: %w", err)
+				}
+				continue
+			}
+
+			wave, err := model.Find[models.RolloutWave](ctx, *dep.RolloutWaveID)
+			if err != nil {
+				return fmt.Errorf("load rollout wave: %w", err)
+			}
+			members := slices.DeleteFunc(slices.Clone(wave.MemberIDs.V), func(id int64) bool { return id == deviceID })
+			if err := model.Update(ctx, &wave, db.Values{"member_ids_json": db.NewJSON(members)}); err != nil {
+				return fmt.Errorf("drop device from rollout wave: %w", err)
+			}
+			if err := model.Delete(ctx, &dep); err != nil {
+				return fmt.Errorf("withdraw rollout update: %w", err)
+			}
+		}
+
+		return nil
+	})
 }

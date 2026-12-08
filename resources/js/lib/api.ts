@@ -254,6 +254,22 @@ export async function addDevicesToFleet(
     return requestJson(fleetUrl(name, '/devices'), { method: 'POST', body: JSON.stringify({ device_ids: deviceIds }) });
 }
 
+export async function lockDeviceFirmware(
+    deviceId: number,
+    releaseId: number,
+): Promise<{ device: Device; deployment: OtaDeployment | null }> {
+    return requestJson(`/api/v1/devices/${deviceId}/firmware-lock`, {
+        method: 'PUT',
+        body: JSON.stringify({ release_id: releaseId }),
+    });
+}
+
+export async function unlockDeviceFirmware(
+    deviceId: number,
+): Promise<{ device: Device; deployment: OtaDeployment | null }> {
+    return requestJson(`/api/v1/devices/${deviceId}/firmware-lock`, { method: 'DELETE' });
+}
+
 export async function createToken(input: CreateTokenInput): Promise<CreateTokenResponse> {
     return requestJson<CreateTokenResponse>('/api/v1/tokens', {
         method: 'POST',

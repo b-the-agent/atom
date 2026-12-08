@@ -15,14 +15,16 @@ type Device struct {
 	FirmwareVersion string `json:"firmware_version" db:",default"`
 	Online          bool   `json:"online" db:",default"`
 	// A development device keeps the firmware flashed to it instead of its fleet's release.
-	Development    bool       `json:"development" db:",default"`
-	LastSeenAt     *time.Time `json:"last_seen_at"`
-	FunctionsJSON  string     `json:"-" db:"functions_json,default"`
-	ComponentsJSON string     `json:"-" db:"components_json,default"`
-	MetadataJSON   string     `json:"-" db:"metadata_json,default"`
-	InfoJSON       string     `json:"-" db:"info_json,default"`
-	TagsJSON       string     `json:"-" db:"tags_json,default"`
-	InfoUpdatedAt  *time.Time `json:"info_updated_at"`
+	Development bool `json:"development" db:",default"`
+	// LockedReleaseID pins the device to one release, whatever its fleet runs.
+	LockedReleaseID *int64     `json:"locked_release_id"`
+	LastSeenAt      *time.Time `json:"last_seen_at"`
+	FunctionsJSON   string     `json:"-" db:"functions_json,default"`
+	ComponentsJSON  string     `json:"-" db:"components_json,default"`
+	MetadataJSON    string     `json:"-" db:"metadata_json,default"`
+	InfoJSON        string     `json:"-" db:"info_json,default"`
+	TagsJSON        string     `json:"-" db:"tags_json,default"`
+	InfoUpdatedAt   *time.Time `json:"info_updated_at"`
 	// Reported by the device in device.hello and device.goodbye.
 	VariableTypesJSON    string     `json:"-" db:"variable_types_json,default"`
 	LastResetReason      string     `json:"last_reset_reason" db:",default"`

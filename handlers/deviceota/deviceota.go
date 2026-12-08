@@ -58,6 +58,9 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	if device.LockedReleaseID != nil && *device.LockedReleaseID != release.ID {
+		return web.Invalid("release_id", "This device is locked to another release. Unlock it or lock it to this one instead.")
+	}
 
 	dep, dispatched, err := actions.CreateOTADeployment(r, device, release, form.Force, nil)
 	if err != nil {

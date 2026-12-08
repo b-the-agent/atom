@@ -27,13 +27,14 @@ type Fleet struct {
 	DeviceCount   int `json:"device_count" db:"-"`
 	OnlineCount   int `json:"online_count" db:"-"`
 	UpToDateCount int `json:"up_to_date_count" db:"-"`
-	// DevelopmentCount is the devices excluded from the released firmware.
+	// DevelopmentCount and LockedCount are the devices that don't follow the released firmware.
 	DevelopmentCount int `json:"development_count" db:"-"`
+	LockedCount      int `json:"locked_count" db:"-"`
 }
 
 // Tally fills the device counts from the fleet's devices.
 func (f *Fleet) Tally(devices []Device) {
-	f.DeviceCount, f.OnlineCount, f.UpToDateCount, f.DevelopmentCount = 0, 0, 0, 0
+	f.DeviceCount, f.OnlineCount, f.UpToDateCount, f.DevelopmentCount, f.LockedCount = 0, 0, 0, 0, 0
 	for _, d := range devices {
 		if d.Fleet != f.Name {
 			continue
@@ -42,9 +43,12 @@ func (f *Fleet) Tally(devices []Device) {
 		if d.Online {
 			f.OnlineCount++
 		}
-		if d.Development {
+		switch {
+		case d.LockedReleaseID != nil:
+			f.LockedCount++
+		case d.Development:
 			f.DevelopmentCount++
-		} else if f.FirmwareRelease != nil && d.FirmwareVersion == f.FirmwareRelease.Version {
+		case f.FirmwareRelease != nil && d.FirmwareVersion == f.FirmwareRelease.Version:
 			f.UpToDateCount++
 		}
 	}

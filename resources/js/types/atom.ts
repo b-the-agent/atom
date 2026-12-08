@@ -8,6 +8,8 @@ export type Device = {
     online: boolean;
     /** Keeps the firmware flashed to it instead of its fleet's released firmware. */
     development: boolean;
+    /** Pins the device to one release, whatever its fleet runs. */
+    locked_release_id: number | null;
     last_seen_at: string | null;
     functions: string[];
     variables: Record<string, unknown>;
@@ -74,6 +76,7 @@ export type Fleet = {
     online_count: number;
     up_to_date_count: number;
     development_count: number;
+    locked_count: number;
     created_at: string;
     updated_at: string;
 };
@@ -356,6 +359,8 @@ export type DeviceShowProps = {
     recentEvents: DeviceEvent[];
     releases?: FirmwareRelease[];
     deployments?: OtaDeployment[];
+    /** The device's fleet with its released firmware; missing for a fleet that no longer exists. */
+    fleet?: Fleet;
 };
 
 export type TelemetryChannel = {

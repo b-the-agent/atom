@@ -563,8 +563,8 @@ func startWave(ctx context.Context, rollout *models.Rollout, wave *models.Rollou
 	bus := services.From(ctx).Bus
 	members := []models.Device{}
 	for _, d := range devices {
-		// Development devices keep the firmware flashed to them, as with fleet releases...
-		if taken[d.ID] || d.Development || !platformMatches(d.Platform, release.Platform) {
+		// Development and locked devices keep their firmware, as with fleet releases...
+		if taken[d.ID] || d.Development || d.LockedReleaseID != nil || !platformMatches(d.Platform, release.Platform) {
 			continue
 		}
 		switch {

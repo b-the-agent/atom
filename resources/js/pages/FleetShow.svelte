@@ -86,7 +86,7 @@
 
     const released = $derived(fleet.firmware_release ?? null);
     const onlineCount = $derived(liveDevices.filter((d) => d.online).length);
-    const targets = $derived(liveDevices.filter((d) => !d.development));
+    const targets = $derived(liveDevices.filter((d) => !d.development && !d.locked_release_id));
     const upToDate = $derived(released ? targets.filter((d) => d.firmware_version === released.version).length : 0);
 
     const latestDeploymentByDevice = $derived.by(() => {
@@ -118,6 +118,10 @@
         }
         if (dep?.status === 'deferred') {
             return { tone: 'warn', label: 'Update deferred' };
+        }
+        if (device.locked_release_id) {
+            const locked = releases.find((r) => r.id === device.locked_release_id);
+            return { tone: null, label: locked ? `Locked to v${locked.version}` : 'Locked' };
         }
         if (device.development) {
             return { tone: null, label: 'Development device' };
@@ -323,6 +327,7 @@
                     {upToDate} of {plural(targets.length, 'device')} on v{released.version}
                     {#if updatingCount > 0}· {updatingCount} updating{/if}
                     {#if fleet.development_count > 0}· {fleet.development_count} in development{/if}
+                    {#if fleet.locked_count > 0}· {fleet.locked_count} locked{/if}
                 </span>
             </div>
         {/if}

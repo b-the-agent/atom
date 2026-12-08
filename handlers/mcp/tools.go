@@ -210,6 +210,21 @@ var tools = []tool{
 		},
 	},
 	{
+		Name: "lock_device_firmware", Title: "Lock a device to a release", Ability: middleware.Operate,
+		Method: http.MethodPut, Path: "/devices/{device}/firmware-lock",
+		Description: "Pin one device to a firmware release, like Particle's per-device firmware lock. The device installs it now or when it reconnects and stays on it whatever its fleet releases or rolls out, until unlocked. Moving the device to another fleet clears the lock.",
+		Params: []param{
+			deviceParam,
+			{Name: "release_id", Type: "integer", Description: "The release to lock to, from list_releases. Must match the device's platform.", Required: true},
+		},
+	},
+	{
+		Name: "unlock_device_firmware", Title: "Unlock a device's firmware", Ability: middleware.Operate,
+		Method: http.MethodDelete, Path: "/devices/{device}/firmware-lock",
+		Description: "Remove a device's firmware lock so it follows its fleet's released firmware again.",
+		Params:      []param{deviceParam},
+	},
+	{
 		Name: "list_fleets", Title: "List fleets", Ability: middleware.Operate, ReadOnly: true,
 		Method: http.MethodGet, Path: "/fleets",
 		Description: "List the team's fleets, Atom's equivalent of Particle products, with their platform, released firmware, and how many devices are online, on the released firmware, or in development.",

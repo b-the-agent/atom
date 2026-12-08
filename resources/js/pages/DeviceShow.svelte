@@ -40,7 +40,9 @@
         sendDeviceCommand,
         setDeviceSignal,
         setDeviceVariable,
+        lockDeviceFirmware,
         triggerDeviceOta,
+        unlockDeviceFirmware,
         updateDevice,
     } from '@/lib/api';
     import {
@@ -85,6 +87,7 @@
         recentEvents = [],
         releases = [],
         deployments = [],
+        fleet,
     }: DeviceShowProps = $props();
 
     let liveDevice = $state<Device>({} as Device);
@@ -99,6 +102,7 @@
 
     let selectedReleaseId = $state<string | null>(null);
     let flashing = $state(false);
+    let locking = $state(false);
     let forceFlash = $state(false);
 
     let commands = $state<DeviceCommandRecord[]>([]);
@@ -494,6 +498,10 @@
     );
 
     const chosenRelease = $derived(selectedReleaseId ? releaseById.get(Number(selectedReleaseId)) : undefined);
+    const lockedRelease = $derived(
+        liveDevice.locked_release_id ? releaseById.get(liveDevice.locked_release_id) : undefined,
+    );
+    const fleetRelease = $derived(fleet?.firmware_release);
     const latestDeployment = $derived(liveDeployments[0] ?? null);
     const variableEntries = $derived(Object.entries(liveVariables).sort(([a], [b]) => a.localeCompare(b)));
     const metadataEntries = $derived(Object.entries(liveDevice.metadata ?? {}));
@@ -591,6 +599,33 @@ atom.subscribe('', (event) => {
             });
         } finally {
             flashing = false;
+        }
+    }
+
+    async function setLock(releaseId: number | null) {
+        locking = true;
+        try {
+            const res = releaseId
+                ? await lockDeviceFirmware(liveDevice.id, releaseId)
+                : await unlockDeviceFirmware(liveDevice.id);
+            liveDevice = { ...liveDevice, locked_release_id: res.device.locked_release_id };
+            if (res.deployment && !liveDeployments.some((d) => d.id === res.deployment?.id)) {
+                liveDeployments = [res.deployment, ...liveDeployments].slice(0, 25);
+            }
+            const release = releaseId ? releaseById.get(releaseId) : undefined;
+            toast.success(release ? `Locked to v${release.version}` : 'Unlocked', {
+                description: res.deployment
+                    ? `${liveDevice.name} started updating.`
+                    : release
+                      ? `${liveDevice.name} already runs it.`
+                      : 'The device follows its fleet again.',
+            });
+        } catch (err) {
+            toast.error(releaseId ? 'Device was not locked' : 'Device was not unlocked', {
+                description: err instanceof Error ? err.message : 'The server refused the request.',
+            });
+        } finally {
+            locking = false;
         }
     }
 
@@ -1032,6 +1067,13 @@ atom.subscribe('', (event) => {
                         >
                             {flashing ? 'Sending…' : 'Flash device'}
                         </Button>
+                        <Button
+                            disabled={locking || !selectedReleaseId || liveDevice.locked_release_id === Number(selectedReleaseId)}
+                            focusableWhenDisabled
+                            onclick={() => void setLock(Number(selectedReleaseId))}
+                        >
+                            Lock to this release
+                        </Button>
                         <label class="basis-full items-start">
                             <Checkbox bind:checked={forceFlash} class="mt-0.5"><CheckboxIndicator /></Checkbox>
                             <span>
@@ -1042,6 +1084,27 @@ atom.subscribe('', (event) => {
                             </span>
                         </label>
                     </form>
+
+                    <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-fg-muted">
+                        {#if liveDevice.locked_release_id}
+                            <span>
+                                Locked to
+                                <span class="font-mono text-fg">v{lockedRelease?.version ?? '?'}</span>. It installs this
+                                release and stays on it, whatever its fleet releases.
+                            </span>
+                            <Button data-size="sm" disabled={locking} focusableWhenDisabled onclick={() => void setLock(null)}>
+                                Unlock
+                            </Button>
+                        {:else if liveDevice.development}
+                            <span>A development device keeps whatever firmware you flash to it.</span>
+                        {:else if fleetRelease}
+                            <span>
+                                Follows <span class="font-mono text-fg">v{fleetRelease.version}</span>, the firmware
+                                released to {liveDevice.fleet}. A build flashed here is replaced when the device reconnects,
+                                unless you lock it.
+                            </span>
+                        {/if}
+                    </div>
 
                     {#if chosenRelease}
                         <p class="mt-2 text-xs text-fg-muted">

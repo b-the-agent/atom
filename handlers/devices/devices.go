@@ -191,6 +191,8 @@ func Update(r *web.Request) *web.Response {
 		if _, err := actions.EnsureFleet(r, device.TeamID, fleet); err != nil {
 			return web.Fail(err)
 		}
+		// A lock belongs to the fleet the device leaves...
+		updates["locked_release_id"] = (*int64)(nil)
 	}
 	if development, ok := form.Development.Get(); moving || (ok && development && !device.Development) {
 		if err := actions.WithdrawTargetFirmware(r, device); err != nil {
