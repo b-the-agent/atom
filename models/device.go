@@ -6,18 +6,18 @@ import (
 )
 
 type Device struct {
-	ID              int64          `json:"id"`
-	UID             string         `json:"uid"`
-	Name            string         `json:"name"`
-	Fleet           string         `json:"fleet" db:",default"`
-	Platform        string         `json:"platform" db:",default"`
-	FirmwareVersion string         `json:"firmware_version" db:",default"`
-	Online          bool           `json:"online" db:",default"`
-	LastSeenAt      *time.Time     `json:"last_seen_at"`
-	FunctionsJSON   string         `json:"-" db:"functions_json,default"`
-	MetadataJSON    string         `json:"-" db:"metadata_json,default"`
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
+	ID              int64      `json:"id"`
+	UID             string     `json:"uid"`
+	Name            string     `json:"name"`
+	Fleet           string     `json:"fleet" db:",default"`
+	Platform        string     `json:"platform" db:",default"`
+	FirmwareVersion string     `json:"firmware_version" db:",default"`
+	Online          bool       `json:"online" db:",default"`
+	LastSeenAt      *time.Time `json:"last_seen_at"`
+	FunctionsJSON   string     `json:"-" db:"functions_json,default"`
+	MetadataJSON    string     `json:"-" db:"metadata_json,default"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 
 	Functions []string       `json:"functions" db:"-"`
 	Variables map[string]any `json:"variables" db:"-"`

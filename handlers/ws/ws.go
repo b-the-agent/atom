@@ -227,13 +227,11 @@ func handleFrame(
 		}
 		if frame.FirmwareVersion != "" {
 			updates["firmware_version"] = frame.FirmwareVersion
-			device.FirmwareVersion = frame.FirmwareVersion
 		}
 		if frame.Functions != nil {
 			encoded, err := json.Marshal(frame.Functions)
 			if err == nil {
 				updates["functions_json"] = string(encoded)
-				device.FunctionsJSON = string(encoded)
 			}
 		}
 
