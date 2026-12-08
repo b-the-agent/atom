@@ -16,6 +16,13 @@ config ATOM_WS_UPLINK
 	select WEBSOCKET_CLIENT
 	select DNS_RESOLVER
 
+config ATOM_WS_TLS
+	bool "wss:// servers"
+	default y if ATOM_WS_UPLINK && NET_SOCKETS_SOCKOPT_TLS
+	# OpenThread makes the PSA options promptless, so a .conf line cannot
+	# turn this on. ISRG Root X2's key is P-384.
+	select PSA_WANT_ECC_SECP_R1_384
+
 config ATOM_CONNECT_GATEWAY
 	bool "Relay Thread nodes to the Atom server (Atom Connect gateway)"
 	default y if NET_L2_OPENTHREAD && ATOM_WS_UPLINK

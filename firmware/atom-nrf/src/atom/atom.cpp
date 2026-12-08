@@ -268,6 +268,12 @@ static int cmd_cloud(const struct shell *sh, size_t argc, char **argv)
 		return err;
 	}
 	settings_load_subtree("atom");
+	{
+		atom::Locked l;
+		if (atom::active) {
+			atom::active->restart();
+		}
+	}
 	shell_print(sh, "saved; the uplink reconnects with the new settings");
 	return 0;
 }

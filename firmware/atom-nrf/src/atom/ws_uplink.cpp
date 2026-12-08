@@ -9,9 +9,11 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/socket.h>
+#include <zephyr/net/tls_credentials.h>
 #include <zephyr/net/websocket.h>
 
 #include "atom.h"
+#include "ca_certs.h"
 
 LOG_MODULE_REGISTER(atom_ws, LOG_LEVEL_INF);
 
@@ -33,6 +35,10 @@ public:
 	}
 
 	const char *name() const override { return "websocket"; }
+
+	void restart() override { atomic_set(&restart_requested, 1); }
+
+	atomic_t restart_requested = ATOMIC_INIT(0);
 };
 
 WsUplink uplink;
@@ -42,6 +48,10 @@ WsUplink uplink;
 uint8_t ws_buf[2048];
 uint8_t rx_buf[2048];
 
+constexpr sec_tag_t kCaTag = 1;
+
+/* TLS when the URL is https:// or wss://, checked against ca_certs.h and
+ * the server's name. */
 int open_tcp(const atom::ParsedServerURL &url)
 {
 	struct zsock_addrinfo hints = {};
@@ -58,13 +68,33 @@ int open_tcp(const atom::ParsedServerURL &url)
 
 	int sock = -1;
 	for (auto *ai = res; ai; ai = ai->ai_next) {
-		sock = zsock_socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+		sock = zsock_socket(ai->ai_family, ai->ai_socktype,
+				    url.ssl ? NET_IPPROTO_TLS_1_2 : ai->ai_protocol);
 		if (sock < 0) {
+			LOG_WRN("cannot open a socket (%d)", errno);
 			continue;
+		}
+		if (url.ssl) {
+			sec_tag_t tags[] = {kCaTag};
+			const char *step = nullptr;
+			if (zsock_setsockopt(sock, ZSOCK_SOL_TLS, ZSOCK_TLS_SEC_TAG_LIST, tags,
+					     sizeof(tags)) < 0) {
+				step = "trust anchor";
+			} else if (zsock_setsockopt(sock, ZSOCK_SOL_TLS, ZSOCK_TLS_HOSTNAME,
+						    url.host.c_str(), url.host.size()) < 0) {
+				step = "server name";
+			}
+			if (step) {
+				LOG_WRN("cannot set up TLS: %s (%d)", step, errno);
+				zsock_close(sock);
+				sock = -1;
+				continue;
+			}
 		}
 		if (zsock_connect(sock, ai->ai_addr, ai->ai_addrlen) == 0) {
 			break;
 		}
+		LOG_WRN("cannot connect to %s (%d)", url.host.c_str(), errno);
 		zsock_close(sock);
 		sock = -1;
 	}
@@ -81,12 +111,6 @@ void run_once(const std::string &server, const std::string &token)
 		k_sleep(K_SECONDS(30));
 		return;
 	}
-	if (url.ssl) {
-		LOG_ERR("wss:// needs TLS, which this build does not have yet; use ws:// or http://");
-		k_sleep(K_SECONDS(30));
-		return;
-	}
-
 	int sock = open_tcp(url);
 	if (sock < 0) {
 		return;
@@ -115,7 +139,11 @@ void run_once(const std::string &server, const std::string &token)
 	for (;;) {
 		uint32_t type = 0;
 		uint64_t remaining = 0;
-		int n = websocket_recv_msg(ws, rx_buf, sizeof(rx_buf), &type, &remaining, 60000);
+		int n = websocket_recv_msg(ws, rx_buf, sizeof(rx_buf), &type, &remaining, 1000);
+		if (atomic_clear(&uplink.restart_requested)) {
+			LOG_INF("reconnecting with the new settings");
+			break;
+		}
 		if (n == -EAGAIN) {
 			continue;
 		}
@@ -137,6 +165,10 @@ void run_once(const std::string &server, const std::string &token)
 	k_mutex_lock(&uplink.tx_lock, K_FOREVER);
 	uplink.ws = -1;
 	k_mutex_unlock(&uplink.tx_lock);
+	/* websocket_disconnect() frees only the WebSocket; the TCP or TLS
+	 * socket under it stays allocated until closed here. Closing it first
+	 * also keeps the CLOSE frame from waiting on a dead connection. */
+	zsock_close(sock);
 	websocket_disconnect(ws);
 }
 
@@ -163,6 +195,11 @@ void wait_for_ipv4()
 void ws_thread(void *, void *, void *)
 {
 	k_mutex_init(&uplink.tx_lock);
+	int err = tls_credential_add(kCaTag, TLS_CREDENTIAL_CA_CERTIFICATE, isrg_root_x2_der,
+				     sizeof(isrg_root_x2_der));
+	if (err) {
+		LOG_ERR("cannot load the TLS trust anchor (%d)", err);
+	}
 	uint32_t backoff = 2;
 
 	for (;;) {
@@ -182,7 +219,8 @@ void ws_thread(void *, void *, void *)
 	}
 }
 
-K_THREAD_DEFINE(atom_ws_thread, 6144, ws_thread, nullptr, nullptr, nullptr, K_PRIO_PREEMPT(10), 0,
+/* The TLS handshake runs on this thread. */
+K_THREAD_DEFINE(atom_ws_thread, 8192, ws_thread, nullptr, nullptr, nullptr, K_PRIO_PREEMPT(10), 0,
 		1000);
 
 } // namespace

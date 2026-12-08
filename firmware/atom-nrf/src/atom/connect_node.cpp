@@ -40,6 +40,15 @@ public:
 	}
 
 	const char *name() const override { return "Thread gateway"; }
+
+	void restart() override
+	{
+		k_mutex_lock(&tx_lock, K_FOREVER);
+		if (fd >= 0) {
+			zsock_shutdown(fd, ZSOCK_SHUT_RDWR);
+		}
+		k_mutex_unlock(&tx_lock);
+	}
 };
 
 NodeUplink uplink;

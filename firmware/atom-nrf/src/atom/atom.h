@@ -44,6 +44,8 @@ public:
 	virtual ~Uplink() = default;
 	virtual bool send(const std::string &frame) = 0;
 	virtual const char *name() const = 0;
+	/* Drop the connection; the uplink reconnects with the current config. */
+	virtual void restart() = 0;
 };
 
 void uplink_up(Uplink *uplink);

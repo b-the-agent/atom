@@ -44,7 +44,7 @@ The board shows up as a USB serial port named "Atom" with a shell (`atom>`).
 ```text
 wifi cred add -s "<ssid>" -k 1 -p "<password>"     # Argon: saved and joined at every boot
 wifi connect -s "<ssid>" -k 1 -p "<password>"      # Argon: join now
-atom cloud set http://<server>:8000 <device token> # server URL and this device's token
+atom cloud set https://atom.raygen.dev <device token> # server URL and this device's token
 atom cloud status
 atom nodes                                         # Argon: Xenons it relays
 ot state                                           # Thread role
@@ -67,5 +67,5 @@ Treat the key like a password. Anyone who has it can answer gateway discovery an
 
 ## Limits
 
-- `wss://` servers need TLS, which this build does not have yet; use `ws://` or `http://` URLs.
+- `https://` and `wss://` servers must chain to ISRG Root X2 (Let's Encrypt's ECDSA root, `src/atom/ca_certs.h`). Certificate dates are not checked, since the board has no clock.
 - Over-the-air updates are not implemented for these boards; the server is told so.
