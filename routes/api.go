@@ -8,9 +8,14 @@ import (
 
 	"app/handlers/deviceevents"
 	"app/handlers/devicefunctions"
+	"app/handlers/deviceota"
 	"app/handlers/devices"
 	"app/handlers/devicevariables"
 	"app/handlers/eventstream"
+	"app/handlers/fleetota"
+	"app/handlers/otadeployments"
+	"app/handlers/releasebinaries"
+	"app/handlers/releases"
 	"app/handlers/tokens"
 	"app/handlers/ws"
 	"app/middleware"
@@ -36,6 +41,17 @@ func API(route *routing.Router, cfg *config.Config) {
 		authed.Get("/devices/{device}/variables", devicevariables.Index)
 		authed.Put("/devices/{device}/variables/{key}", devicevariables.Update)
 		authed.Post("/devices/{device}/functions/{name}", devicefunctions.Store)
+
+		authed.Get("/releases", releases.Index)
+		authed.Post("/releases", releases.Store).Limits(web.Limits{Uploads: 64 << 20})
+		authed.Get("/releases/{release}", releases.Show)
+		authed.Get("/releases/{release}/binary", releasebinaries.Show)
+		authed.Delete("/releases/{release}", releases.Destroy)
+
+		authed.Get("/ota", otadeployments.Index)
+		authed.Get("/devices/{device}/ota", deviceota.Index)
+		authed.Post("/devices/{device}/ota", deviceota.Store)
+		authed.Post("/fleets/{fleet}/ota", fleetota.Store)
 
 		authed.Get("/events", deviceevents.Index)
 		authed.Post("/events", deviceevents.Store)

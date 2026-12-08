@@ -41,6 +41,19 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	releases, err := model.Query[models.FirmwareRelease]().OrderByDesc("id").Get(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	recentDeployments, err := model.Query[models.OTADeployment]().OrderByDesc("id").Limit(50).Get(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if err := actions.HydrateDeployments(r, recentDeployments); err != nil {
+		return web.Fail(err)
+	}
+
 	uiToken, err := actions.EnsureLocalUIToken(r)
 	if err != nil {
 		return web.Fail(err)
@@ -76,6 +89,8 @@ func Index(r *web.Request) *web.Response {
 		"stats":        stats,
 		"apiToken":     uiToken,
 		"fleets":       fleets,
+		"releases":     releases,
+		"deployments":  recentDeployments,
 	})
 }
 
@@ -98,6 +113,23 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	releases, err := model.Query[models.FirmwareRelease]().OrderByDesc("id").Get(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	deviceDeployments, err := model.Query[models.OTADeployment]().
+		WhereEq("device_id", device.ID).
+		OrderByDesc("id").
+		Limit(50).
+		Get(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if err := actions.HydrateDeployments(r, deviceDeployments); err != nil {
+		return web.Fail(err)
+	}
+
 	uiToken, err := actions.EnsureLocalUIToken(r)
 	if err != nil {
 		return web.Fail(err)
@@ -108,5 +140,7 @@ func Show(r *web.Request) *web.Response {
 		"variables":    device.Variables,
 		"recentEvents": deviceEvents,
 		"apiToken":     uiToken,
+		"releases":     releases,
+		"deployments":  deviceDeployments,
 	})
 }

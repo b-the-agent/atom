@@ -35,6 +35,9 @@ type clientFrame struct {
 	CallID          string          `json:"call_id,omitempty"`
 	ReturnValue     any             `json:"return_value,omitempty"`
 	Error           string          `json:"error,omitempty"`
+	DeploymentID    int64           `json:"deployment_id,omitempty"`
+	Status          string          `json:"status,omitempty"`
+	Progress        int             `json:"progress,omitempty"`
 }
 
 func Handler() http.Handler {
@@ -162,6 +165,29 @@ func writeLoop(ctx context.Context, conn *websocket.Conn, sub *eventbus.Subscrib
 			}) {
 				return
 			}
+		case upd := <-sub.OTAUpdates:
+			if !writeFrame(map[string]any{
+				"type":          "ota.update",
+				"deployment_id": upd.DeploymentID,
+				"version":       upd.Version,
+				"url":           upd.URL,
+				"sha256":        upd.SHA256,
+				"size_bytes":    upd.SizeBytes,
+			}) {
+				return
+			}
+		case st := <-sub.OTAStatus:
+			if !writeFrame(map[string]any{
+				"type":          "ota.status",
+				"deployment_id": st.DeploymentID,
+				"device_id":     st.DeviceID,
+				"release_id":    st.ReleaseID,
+				"status":        st.Status,
+				"progress":      st.Progress,
+				"error":         st.Error,
+			}) {
+				return
+			}
 		}
 	}
 }
@@ -252,6 +278,17 @@ func handleFrame(
 			UID:      device.UID,
 			Online:   true,
 		})
+
+		actions.HandleDeviceHelloOTA(ctx, device, frame.FirmwareVersion)
+
+	case "ota.status":
+		if frame.DeploymentID <= 0 {
+			send(errorFrame("deployment_id is required"))
+			return
+		}
+		if _, err := actions.UpdateOTADeploymentStatus(ctx, frame.DeploymentID, device, frame.Status, frame.Progress, frame.Error); err != nil {
+			send(errorFrame("failed to update ota status"))
+		}
 
 	case "variable.set":
 		if device == nil {

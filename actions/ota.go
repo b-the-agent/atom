@@ -1,0 +1,261 @@
+package actions
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+
+	"app/eventbus"
+	"app/models"
+	"app/services"
+)
+
+var (
+	ErrInvalidOTAStatus     = errors.New("invalid ota status")
+	ErrDeploymentDeviceDiff = errors.New("deployment does not belong to device")
+)
+
+func GenerateReleaseUID() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate release uid: %w", err)
+	}
+
+	return "rel_" + hex.EncodeToString(b[:]), nil
+}
+
+func GenerateOTADeploymentUID() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate ota deployment uid: %w", err)
+	}
+
+	return "ota_" + hex.EncodeToString(b[:]), nil
+}
+
+func OTAUpdateURL(releaseID int64) string {
+	return fmt.Sprintf("/api/v1/releases/%d/binary", releaseID)
+}
+
+func HydrateDeployments(ctx context.Context, deployments []models.OTADeployment) error {
+	if len(deployments) == 0 {
+		return nil
+	}
+
+	releaseIDSet := make(map[int64]struct{}, len(deployments))
+	deviceIDSet := make(map[int64]struct{}, len(deployments))
+	for _, d := range deployments {
+		releaseIDSet[d.ReleaseID] = struct{}{}
+		deviceIDSet[d.DeviceID] = struct{}{}
+	}
+
+	releaseIDs := make([]int64, 0, len(releaseIDSet))
+	for id := range releaseIDSet {
+		releaseIDs = append(releaseIDs, id)
+	}
+	deviceIDs := make([]int64, 0, len(deviceIDSet))
+	for id := range deviceIDSet {
+		deviceIDs = append(deviceIDs, id)
+	}
+
+	releases, err := model.Query[models.FirmwareRelease]().WhereIn("id", releaseIDs).Get(ctx)
+	if err != nil {
+		return fmt.Errorf("load releases for deployments: %w", err)
+	}
+	releaseByID := make(map[int64]models.FirmwareRelease, len(releases))
+	for _, rel := range releases {
+		releaseByID[rel.ID] = rel
+	}
+
+	devices, err := model.Query[models.Device]().WhereIn("id", deviceIDs).Get(ctx)
+	if err != nil {
+		return fmt.Errorf("load devices for deployments: %w", err)
+	}
+	deviceByID := make(map[int64]models.Device, len(devices))
+	for _, dev := range devices {
+		deviceByID[dev.ID] = dev
+	}
+
+	for i := range deployments {
+		if rel, ok := releaseByID[deployments[i].ReleaseID]; ok {
+			deployments[i].ReleaseVersion = rel.Version
+		}
+		if dev, ok := deviceByID[deployments[i].DeviceID]; ok {
+			deployments[i].DeviceName = dev.Name
+			deployments[i].DeviceUID = dev.UID
+		}
+	}
+
+	return nil
+}
+
+func CreateOTADeployment(ctx context.Context, device models.Device, release models.FirmwareRelease) (models.OTADeployment, bool, error) {
+	uid, err := GenerateOTADeploymentUID()
+	if err != nil {
+		return models.OTADeployment{}, false, err
+	}
+
+	dep := models.OTADeployment{
+		UID:       uid,
+		ReleaseID: release.ID,
+		DeviceID:  device.ID,
+		Status:    models.OTAStatusPending,
+		Progress:  0,
+	}
+	if err := model.Create(ctx, &dep); err != nil {
+		return models.OTADeployment{}, false, fmt.Errorf("create ota deployment: %w", err)
+	}
+
+	dep.ReleaseVersion = release.Version
+	dep.DeviceName = device.Name
+	dep.DeviceUID = device.UID
+
+	dispatched := services.From(ctx).Bus.SendOTAUpdate(device.ID, eventbus.OTAUpdate{
+		DeploymentID: dep.ID,
+		Version:      release.Version,
+		URL:          OTAUpdateURL(release.ID),
+		SHA256:       release.SHA256,
+		SizeBytes:    release.SizeBytes,
+	})
+
+	return dep, dispatched, nil
+}
+
+func UpdateOTADeploymentStatus(
+	ctx context.Context,
+	deploymentID int64,
+	device *models.Device,
+	status string,
+	progress int,
+	errMsg string,
+) (models.OTADeployment, error) {
+	if !models.IsValidOTAStatus(status) || status == models.OTAStatusPending {
+		return models.OTADeployment{}, ErrInvalidOTAStatus
+	}
+
+	dep, err := model.Find[models.OTADeployment](ctx, deploymentID)
+	if err != nil {
+		return models.OTADeployment{}, fmt.Errorf("find ota deployment: %w", err)
+	}
+	if device != nil && dep.DeviceID != device.ID {
+		return models.OTADeployment{}, ErrDeploymentDeviceDiff
+	}
+
+	if progress < 0 {
+		progress = 0
+	}
+	if progress > 100 {
+		progress = 100
+	}
+	if status == models.OTAStatusSucceeded && progress == 0 {
+		progress = 100
+	}
+
+	now := date.Now(ctx)
+	updates := db.Values{
+		"status":        status,
+		"progress":      progress,
+		"error_message": errMsg,
+	}
+	if dep.StartedAt == nil {
+		updates["started_at"] = &now
+	}
+	if status == models.OTAStatusSucceeded || status == models.OTAStatusFailed {
+		updates["completed_at"] = &now
+	}
+
+	if err := model.Update(ctx, &dep, updates); err != nil {
+		return models.OTADeployment{}, fmt.Errorf("update ota deployment: %w", err)
+	}
+
+	sourceName := "ota"
+	fleet := "default"
+	if device != nil {
+		sourceName = device.Name
+		fleet = device.Fleet
+	} else if d, err := model.Find[models.Device](ctx, dep.DeviceID); err == nil {
+		sourceName = d.Name
+		fleet = d.Fleet
+	}
+
+	payload, _ := json.Marshal(map[string]any{
+		"deployment_id": dep.ID,
+		"release_id":    dep.ReleaseID,
+		"status":        status,
+		"progress":      progress,
+		"error":         errMsg,
+	})
+	sourceDeviceID := dep.DeviceID
+	_, _ = PublishEvent(ctx, PublishEventInput{
+		Name:           "device/ota",
+		Data:           string(payload),
+		SourceDeviceID: &sourceDeviceID,
+		SourceName:     sourceName,
+		Fleet:          fleet,
+	})
+
+	services.From(ctx).Bus.BroadcastOTAStatus(eventbus.OTAStatusEvent{
+		DeploymentID: dep.ID,
+		DeviceID:     dep.DeviceID,
+		ReleaseID:    dep.ReleaseID,
+		Status:       status,
+		Progress:     progress,
+		Error:        errMsg,
+	})
+
+	return dep, nil
+}
+
+func HandleDeviceHelloOTA(ctx context.Context, device *models.Device, firmwareVersion string) {
+	if device == nil {
+		return
+	}
+
+	if firmwareVersion != "" {
+		rebooting, err := model.Query[models.OTADeployment]().
+			WhereEq("device_id", device.ID).
+			WhereEq("status", models.OTAStatusRebooting).
+			OrderByDesc("id").
+			Get(ctx)
+		if err == nil {
+			for _, dep := range rebooting {
+				rel, err := model.Find[models.FirmwareRelease](ctx, dep.ReleaseID)
+				if err != nil {
+					continue
+				}
+				if rel.Version == firmwareVersion {
+					_, _ = UpdateOTADeploymentStatus(ctx, dep.ID, device, models.OTAStatusSucceeded, 100, "")
+				}
+			}
+		}
+	}
+
+	pending, err := model.Query[models.OTADeployment]().
+		WhereEq("device_id", device.ID).
+		WhereEq("status", models.OTAStatusPending).
+		OrderByDesc("id").
+		First(ctx)
+	if err != nil {
+		return
+	}
+
+	rel, err := model.Find[models.FirmwareRelease](ctx, pending.ReleaseID)
+	if err != nil {
+		return
+	}
+
+	services.From(ctx).Bus.SendOTAUpdate(device.ID, eventbus.OTAUpdate{
+		DeploymentID: pending.ID,
+		Version:      rel.Version,
+		URL:          OTAUpdateURL(rel.ID),
+		SHA256:       rel.SHA256,
+		SizeBytes:    rel.SizeBytes,
+	})
+}

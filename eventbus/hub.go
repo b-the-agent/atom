@@ -35,11 +35,30 @@ type FunctionResult struct {
 	Error       string `json:"error,omitempty"`
 }
 
+type OTAUpdate struct {
+	DeploymentID int64  `json:"deployment_id"`
+	Version      string `json:"version"`
+	URL          string `json:"url"`
+	SHA256       string `json:"sha256"`
+	SizeBytes    int64  `json:"size_bytes"`
+}
+
+type OTAStatusEvent struct {
+	DeploymentID int64  `json:"deployment_id"`
+	DeviceID     int64  `json:"device_id"`
+	ReleaseID    int64  `json:"release_id"`
+	Status       string `json:"status"`
+	Progress     int    `json:"progress"`
+	Error        string `json:"error"`
+}
+
 type Subscriber struct {
-	ID        string
-	Events    chan models.DeviceEvent
-	Presence  chan PresenceEvent
-	Functions chan FunctionCall
+	ID         string
+	Events     chan models.DeviceEvent
+	Presence   chan PresenceEvent
+	Functions  chan FunctionCall
+	OTAUpdates chan OTAUpdate
+	OTAStatus  chan OTAStatusEvent
 
 	deviceID  *int64
 	deviceUID string
@@ -97,13 +116,15 @@ func New() *Hub {
 
 func (h *Hub) Register(deviceID *int64, deviceUID string) *Subscriber {
 	sub := &Subscriber{
-		ID:        randomID("cli_"),
-		Events:    make(chan models.DeviceEvent, 64),
-		Presence:  make(chan PresenceEvent, 32),
-		Functions: make(chan FunctionCall, 16),
-		deviceID:  deviceID,
-		deviceUID: deviceUID,
-		subs:      make(map[string]string),
+		ID:         randomID("cli_"),
+		Events:     make(chan models.DeviceEvent, 64),
+		Presence:   make(chan PresenceEvent, 32),
+		Functions:  make(chan FunctionCall, 16),
+		OTAUpdates: make(chan OTAUpdate, 16),
+		OTAStatus:  make(chan OTAStatusEvent, 32),
+		deviceID:   deviceID,
+		deviceUID:  deviceUID,
+		subs:       make(map[string]string),
 	}
 
 	h.mu.Lock()
@@ -177,6 +198,43 @@ func (h *Hub) BroadcastPresence(p PresenceEvent) {
 	for _, s := range subs {
 		select {
 		case s.Presence <- p:
+		default:
+		}
+	}
+}
+
+func (h *Hub) SendOTAUpdate(deviceID int64, upd OTAUpdate) bool {
+	h.mu.RLock()
+	conns := h.deviceConns[deviceID]
+	targets := make([]*Subscriber, 0, len(conns))
+	for _, s := range conns {
+		targets = append(targets, s)
+	}
+	h.mu.RUnlock()
+
+	sent := false
+	for _, s := range targets {
+		select {
+		case s.OTAUpdates <- upd:
+			sent = true
+		default:
+		}
+	}
+
+	return sent
+}
+
+func (h *Hub) BroadcastOTAStatus(st OTAStatusEvent) {
+	h.mu.RLock()
+	subs := make([]*Subscriber, 0, len(h.subscribers))
+	for _, s := range h.subscribers {
+		subs = append(subs, s)
+	}
+	h.mu.RUnlock()
+
+	for _, s := range subs {
+		select {
+		case s.OTAStatus <- st:
 		default:
 		}
 	}
