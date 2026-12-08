@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -130,6 +131,9 @@ func viaToken(r *web.Request, raw string, next web.Next) *web.Response {
 	if db.IsNotFound(err) {
 		return web.Abort(http.StatusUnauthorized)
 	}
+	if errors.Is(err, ErrNotApproved) {
+		return web.Abortf(http.StatusForbidden, "%s", err.Error())
+	}
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -149,6 +153,12 @@ func TokenCaller(ctx context.Context, raw string) (Caller, error) {
 	team, err := model.Find[models.Team](ctx, token.TeamID)
 	if err != nil {
 		return Caller{}, err
+	}
+
+	if token.DeviceID != nil {
+		if err := checkApproval(ctx, *token.DeviceID); err != nil {
+			return Caller{}, err
+		}
 	}
 
 	caller := Caller{Team: team, Token: &token}
@@ -184,4 +194,23 @@ func bearerToken(r *http.Request) string {
 	}
 
 	return strings.TrimSpace(r.URL.Query().Get("token"))
+}
+
+// ErrNotApproved refuses a device that provisioned itself until someone
+// approves it out of quarantine, or after someone denied it.
+var ErrNotApproved = errors.New("device is not approved")
+
+func checkApproval(ctx context.Context, deviceID int64) error {
+	device, err := model.Find[models.Device](ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	switch device.Approval {
+	case models.ApprovalQuarantined:
+		return fmt.Errorf("%w: it is quarantined until someone approves it in fleet %s", ErrNotApproved, device.Fleet)
+	case models.ApprovalDenied:
+		return fmt.Errorf("%w: it was denied", ErrNotApproved)
+	}
+
+	return nil
 }

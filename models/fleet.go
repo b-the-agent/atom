@@ -18,9 +18,11 @@ type Fleet struct {
 	Description string `json:"description" db:",default"`
 	Platform    string `json:"platform" db:",default"`
 	// FirmwareReleaseID is the release every non-development device is kept on.
-	FirmwareReleaseID *int64    `json:"firmware_release_id"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	FirmwareReleaseID *int64 `json:"firmware_release_id"`
+	// AutoApprove lets devices that provision themselves in without quarantine.
+	AutoApprove bool      `json:"auto_approve" db:",default"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 
 	FirmwareRelease *FirmwareRelease `json:"firmware_release,omitzero" model:"belongs_to"`
 
@@ -30,13 +32,21 @@ type Fleet struct {
 	// DevelopmentCount and LockedCount are the devices that don't follow the released firmware.
 	DevelopmentCount int `json:"development_count" db:"-"`
 	LockedCount      int `json:"locked_count" db:"-"`
+	// QuarantinedCount devices provisioned themselves and wait for approval.
+	QuarantinedCount int `json:"quarantined_count" db:"-"`
 }
 
 // Tally fills the device counts from the fleet's devices.
 func (f *Fleet) Tally(devices []Device) {
-	f.DeviceCount, f.OnlineCount, f.UpToDateCount, f.DevelopmentCount, f.LockedCount = 0, 0, 0, 0, 0
+	f.DeviceCount, f.OnlineCount, f.UpToDateCount, f.DevelopmentCount, f.LockedCount, f.QuarantinedCount = 0, 0, 0, 0, 0, 0
 	for _, d := range devices {
 		if d.Fleet != f.Name {
+			continue
+		}
+		if d.Approval == ApprovalQuarantined {
+			f.QuarantinedCount++
+		}
+		if !d.Approved() {
 			continue
 		}
 		f.DeviceCount++

@@ -41,6 +41,7 @@
         setDeviceSignal,
         setDeviceVariable,
         lockDeviceFirmware,
+        setDeviceApproval,
         triggerDeviceOta,
         unlockDeviceFirmware,
         updateDevice,
@@ -103,6 +104,7 @@
     let selectedReleaseId = $state<string | null>(null);
     let flashing = $state(false);
     let locking = $state(false);
+    let deciding = $state(false);
     let forceFlash = $state(false);
 
     let commands = $state<DeviceCommandRecord[]>([]);
@@ -602,6 +604,23 @@ atom.subscribe('', (event) => {
         }
     }
 
+    async function decide(approval: 'approved' | 'denied') {
+        deciding = true;
+        try {
+            const res = await setDeviceApproval(liveDevice.id, approval);
+            liveDevice = { ...liveDevice, approval: res.device.approval };
+            toast.success(approval === 'approved' ? `Approved ${liveDevice.name}` : `Denied ${liveDevice.name}`, {
+                description: approval === 'approved' ? 'It connects the next time it tries.' : undefined,
+            });
+        } catch (err) {
+            toast.error(`${liveDevice.name} was not changed`, {
+                description: err instanceof Error ? err.message : 'The server refused the change.',
+            });
+        } finally {
+            deciding = false;
+        }
+    }
+
     async function setLock(releaseId: number | null) {
         locking = true;
         try {
@@ -836,6 +855,33 @@ atom.subscribe('', (event) => {
             </Button>
         {/snippet}
     </PageHeader>
+
+    {#if liveDevice.approval && liveDevice.approval !== 'approved'}
+        <section
+            class="panel mb-6 flex flex-wrap items-center justify-between gap-4 border-warn/50 p-4"
+            aria-label="Approval"
+        >
+            <div class="min-w-0">
+                <p class="font-medium">
+                    {liveDevice.approval === 'denied' ? 'Denied' : 'Waiting in quarantine'}
+                </p>
+                <p class="mt-0.5 text-sm text-fg-muted">
+                    {liveDevice.approval === 'denied'
+                        ? 'This device can’t connect or register itself again until you approve it.'
+                        : `This device registered itself with ${liveDevice.fleet}'s provisioning key. It can't connect until you approve it.`}
+                    {#if liveDevice.hardware_id}
+                        Hardware ID <span class="font-mono text-xs text-fg">{liveDevice.hardware_id}</span>.
+                    {/if}
+                </p>
+            </div>
+            <div class="flex gap-2">
+                <Button data-variant="solid" disabled={deciding} onclick={() => void decide('approved')}>Approve</Button>
+                {#if liveDevice.approval !== 'denied'}
+                    <Button disabled={deciding} onclick={() => void decide('denied')}>Deny</Button>
+                {/if}
+            </div>
+        </section>
+    {/if}
 
     {#if editing}
         <form onsubmit={saveDevice} class="panel mb-6 flex flex-col gap-4 p-4">

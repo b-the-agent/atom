@@ -17,7 +17,13 @@
     import Status, { type Tone } from '@/components/Status.svelte';
     import UploadReleaseDialog from '@/components/UploadReleaseDialog.svelte';
     import AppShell from '@/layouts/AppShell.svelte';
-    import { deleteFleet, releaseFleetFirmware, unreleaseFleetFirmware, updateDevice } from '@/lib/api';
+    import {
+        deleteFleet,
+        releaseFleetFirmware,
+        setDeviceApproval,
+        unreleaseFleetFirmware,
+        updateDevice,
+    } from '@/lib/api';
     import { fleetHref } from '@/lib/fleets';
     import { formatBytes, formatRelativeTime } from '@/lib/format';
     import { applyOtaFrame, isOtaActive, otaLabel } from '@/lib/ota';
@@ -85,8 +91,10 @@
     });
 
     const released = $derived(fleet.firmware_release ?? null);
-    const onlineCount = $derived(liveDevices.filter((d) => d.online).length);
-    const targets = $derived(liveDevices.filter((d) => !d.development && !d.locked_release_id));
+    const memberDevices = $derived(liveDevices.filter((d) => d.approval === 'approved'));
+    const waitingDevices = $derived(liveDevices.filter((d) => d.approval !== 'approved'));
+    const onlineCount = $derived(memberDevices.filter((d) => d.online).length);
+    const targets = $derived(memberDevices.filter((d) => !d.development && !d.locked_release_id));
     const upToDate = $derived(released ? targets.filter((d) => d.firmware_version === released.version).length : 0);
 
     const latestDeploymentByDevice = $derived.by(() => {
@@ -208,6 +216,31 @@
         }
     }
 
+    async function decide(device: Device, approval: 'approved' | 'denied') {
+        if (approval === 'denied') {
+            const agreed = await confirm({
+                title: `Deny ${device.name}?`,
+                description:
+                    'It can’t connect, and its provisioning key can’t register it again. Approve it later to let it in, or delete it.',
+                action: 'Deny device',
+                destructive: true,
+            });
+            if (!agreed) {
+                return;
+            }
+        }
+        try {
+            const res = await setDeviceApproval(device.id, approval);
+            liveDevices = liveDevices.map((d) => (d.id === device.id ? { ...d, approval: res.device.approval } : d));
+            toast.success(approval === 'approved' ? `Approved ${device.name}` : `Denied ${device.name}`, {
+                description: approval === 'approved' ? 'It connects the next time it tries.' : undefined,
+            });
+            router.reload({ only: ['fleet', 'devices'] });
+        } catch (err) {
+            toast.error(`${device.name} was not changed`, { description: failure(err, 'The server refused the change.') });
+        }
+    }
+
     async function removeFleet() {
         const agreed = await confirm({
             title: `Delete ${fleet.name}?`,
@@ -256,7 +289,7 @@
     <PageHeader title={fleet.name}>
         {#snippet meta()}
             {#if fleet.description}{fleet.description} ·{/if}
-            {plural(liveDevices.length, 'device')} · {onlineCount} online
+            {plural(memberDevices.length, 'device')} · {onlineCount} online
             {#if fleet.platform}
                 · <span class="font-mono text-xs">{fleet.platform}</span>
             {/if}
@@ -333,8 +366,63 @@
         {/if}
     </section>
 
+    {#if waitingDevices.length > 0}
+        <h2 class="mb-1 text-base font-medium">Quarantine</h2>
+        <p class="mb-3 max-w-2xl text-sm text-fg-muted">
+            These devices registered themselves with this fleet's provisioning key. They can't connect until you approve
+            them.
+        </p>
+        <div class="scroll-thin mb-8 overflow-x-auto">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Device</th>
+                        <th>Hardware ID</th>
+                        <th>Firmware</th>
+                        <th>Registered</th>
+                        <th>State</th>
+                        <th><span class="sr-only">Actions</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {#each waitingDevices as device (device.id)}
+                        <tr>
+                            <td>
+                                <a
+                                    href={`/devices/${device.id}`}
+                                    use:inertia
+                                    class="font-medium text-fg underline-offset-4 hover:underline"
+                                >
+                                    {device.name}
+                                </a>
+                            </td>
+                            <td class="font-mono text-xs text-fg-muted">{device.hardware_id ?? '—'}</td>
+                            <td class="font-mono text-xs">v{device.firmware_version || '0.0.0'}</td>
+                            <td class="text-fg-muted">{formatRelativeTime(device.created_at)}</td>
+                            <td>
+                                {#if device.approval === 'denied'}
+                                    <Status tone="danger" class="text-xs">Denied</Status>
+                                {:else}
+                                    <Status tone="warn" class="text-xs">Quarantined</Status>
+                                {/if}
+                            </td>
+                            <td class="text-end whitespace-nowrap">
+                                <Button data-size="sm" onclick={() => void decide(device, 'approved')}>Approve</Button>
+                                {#if device.approval !== 'denied'}
+                                    <Button data-size="sm" class="ms-2" onclick={() => void decide(device, 'denied')}>
+                                        Deny
+                                    </Button>
+                                {/if}
+                            </td>
+                        </tr>
+                    {/each}
+                </tbody>
+            </table>
+        </div>
+    {/if}
+
     <h2 class="mb-3 text-base font-medium">Devices</h2>
-    {#if liveDevices.length === 0}
+    {#if memberDevices.length === 0}
         <div class="panel mb-8 flex flex-col items-center px-6 py-12 text-center">
             <p class="text-base font-medium">No devices in this fleet</p>
             <p class="mt-1 max-w-md text-fg-muted">Move devices here, or name this fleet when you register one.</p>
@@ -356,7 +444,7 @@
                     </tr>
                 </thead>
                 <tbody>
-                    {#each liveDevices as device (device.id)}
+                    {#each memberDevices as device (device.id)}
                         {@const state = firmwareState(device)}
                         <tr>
                             <td>

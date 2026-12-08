@@ -22,8 +22,10 @@ This is a full-stack Laravel for Go application with an Inertia + Svelte 5 + Typ
 
 - Every device, token, event, firmware release, and OTA deployment belongs to a team (`team_id`). Query them through `middleware.Scoped[T](ctx)`, never `model.Query[T]` directly, so one team cannot read another's rows.
 - `middleware.CallerFrom(ctx)` is who is acting: a signed-in user in their current team, or a bearer token for its team. Set `TeamID` from `caller.Team.ID` when creating rows.
-- `/api/v1` accepts a bearer token or the browser's session cookie (`middleware.Authenticate`). Gate each route with `middleware.Require{Ability}`: `Connect` (device tokens), `Operate` (members and fleet tokens), `Manage` (owners, admins, and admin tokens).
-- The event hub, WebSocket, and SSE streams are team-scoped; publish and subscribe with the caller's team.
+- `/api/v1` accepts a bearer token or the browser's session cookie (`middleware.Authenticate`). Gate each route with `middleware.Require{Ability}`: `Provision` (provisioning keys, which reach only `POST /provisions`), `Connect` (device tokens), `Operate` (members and fleet tokens), `Manage` (owners, admins, and admin tokens).
+- A fleet token with a `fleet_id` sets `caller.Fleet`, and `middleware.Scoped[T]` then also filters fleet-owned rows (devices, releases, rollouts, events, and device-child rows) to that fleet. Code that lists or writes fleet-owned rows any other way, such as `actions.LoadFleets` or a fleet named in a request body, must check `caller.Fleet` itself (`caller.InFleet`).
+- A device token only works while its device is approved; devices that provision themselves start quarantined (`middleware.TokenCaller` refuses them).
+- The event hub, WebSocket, and SSE streams are team-scoped; publish and subscribe with the caller's team and fleet (`Hub.Register(teamID, caller.Fleet, …)`), and set `Fleet` on the events you broadcast.
 - Rollout waves have no `team_id`; load them through a rollout found with `middleware.Scoped[models.Rollout]`. The `evaluate-rollouts` tick in `bootstrap/app.go` moves running rollouts forward every 15 seconds, which relies on Atom running one server process.
 - Tests need at least two teams for anything tenant-scoped; see `tests/feature/tenancy_test.go` and `helpers_test.go`.
 

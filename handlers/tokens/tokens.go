@@ -21,7 +21,7 @@ type StoreToken struct {
 func (f *StoreToken) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Name, rule.Required, rule.Max(120)),
-		rule.Field(&f.Scope, rule.In(models.TokenScopeAdmin, models.TokenScopeFleet, models.TokenScopeDevice)),
+		rule.Field(&f.Scope, rule.In(models.TokenScopeAdmin, models.TokenScopeFleet, models.TokenScopeDevice, models.TokenScopeProvision)),
 	)
 }
 
@@ -58,9 +58,12 @@ func Store(r *web.Request) *web.Response {
 		}
 	}
 
+	if scope == models.TokenScopeProvision && form.FleetID == nil {
+		return web.Invalid("fleet_id", "A provisioning key needs the fleet its devices join.")
+	}
 	if form.FleetID != nil {
-		if scope != models.TokenScopeFleet {
-			return web.Invalid("fleet_id", "Only a fleet token can be bound to a fleet.")
+		if scope != models.TokenScopeFleet && scope != models.TokenScopeProvision {
+			return web.Invalid("fleet_id", "Only fleet tokens and provisioning keys belong to a fleet.")
 		}
 		owned, err := middleware.Scoped[models.Fleet](r).WhereEq("id", *form.FleetID).Exists(r)
 		if err != nil {

@@ -11,6 +11,7 @@ import (
 
 	"app/handlers/clilogins"
 	"app/handlers/clilogintokens"
+	"app/handlers/deviceapprovals"
 	"app/handlers/devicecommands"
 	"app/handlers/deviceevents"
 	"app/handlers/devicefirmwarelocks"
@@ -31,6 +32,7 @@ import (
 	"app/handlers/ledgers"
 	"app/handlers/otaapplications"
 	"app/handlers/otadeployments"
+	"app/handlers/provisions"
 	"app/handlers/releasebinaries"
 	"app/handlers/releases"
 	"app/handlers/rolloutaborts"
@@ -105,6 +107,7 @@ func API(route *routing.Router, cfg *config.Config) {
 		operate.Get("/devices/{device}/ota", deviceota.Index)
 		operate.Post("/devices/{device}/ota", deviceota.Store)
 		operate.Put("/devices/{device}/firmware-lock", devicefirmwarelocks.Update)
+		operate.Put("/devices/{device}/approval", deviceapprovals.Update)
 		operate.Delete("/devices/{device}/firmware-lock", devicefirmwarelocks.Destroy)
 		operate.Get("/fleets", fleets.Index)
 		operate.Post("/fleets", fleets.Store)
@@ -124,11 +127,16 @@ func API(route *routing.Router, cfg *config.Config) {
 		operate.Post("/rollouts/{rollout}/abort", rolloutaborts.Store)
 
 		// Device tokens reach only the routes below...
-		v1.Get("/releases/{release}/binary", releasebinaries.Show)
-		v1.Get("/events", deviceevents.Index)
-		v1.Post("/events", deviceevents.Store)
-		v1.Get("/events/stream", eventstream.Show)
-		v1.Handle("GET /ws", ws.Handler())
+		connect := v1.Middleware(middleware.Require{Ability: middleware.Connect})
+		connect.Get("/releases/{release}/binary", releasebinaries.Show)
+		connect.Get("/events", deviceevents.Index)
+		connect.Post("/events", deviceevents.Store)
+		connect.Get("/events/stream", eventstream.Show)
+		connect.Handle("GET /ws", ws.Handler())
+
+		// ...and provisioning keys only this one.
+		v1.Post("/provisions", provisions.Store).
+			Middleware(laravelmiddleware.ThrottlePerMinute(30).WithBucket("provisions"))
 	})
 }
 

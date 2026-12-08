@@ -26,4 +26,5 @@ var All = []db.Migration{
 	{Name: "2026_12_08_000016_create_fleets_table", Run: createFleetsTable},
 	{Name: "2026_12_08_000017_add_firmware_lock_to_devices_table", Run: addFirmwareLockToDevicesTable},
 	{Name: "2026_12_08_000018_add_fleet_to_api_tokens_table", Run: addFleetToAPITokensTable},
+	{Name: "2026_12_08_000019_add_provisioning_to_devices_table", Run: addProvisioningToDevicesTable},
 }

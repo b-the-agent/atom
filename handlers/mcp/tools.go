@@ -49,6 +49,16 @@ var tools = []tool{
 		Params: []param{
 			{Name: "fleet", Type: "string", Description: "Only devices in this fleet."},
 			{Name: "tag", Type: "string", Description: "Only devices with this tag."},
+			{Name: "approval", Type: "string", Description: "Only devices in this state. Devices that provisioned themselves wait as quarantined until approved.", Enum: []any{"approved", "quarantined", "denied"}},
+		},
+	},
+	{
+		Name: "set_device_approval", Title: "Approve or deny a device", Ability: middleware.Operate,
+		Method: http.MethodPut, Path: "/devices/{device}/approval",
+		Description: "Approve a device out of quarantine so it can connect, or deny it, like Particle's product quarantine. A denied device can't connect or provision itself again until approved or deleted.",
+		Params: []param{
+			deviceParam,
+			{Name: "approval", Type: "string", Description: "The new state.", Required: true, Enum: []any{"approved", "denied"}},
 		},
 	},
 	{
@@ -84,6 +94,7 @@ var tools = []tool{
 			{Name: "name", Type: "string", Description: "New name."},
 			{Name: "fleet", Type: "string", Description: "Move it to this fleet."},
 			{Name: "platform", Type: "string", Description: "New platform."},
+			{Name: "auto_approve", Type: "boolean", Description: "Let devices that provision themselves in without quarantine."},
 			{Name: "firmware_version", Type: "string", Description: "New firmware version."},
 			{Name: "development", Type: "boolean", Description: "A development device keeps the firmware flashed to it instead of its fleet's released firmware."},
 			{Name: "functions", Type: "array", Description: "Names of the functions the device exposes."},
@@ -365,9 +376,9 @@ var tools = []tool{
 		Description: "Create an API token. Returns its plaintext once. Admin tokens manage the team, fleet tokens operate devices, and device tokens let one device connect. A fleet token bound to a fleet, like a Particle product token, sees and changes only that fleet's devices, releases, rollouts, and events.",
 		Params: []param{
 			{Name: "name", Type: "string", Description: "What the token is for.", Required: true},
-			{Name: "scope", Type: "string", Description: "Defaults to admin.", Enum: []any{"admin", "fleet", "device"}},
+			{Name: "scope", Type: "string", Description: "Defaults to admin. A provision key only lets devices register themselves into its fleet.", Enum: []any{"admin", "fleet", "device", "provision"}},
 			{Name: "device_id", Type: "integer", Description: "The device a device token belongs to. Required for device tokens only."},
-			{Name: "fleet_id", Type: "integer", Description: "Bind a fleet token to this fleet, from list_fleets. Without it a fleet token reaches every fleet."},
+			{Name: "fleet_id", Type: "integer", Description: "Bind a fleet token to this fleet, from list_fleets; without it a fleet token reaches every fleet. Required for provision keys."},
 		},
 	},
 	{

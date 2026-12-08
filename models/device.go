@@ -5,6 +5,12 @@ import (
 	"time"
 )
 
+const (
+	ApprovalApproved    = "approved"
+	ApprovalQuarantined = "quarantined"
+	ApprovalDenied      = "denied"
+)
+
 type Device struct {
 	ID              int64  `json:"id"`
 	TeamID          int64  `json:"team_id"`
@@ -16,6 +22,10 @@ type Device struct {
 	Online          bool   `json:"online" db:",default"`
 	// A development device keeps the firmware flashed to it instead of its fleet's release.
 	Development bool `json:"development" db:",default"`
+	// Approval is approved, or quarantined or denied for a device that
+	// provisioned itself, like Particle's product quarantine.
+	Approval   string  `json:"approval" db:",default"`
+	HardwareID *string `json:"hardware_id"`
 	// LockedReleaseID pins the device to one release, whatever its fleet runs.
 	LockedReleaseID *int64     `json:"locked_release_id"`
 	LastSeenAt      *time.Time `json:"last_seen_at"`
@@ -41,6 +51,12 @@ type Device struct {
 	Metadata      map[string]any    `json:"metadata" db:"-"`
 	Info          map[string]any    `json:"info" db:"-"`
 	Tags          []string          `json:"tags" db:"-"`
+}
+
+// Approved reports whether the device may connect: it was registered, or
+// someone approved it out of quarantine.
+func (d *Device) Approved() bool {
+	return d.Approval == "" || d.Approval == ApprovalApproved
 }
 
 func (d *Device) DecodeTags() []string {

@@ -20,6 +20,7 @@ type StoreFleet struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Platform    string `json:"platform"`
+	AutoApprove bool   `json:"auto_approve"`
 }
 
 func (f *StoreFleet) Rules() validation.Rules {
@@ -36,6 +37,7 @@ type UpdateFleet struct {
 	Name        validation.Sometimes[string]  `json:"name"`
 	Description validation.Sometimes[*string] `json:"description"`
 	Platform    validation.Sometimes[*string] `json:"platform"`
+	AutoApprove validation.Sometimes[bool]    `json:"auto_approve"`
 }
 
 func (f *UpdateFleet) Rules() validation.Rules {
@@ -78,6 +80,7 @@ func Store(r *web.Request) *web.Response {
 		Name:        form.Name,
 		Description: form.Description,
 		Platform:    form.Platform,
+		AutoApprove: form.AutoApprove,
 	}
 	if err := model.Create(r, &fleet); err != nil {
 		return web.Fail(err)
@@ -124,6 +127,9 @@ func Update(r *web.Request) *web.Response {
 	}
 	if platform, ok := form.Platform.Get(); ok {
 		updates["platform"] = valueOrEmpty(platform)
+	}
+	if autoApprove, ok := form.AutoApprove.Get(); ok {
+		updates["auto_approve"] = autoApprove
 	}
 	if err := model.Update(r, &fleet, updates); err != nil {
 		return web.Fail(err)

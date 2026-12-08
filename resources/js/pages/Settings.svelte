@@ -24,10 +24,6 @@
 
     let { members, canManage, invitations = [], tokens = [], fleets = [] }: SettingsProps = $props();
 
-    const fleetChoices = $derived([
-        { value: '', label: 'All fleets' },
-        ...fleets.map((f) => ({ value: String(f.id), label: f.name })),
-    ]);
 
     const auth = $derived(page.props.auth as Auth);
     // The link is flashed once; holding it here keeps it on screen through later partial reloads.
@@ -49,15 +45,23 @@
         { value: 'admin', label: 'Admin' },
     ];
 
-    const scopeLabel: Record<TokenScope, string> = { admin: 'Admin', fleet: 'Fleet', device: 'Device' };
+    const scopeLabel: Record<TokenScope, string> = {
+        admin: 'Admin',
+        fleet: 'Fleet',
+        device: 'Device',
+        provision: 'Provisioning',
+    };
     const scopeHelp: Record<TokenScope, string> = {
         admin: 'Everything in this team, including creating and revoking tokens.',
         fleet: 'Devices, firmware and rollouts. Cannot manage tokens or people. Bind it to one fleet to keep it there, like a Particle product token.',
         device: 'One device’s socket and events.',
+        provision:
+            'Built into firmware so new devices register themselves in one fleet. They wait in quarantine until approved, unless the fleet approves them automatically.',
     };
     const creatableScopes = [
         { value: 'admin', label: 'Admin' },
         { value: 'fleet', label: 'Fleet' },
+        { value: 'provision', label: 'Provisioning' },
     ];
 
     const confirm = createConfirm<ConfirmRequest>();
@@ -71,6 +75,17 @@
     let creatingToken = $state(false);
     let tokenError = $state<string | null>(null);
     let createdToken = $state<CreateTokenResponse | null>(null);
+
+    // A provisioning key always belongs to one fleet; a fleet token may reach them all.
+    const fleetChoices = $derived([
+        ...(tokenScope === 'fleet' ? [{ value: '', label: 'All fleets' }] : []),
+        ...fleets.map((f) => ({ value: String(f.id), label: f.name })),
+    ]);
+    $effect(() => {
+        if (!fleetChoices.some((c) => c.value === tokenFleet)) {
+            tokenFleet = fleetChoices[0]?.value ?? '';
+        }
+    });
 
     // Tracks the name itself: every Inertia response replaces `auth`, which must not undo unsaved typing.
     const savedTeamName = $derived(auth.team?.name ?? '');
@@ -146,7 +161,7 @@
             createdToken = await createToken({
                 name: tokenName.trim(),
                 scope: tokenScope,
-                fleet_id: tokenScope === 'fleet' && tokenFleet ? Number(tokenFleet) : undefined,
+                fleet_id: tokenScope !== 'admin' && tokenFleet ? Number(tokenFleet) : undefined,
             });
             tokenName = '';
             router.reload({ only: ['tokens'] });
@@ -392,7 +407,7 @@
                         />
                         <FieldError match="valueMissing">Name the token so you can recognize it later.</FieldError>
                     </Field>
-                    <Field class="w-32">
+                    <Field class="w-40">
                         <FieldLabel>Access</FieldLabel>
                         <Select
                             items={creatableScopes}
@@ -409,7 +424,7 @@
                             </SelectContent>
                         </Select>
                     </Field>
-                    {#if tokenScope === 'fleet'}
+                    {#if tokenScope === 'fleet' || tokenScope === 'provision'}
                         <Field class="w-48">
                             <FieldLabel>Fleet</FieldLabel>
                             <Select

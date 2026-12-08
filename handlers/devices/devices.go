@@ -17,8 +17,9 @@ import (
 )
 
 type IndexQuery struct {
-	Fleet string `json:"fleet"`
-	Tag   string `json:"tag"`
+	Fleet    string `json:"fleet"`
+	Tag      string `json:"tag"`
+	Approval string `json:"approval"`
 }
 
 type StoreDevice struct {
@@ -68,6 +69,9 @@ func Index(r *web.Request) *web.Response {
 	q := middleware.Scoped[models.Device](r)
 	if query.Fleet != "" {
 		q = q.WhereEq("fleet", query.Fleet)
+	}
+	if query.Approval != "" {
+		q = q.WhereEq("approval", query.Approval)
 	}
 
 	items, err := q.OrderBy("id").Get(r)

@@ -15,8 +15,10 @@ import (
 type Ability int
 
 const (
+	// Provision covers only registering a new device into the token's fleet.
+	Provision Ability = iota
 	// Connect covers what a device needs: the socket, events, and firmware downloads.
-	Connect Ability = iota
+	Connect
 	// Operate covers managing devices, releases, and deployments.
 	Operate
 	// Manage covers API tokens, members, and invitations.
@@ -46,6 +48,8 @@ func (c Caller) reach() Ability {
 			return Manage
 		case models.TokenScopeFleet:
 			return Operate
+		case models.TokenScopeProvision:
+			return Provision
 		default:
 			return Connect
 		}
@@ -94,6 +98,9 @@ func (c Caller) StillAuthorized(ctx context.Context) bool {
 		if exists && err == nil && c.Token.FleetID != nil {
 			// A renamed fleet ends the stream, so it reconnects under the new name.
 			exists, err = model.Query[models.Fleet]().WhereEq("id", *c.Token.FleetID).WhereEq("name", c.Fleet).Exists(ctx)
+		}
+		if exists && err == nil && c.Token.DeviceID != nil {
+			err = checkApproval(ctx, *c.Token.DeviceID)
 		}
 
 		return exists && err == nil

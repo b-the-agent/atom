@@ -239,6 +239,9 @@ func UnreleaseFleetFirmware(ctx context.Context, fleet *models.Fleet) error {
 // it, as when it connects or joins a fleet. Nothing is queued while a rollout
 // is offering a release to its fleet.
 func SyncDeviceFirmware(ctx context.Context, device models.Device) (*models.OTADeployment, error) {
+	if !device.Approved() {
+		return nil, nil
+	}
 	release, err := TargetRelease(ctx, device)
 	if err != nil || release == nil {
 		return nil, err

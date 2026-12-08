@@ -536,3 +536,80 @@ func TestFleetBoundSubscribersHearOnlyTheirFleet(t *testing.T) {
 		t.Fatalf("expected the lab event, got %+v", ev)
 	}
 }
+
+func TestProvisioningQuarantinesNewDevices(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	team, _ := newTeam(t, ctx)
+	admin := client.WithToken(newToken(t, ctx, team, models.TokenScopeAdmin))
+	lab := admin.PostJSON("/api/v1/fleets", map[string]any{"name": "lab", "platform": "esp32"}).AssertCreated().JSON[fleetResp]().Fleet
+	admin.PostJSON("/api/v1/fleets", map[string]any{"name": "field"}).AssertCreated()
+
+	admin.PostJSON("/api/v1/tokens", map[string]any{"name": "k", "scope": "provision"}).AssertStatus(http.StatusUnprocessableEntity)
+	key := client.WithToken(admin.PostJSON("/api/v1/tokens", map[string]any{"name": "lab key", "scope": "provision", "fleet_id": lab.ID}).
+		AssertCreated().JSON[struct {
+		Plaintext string `json:"plaintext"`
+	}]().Plaintext)
+
+	// A provisioning key reaches nothing but provisioning.
+	key.Get("/api/v1/devices").AssertForbidden()
+	key.Get("/api/v1/events").AssertForbidden()
+
+	type provisioned struct {
+		Device   models.Device `json:"device"`
+		Token    string        `json:"token"`
+		Approval string        `json:"approval"`
+	}
+	first := key.PostJSON("/api/v1/provisions", map[string]any{"hardware_id": "aa:bb:cc", "firmware_version": "1.0.0"}).
+		AssertCreated().JSON[provisioned]()
+	if first.Approval != models.ApprovalQuarantined || first.Device.Fleet != "lab" || first.Device.Platform != "esp32" || first.Token == "" {
+		t.Fatalf("expected a quarantined esp32 device in lab, got %+v", first)
+	}
+	device := client.WithToken(first.Token)
+	device.Get("/api/v1/events").AssertForbidden()
+
+	// The fleet counts it as quarantined, not as one of its devices.
+	shown := admin.Get("/api/v1/fleets/lab").AssertOK().JSON[fleetResp]().Fleet
+	if shown.DeviceCount != 0 || shown.QuarantinedCount != 1 {
+		t.Fatalf("expected 0 devices and 1 quarantined, got %d and %d", shown.DeviceCount, shown.QuarantinedCount)
+	}
+
+	approvalURL := fmt.Sprintf("/api/v1/devices/%d/approval", first.Device.ID)
+	admin.PutJSON(approvalURL, map[string]any{"approval": "quarantined"}).AssertStatus(http.StatusUnprocessableEntity)
+	admin.PutJSON(approvalURL, map[string]any{"approval": "approved"}).AssertOK()
+	device.Get("/api/v1/events").AssertOK()
+
+	// Provisioning again replaces its token and quarantines it again.
+	again := key.PostJSON("/api/v1/provisions", map[string]any{"hardware_id": "aa:bb:cc"}).AssertCreated().JSON[provisioned]()
+	if again.Device.ID != first.Device.ID || again.Approval != models.ApprovalQuarantined {
+		t.Fatalf("expected the same device back in quarantine, got %+v", again)
+	}
+	device.Get("/api/v1/events").AssertUnauthorized()
+
+	// A denied device can't connect or provision again.
+	admin.PutJSON(approvalURL, map[string]any{"approval": "denied"}).AssertOK()
+	client.WithToken(again.Token).Get("/api/v1/events").AssertForbidden()
+	key.PostJSON("/api/v1/provisions", map[string]any{"hardware_id": "aa:bb:cc"}).AssertForbidden()
+
+	// Re-provisioning a known device quarantines it even when the fleet auto-approves.
+	admin.PutJSON(approvalURL, map[string]any{"approval": "approved"}).AssertOK()
+	admin.PatchJSON("/api/v1/fleets/lab", map[string]any{"auto_approve": true}).AssertOK()
+	reclaimed := key.PostJSON("/api/v1/provisions", map[string]any{"hardware_id": "aa:bb:cc"}).AssertCreated().JSON[provisioned]()
+	if reclaimed.Approval != models.ApprovalQuarantined {
+		t.Fatalf("expected a re-provisioned device back in quarantine, got %q", reclaimed.Approval)
+	}
+	admin.PatchJSON("/api/v1/fleets/lab", map[string]any{"auto_approve": false}).AssertOK()
+
+	// A device moved to another fleet can't be claimed with this fleet's key.
+	admin.PutJSON(approvalURL, map[string]any{"approval": "approved"}).AssertOK()
+	admin.PatchJSON(fmt.Sprintf("/api/v1/devices/%d", first.Device.ID), map[string]any{"fleet": "field"}).AssertOK()
+	key.PostJSON("/api/v1/provisions", map[string]any{"hardware_id": "aa:bb:cc"}).AssertStatus(http.StatusConflict)
+
+	// An auto-approving fleet lets new devices straight in.
+	admin.PatchJSON("/api/v1/fleets/lab", map[string]any{"auto_approve": true}).AssertOK()
+	trusted := key.PostJSON("/api/v1/provisions", map[string]any{"hardware_id": "dd:ee:ff"}).AssertCreated().JSON[provisioned]()
+	if trusted.Approval != models.ApprovalApproved {
+		t.Fatalf("expected an auto-approved device, got %q", trusted.Approval)
+	}
+	client.WithToken(trusted.Token).Get("/api/v1/events").AssertOK()
+}

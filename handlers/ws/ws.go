@@ -410,6 +410,10 @@ func (g *gateway) handle(connCtx, appCtx context.Context, bus *eventbus.Hub, fra
 func (g *gateway) attach(connCtx, appCtx context.Context, bus *eventbus.Hub, frame clientFrame, send func(any), write func(any) bool) {
 	id := frame.Node
 	caller, err := middleware.TokenCaller(connCtx, frame.Token)
+	if errors.Is(err, middleware.ErrNotApproved) {
+		send(nodeError(id, err.Error()))
+		return
+	}
 	if err != nil || caller.Token.Scope != models.TokenScopeDevice || caller.Token.DeviceID == nil {
 		send(nodeError(id, "node token is not a valid device token"))
 		return

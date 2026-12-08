@@ -1,3 +1,5 @@
+export type DeviceApproval = 'approved' | 'quarantined' | 'denied';
+
 export type Device = {
     id: number;
     uid: string;
@@ -10,6 +12,9 @@ export type Device = {
     development: boolean;
     /** Pins the device to one release, whatever its fleet runs. */
     locked_release_id: number | null;
+    /** A device that provisioned itself waits in quarantine until approved, like Particle's product quarantine. */
+    approval: DeviceApproval;
+    hardware_id: string | null;
     last_seen_at: string | null;
     functions: string[];
     variables: Record<string, unknown>;
@@ -77,6 +82,9 @@ export type Fleet = {
     up_to_date_count: number;
     development_count: number;
     locked_count: number;
+    quarantined_count: number;
+    /** Lets devices that provision themselves in without quarantine. */
+    auto_approve: boolean;
     created_at: string;
     updated_at: string;
 };
@@ -85,6 +93,7 @@ export type FleetInput = {
     name: string;
     description: string;
     platform: string;
+    auto_approve: boolean;
 };
 
 export type FleetsProps = {
@@ -439,7 +448,7 @@ export type TeamInvitation = {
     created_at: string;
 };
 
-export type TokenScope = 'admin' | 'fleet' | 'device';
+export type TokenScope = 'admin' | 'fleet' | 'device' | 'provision';
 
 export type ApiToken = {
     id: number;

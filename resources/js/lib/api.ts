@@ -254,6 +254,16 @@ export async function addDevicesToFleet(
     return requestJson(fleetUrl(name, '/devices'), { method: 'POST', body: JSON.stringify({ device_ids: deviceIds }) });
 }
 
+export async function setDeviceApproval(
+    deviceId: number,
+    approval: 'approved' | 'denied',
+): Promise<{ device: Device }> {
+    return requestJson(`/api/v1/devices/${deviceId}/approval`, {
+        method: 'PUT',
+        body: JSON.stringify({ approval }),
+    });
+}
+
 export async function lockDeviceFirmware(
     deviceId: number,
     releaseId: number,

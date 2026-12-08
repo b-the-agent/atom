@@ -123,3 +123,12 @@ All under `/api/v1`, team-scoped. `{device}` is the numeric device ID.
 | `GET /ledgers/{name}/instances/{scope}` | Operate | One instance. `{scope}` is a device UID, a fleet name, or `team`. |
 | `PUT /ledgers/{name}/instances/{scope}` | Operate | Body `{"data": {...}, "set_mode": "replace"}`. Only cloud-to-device ledgers; pushes `ledger.sync` to the online devices in scope. |
 | `DELETE /ledgers/{name}/instances/{scope}` | Operate | Remove an instance. |
+| `GET /fleets`, `GET /fleets/{fleet}` | Operate | Fleets, like Particle products, with released firmware and device counts (`quarantined_count` counts devices waiting for approval and is not part of `device_count`). |
+| `POST /fleets`, `PATCH /fleets/{fleet}`, `DELETE /fleets/{fleet}` | Operate | `name`, `description`, `platform`, `auto_approve`. Renaming moves devices, releases, rollouts and fleet ledgers. Delete fails with 409 while the fleet has devices. |
+| `PUT /fleets/{fleet}/firmware`, `DELETE /fleets/{fleet}/firmware` | Operate | Release firmware to the fleet (`release_id`): every device except development and locked ones installs it now or when it reconnects. 422 while a rollout governs the fleet. |
+| `POST /fleets/{fleet}/devices` | Operate | Body `{"device_ids": [...]}`; moves devices into the fleet and clears their firmware locks. |
+| `PUT /devices/{device}/firmware-lock`, `DELETE /devices/{device}/firmware-lock` | Operate | Lock a device to a release (`release_id`) whatever its fleet releases or rolls out, or unlock it. Returns `device` and the `deployment` started, if any. `POST /devices/{device}/ota` returns 422 for a device locked to another release. |
+| `PUT /devices/{device}/approval` | Operate | Body `{"approval": "approved"}` or `"denied"`. A quarantined or denied device's token is refused with 403. |
+| `POST /provisions` | provision key | Body `{"hardware_id": "…", "name", "platform", "firmware_version"}`. Creates the device in the key's fleet, or replaces the token of the device with that hardware ID, and returns `device`, `token` and `approval` (`quarantined`, or `approved` when the fleet sets `auto_approve`). 403 for a denied device, 409 when the hardware ID belongs to a device in another fleet. |
+
+A fleet token created with `fleet_id` (`POST /tokens`) reaches only that fleet: its devices, releases, deployments, rollouts, ledger instances and events, live streams included. It can't create, rename or delete fleets or move devices out. A `provision` token always has a `fleet_id` and reaches only `POST /provisions`.

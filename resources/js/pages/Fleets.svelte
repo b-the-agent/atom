@@ -93,6 +93,11 @@
                                         {fleet.online_count} of {fleet.device_count} online
                                     </Status>
                                 {/if}
+                                {#if fleet.quarantined_count > 0}
+                                    <Status tone="warn" class="mt-1 text-xs">
+                                        {fleet.quarantined_count} in quarantine
+                                    </Status>
+                                {/if}
                             </td>
                             <td>
                                 {#if released}

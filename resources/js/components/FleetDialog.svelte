@@ -1,6 +1,7 @@
 <script lang="ts">
     import XIcon from '@lucide/svelte/icons/x';
     import { Button } from '@ui-sdk/svelte/button';
+    import { Checkbox, CheckboxIndicator } from '@ui-sdk/svelte/checkbox';
     import {
         Dialog,
         DialogBackdrop,
@@ -30,6 +31,7 @@
     let name = $state('');
     let description = $state('');
     let platform = $state('');
+    let autoApprove = $state(false);
     let submitting = $state(false);
     let error = $state<string | null>(null);
 
@@ -38,6 +40,7 @@
             name = fleet?.name ?? '';
             description = fleet?.description ?? '';
             platform = fleet?.platform ?? '';
+            autoApprove = fleet?.auto_approve ?? false;
             error = null;
         }
     });
@@ -46,7 +49,12 @@
         e.preventDefault();
         submitting = true;
         error = null;
-        const input = { name: name.trim(), description: description.trim(), platform: platform.trim() };
+        const input = {
+            name: name.trim(),
+            description: description.trim(),
+            platform: platform.trim(),
+            auto_approve: autoApprove,
+        };
         try {
             onSaved(fleet ? await updateFleet(fleet.name, input) : await createFleet(input));
             open = false;
@@ -101,6 +109,17 @@
                     Optional. When set, only firmware built for it can be released to the fleet.
                 </p>
             </div>
+
+            <label class="items-start">
+                <Checkbox bind:checked={autoApprove} class="mt-0.5"><CheckboxIndicator /></Checkbox>
+                <span>
+                    Approve new devices automatically
+                    <span class="block text-xs text-fg-muted">
+                        Devices that register with this fleet's provisioning key skip quarantine. Anyone who has the key
+                        can add a device.
+                    </span>
+                </span>
+            </label>
 
             {#if error}
                 <p role="alert" class="text-xs text-danger">{error}</p>

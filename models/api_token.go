@@ -6,6 +6,8 @@ const (
 	TokenScopeAdmin  = "admin"
 	TokenScopeFleet  = "fleet"
 	TokenScopeDevice = "device"
+	// TokenScopeProvision lets devices register themselves into one fleet.
+	TokenScopeProvision = "provision"
 )
 
 type APIToken struct {
