@@ -1,0 +1,106 @@
+export type Device = {
+    id: number;
+    uid: string;
+    name: string;
+    fleet: string;
+    platform: string;
+    firmware_version: string;
+    online: boolean;
+    last_seen_at: string | null;
+    functions: string[];
+    variables: Record<string, unknown>;
+    metadata: Record<string, unknown>;
+    created_at: string;
+    updated_at: string;
+};
+
+export type DeviceEvent = {
+    id: number;
+    name: string;
+    data: string;
+    source_device_id: number | null;
+    source_name: string;
+    fleet: string;
+    ttl_seconds: number;
+    private: boolean;
+    published_at: string;
+};
+
+export type Stats = {
+    total_devices: number;
+    online_devices: number;
+    total_events: number;
+    fleets_count: number;
+};
+
+export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
+
+export type PresenceFrame = {
+    type: 'presence';
+    device_id: number;
+    uid: string;
+    online: boolean;
+};
+
+export type EventFrame = {
+    type: 'event';
+    event: DeviceEvent;
+};
+
+export type ServerFrame =
+    | { type: 'connected'; [key: string]: unknown }
+    | EventFrame
+    | PresenceFrame
+    | { type: 'pong' }
+    | { type: 'error'; message?: string; error?: string };
+
+export type CreateDeviceInput = {
+    name: string;
+    fleet: string;
+    platform: string;
+    firmware_version: string;
+};
+
+export type CreateDeviceResponse = {
+    device: Device;
+    token: string;
+};
+
+export type UpdateDeviceInput = {
+    name?: string;
+    fleet?: string;
+    platform?: string;
+    firmware_version?: string;
+    metadata?: Record<string, unknown>;
+};
+
+export type PublishEventInput = {
+    name: string;
+    data: string;
+    fleet?: string;
+    ttl_seconds?: number;
+    private?: boolean;
+};
+
+export type FunctionCallResponse = {
+    call_id: string;
+    device_id: number;
+    name: string;
+    return_value: number | string | boolean | Record<string, unknown> | null;
+    error?: string;
+};
+
+export type DashboardProps = {
+    devices: Device[];
+    recentEvents: DeviceEvent[];
+    stats: Stats;
+    apiToken: string;
+    fleets: string[];
+};
+
+export type DeviceShowProps = {
+    device: Device;
+    variables: Record<string, unknown>;
+    recentEvents: DeviceEvent[];
+    apiToken: string;
+};
