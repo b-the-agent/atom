@@ -56,7 +56,8 @@ enum class IncomingFrameType {
   Presence,
   Pong,
   Error,
-  OtaUpdate
+  OtaUpdate,
+  InfoRequest
 };
 
 // W3C trace context carried by server frames: "00-<32 hex trace>-<16 hex span>-<2 hex flags>".
@@ -127,6 +128,9 @@ std::string buildHelloFrame(
     const std::vector<std::string>& functions,
     const std::string& firmwareVersion,
     const std::map<std::string, DeviceValue>& info = {});
+
+// Answers a device.info.request with what the console shows under Device info.
+std::string buildDeviceInfoFrame(const std::map<std::string, DeviceValue>& info);
 
 std::string buildSubscribeFrame(const std::string& prefix, const std::string& fleet = "");
 std::string buildUnsubscribeFrame(const std::string& prefix);

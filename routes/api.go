@@ -11,6 +11,7 @@ import (
 	"app/handlers/clilogintokens"
 	"app/handlers/deviceevents"
 	"app/handlers/devicefunctions"
+	"app/handlers/deviceinfo"
 	"app/handlers/deviceota"
 	"app/handlers/devices"
 	"app/handlers/devicetelemetry"
@@ -50,6 +51,7 @@ func API(route *routing.Router, cfg *config.Config) {
 		operate.Put("/devices/{device}/variables/{key}", devicevariables.Update)
 		operate.Post("/devices/{device}/functions/{name}", devicefunctions.Store)
 		operate.Get("/devices/{device}/telemetry", devicetelemetry.Index)
+		operate.Post("/devices/{device}/info", deviceinfo.Store)
 
 		operate.Get("/releases", releases.Index)
 		operate.Post("/releases", releases.Store).Limits(web.Limits{Uploads: 64 << 20})

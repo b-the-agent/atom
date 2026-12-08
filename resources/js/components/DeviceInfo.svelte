@@ -1,15 +1,59 @@
 <script lang="ts">
+    import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
+    import { Button } from '@ui-sdk/svelte/button';
     import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from '@ui-sdk/svelte/meter';
+    import { toast } from '@ui-sdk/svelte/toast';
     import CopyButton from '@/components/CopyButton.svelte';
+    import Tip from '@/components/Tip.svelte';
+    import { requestDeviceInfo } from '@/lib/api';
     import { formatBytes, formatRelativeTime } from '@/lib/format';
 
     interface Props {
+        deviceId: number;
+        deviceName: string;
         info: Record<string, unknown>;
         updatedAt: string | null;
         online: boolean;
     }
 
-    let { info, updatedAt, online }: Props = $props();
+    let { deviceId, deviceName, info, updatedAt, online }: Props = $props();
+
+    let refreshing = $state(false);
+    let refreshedFrom: string | null = null;
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+
+    // Any newer report ends the wait, including the device's regular sample.
+    $effect(() => {
+        if (refreshing && updatedAt !== refreshedFrom) {
+            refreshing = false;
+            clearTimeout(refreshTimer);
+        }
+    });
+
+    $effect(() => () => clearTimeout(refreshTimer));
+
+    async function refresh() {
+        refreshing = true;
+        refreshedFrom = updatedAt;
+        try {
+            await requestDeviceInfo(deviceId);
+        } catch (err) {
+            refreshing = false;
+            toast.error('Could not refresh', {
+                description: err instanceof Error ? err.message : 'The server did not accept the request.',
+            });
+            return;
+        }
+        refreshTimer = setTimeout(() => {
+            if (!refreshing) {
+                return;
+            }
+            refreshing = false;
+            toast.info(`${deviceName} did not answer`, {
+                description: 'Its firmware may predate on-demand refresh. Flash the current SDK to enable it.',
+            });
+        }, 6000);
+    }
 
     type Row = { label: string; value: string; mono?: boolean; copy?: boolean };
 
@@ -95,13 +139,32 @@
 {/snippet}
 
 <section aria-labelledby="device-info-heading" class="panel">
-    <div class="flex items-baseline justify-between gap-3 border-b border-line px-4 py-3">
+    <div class="flex items-center justify-between gap-3 border-b border-line py-3 ps-4 pe-2">
         <h2 id="device-info-heading" class="panel-title">Device info</h2>
-        {#if updatedAt}
-            <span class="font-mono text-xs text-fg-subtle" title={new Date(updatedAt).toLocaleString()}>
-                {online ? 'updated' : 'last report'} {formatRelativeTime(updatedAt)}
-            </span>
-        {/if}
+        <div class="flex items-center gap-1">
+            {#if updatedAt}
+                <span class="font-mono text-xs text-fg-subtle" title={new Date(updatedAt).toLocaleString()}>
+                    {online ? 'updated' : 'last report'} {formatRelativeTime(updatedAt)}
+                </span>
+            {/if}
+            <Tip label={online ? 'Ask the device for fresh info' : 'The device is offline'}>
+                {#snippet trigger(props)}
+                    <Button
+                        {...props}
+                        data-variant="ghost"
+                        data-size="sm"
+                        aria-label="Refresh device info"
+                        class="-my-1.5"
+                        aria-busy={refreshing}
+                        disabled={!online || refreshing}
+                        focusableWhenDisabled
+                        onclick={() => void refresh()}
+                    >
+                        <RefreshCwIcon aria-hidden="true" class={refreshing ? 'animate-spin' : ''} />
+                    </Button>
+                {/snippet}
+            </Tip>
+        </div>
     </div>
 
     {#if !hasInfo}

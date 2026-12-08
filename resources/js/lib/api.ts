@@ -161,6 +161,10 @@ export async function invokeDeviceFunction(
     });
 }
 
+export async function requestDeviceInfo(deviceId: number): Promise<{ requested: boolean }> {
+    return requestJson<{ requested: boolean }>(`/api/v1/devices/${deviceId}/info`, { method: 'POST' });
+}
+
 export async function uploadFirmwareRelease(input: UploadFirmwareReleaseInput): Promise<{ release: FirmwareRelease }> {
     const formData = new FormData();
     formData.append('file', input.file);

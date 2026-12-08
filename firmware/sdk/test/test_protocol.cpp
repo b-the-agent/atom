@@ -99,6 +99,10 @@ void testBuildHelloFrame() {
   assert(!deserializeJson(withInfo, buildHelloFrame(vars, funcs, "1.0.0-cyd", info)));
   assert(std::string(withInfo["info"]["chip"].as<const char*>()) == "ESP32-S3");
   assert(withInfo["info"]["flash_bytes"].as<long long>() == 8388608);
+  JsonDocument reply;
+  assert(!deserializeJson(reply, buildDeviceInfoFrame(info)));
+  assert(std::string(reply["type"].as<const char*>()) == "device.info");
+  assert(std::string(reply["info"]["chip"].as<const char*>()) == "ESP32-S3");
   pass("testBuildHelloFrame");
 }
 
@@ -251,6 +255,9 @@ void testParseIncomingFrames() {
   assert(frame.otaUpdate.traceparent.traceId == "0af7651916cd43dd8448eb211c80319c");
   assert(frame.otaUpdate.traceparent.parentId == "b7ad6b7169203331");
   assert(frame.otaUpdate.traceparent.flags == 0);
+
+  assert(parseIncomingFrame(R"({"type":"device.info.request"})", frame));
+  assert(frame.type == IncomingFrameType::InfoRequest);
 
   // invalid json
   assert(!parseIncomingFrame("{broken", frame));

@@ -294,6 +294,18 @@ std::string buildHelloFrame(
   return out;
 }
 
+std::string buildDeviceInfoFrame(const std::map<std::string, DeviceValue>& info) {
+  JsonDocument doc;
+  doc["type"] = "device.info";
+  JsonObject infoObj = doc["info"].to<JsonObject>();
+  for (const auto& kv : info) {
+    writeDeviceValue(infoObj[kv.first], kv.second);
+  }
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
 std::string buildSubscribeFrame(const std::string& prefix, const std::string& fleet) {
   JsonDocument doc;
   doc["type"] = "subscribe";
@@ -508,6 +520,11 @@ bool parseIncomingFrame(const std::string& json, IncomingFrame& out) {
     out.otaUpdate.sha256 = doc["sha256"] | "";
     out.otaUpdate.sizeBytes = doc["size_bytes"] | static_cast<int64_t>(0);
     parseTraceparent(doc["traceparent"] | "", out.otaUpdate.traceparent);
+    return true;
+  }
+
+  if (type == "device.info.request") {
+    out.type = IncomingFrameType::InfoRequest;
     return true;
   }
 

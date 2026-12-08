@@ -166,6 +166,8 @@ class DeviceOSClient {
   void handleIncomingText(const std::string& text);
   void runPendingOta(const OtaUpdate& ota);
   void sendHelloAndResubscribe();
+  // Chip and network facts; withVitals adds the current "sys" readings.
+  std::map<std::string, DeviceValue> collectInfo(bool withVitals);
   void syncVariables(bool forceAll);
   bool sendRawFrame(const std::string& json);
   void beginTelemetry();

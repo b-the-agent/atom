@@ -517,6 +517,10 @@ void DeviceOSClient::handleIncomingText(const std::string& text) {
       hasPendingOta_ = true;
       break;
 
+    case IncomingFrameType::InfoRequest:
+      sendRawFrame(buildDeviceInfoFrame(collectInfo(true)));
+      break;
+
     case IncomingFrameType::Presence:
     case IncomingFrameType::Pong:
     case IncomingFrameType::Unknown:
@@ -579,6 +583,18 @@ void DeviceOSClient::sendHelloAndResubscribe() {
     fnNames.push_back(kv.first);
   }
 
+  sendRawFrame(buildHelloFrame(
+      snapshot,
+      fnNames,
+      std::string(options_.firmwareVersion.c_str()),
+      collectInfo(false)));
+
+  for (const auto& sub : subscriptions_) {
+    sendRawFrame(buildSubscribeFrame(sub.prefix, sub.fleet));
+  }
+}
+
+std::map<std::string, DeviceValue> DeviceOSClient::collectInfo(bool withVitals) {
   std::map<std::string, DeviceValue> info;
   const String reason = resetReason();
   if (reason.length() > 0) info["reset_reason"] = DeviceValue(reason.c_str());
@@ -603,16 +619,19 @@ void DeviceOSClient::sendHelloAndResubscribe() {
     info["ssid"] = DeviceValue(WiFi.SSID().c_str());
   }
 #endif
-
-  sendRawFrame(buildHelloFrame(
-      snapshot,
-      fnNames,
-      std::string(options_.firmwareVersion.c_str()),
-      info));
-
-  for (const auto& sub : subscriptions_) {
-    sendRawFrame(buildSubscribeFrame(sub.prefix, sub.fleet));
+  if (withVitals) {
+#if defined(ESP32) || defined(ESP8266)
+    info["heap_free"] = DeviceValue(ESP.getFreeHeap());
+#endif
+#ifdef ESP32
+    info["heap_min"] = DeviceValue(ESP.getMinFreeHeap());
+#endif
+    if (wifi_ && wifi_->isWiFiConnected()) {
+      info["rssi"] = DeviceValue(static_cast<int>(wifi_->rssi()));
+    }
+    info["uptime_s"] = DeviceValue(uptimeSeconds());
   }
+  return info;
 }
 
 void DeviceOSClient::syncVariables(bool forceAll) {

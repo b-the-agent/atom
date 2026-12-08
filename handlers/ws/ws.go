@@ -205,6 +205,10 @@ func writeLoop(
 			}) {
 				return
 			}
+		case <-sub.InfoRequests:
+			if !writeFrame(map[string]any{"type": "device.info.request"}) {
+				return
+			}
 		case info := <-sub.Info:
 			if !writeFrame(map[string]any{
 				"type":       "device.info",
@@ -341,6 +345,15 @@ func handleFrame(
 		_ = actions.RecordDeviceInfo(ctx, bus, device, frame.Info)
 
 		actions.HandleDeviceHelloOTA(ctx, device, frame.FirmwareVersion)
+
+	case "device.info":
+		if device == nil {
+			send(errorFrame("device.info requires a device-scoped token"))
+			return
+		}
+		if err := actions.RecordDeviceInfo(ctx, bus, device, frame.Info); err != nil {
+			send(errorFrame("failed to save device info"))
+		}
 
 	case "ota.status":
 		if device == nil {

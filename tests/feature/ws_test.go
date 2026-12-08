@@ -339,6 +339,32 @@ func TestDeviceInfoMergesHelloAndLatestSysSample(t *testing.T) {
 		}
 	}
 
+	// Refresh asks the device, and its answer reaches the console.
+	postInfo := func() int {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/api/v1/devices/%d/info", srv.URL, created.Device.ID), nil)
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := postInfo(); code != http.StatusAccepted {
+		t.Fatalf("refresh returned %d", code)
+	}
+	readFrameOfType(t, ctx, devConn, "device.info.request")
+	if err := wsjson.Write(ctx, devConn, map[string]any{
+		"type": "device.info",
+		"info": map[string]any{"heap_free": 99000, "ip": "10.0.0.8"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refreshed := readFrameOfType(t, ctx, obsConn, "device.info")["info"].(map[string]any)
+	if refreshed["heap_free"] != 99000.0 || refreshed["ip"] != "10.0.0.8" || refreshed["chip"] != "ESP32-S3" {
+		t.Fatalf("unexpected refreshed info: %+v", refreshed)
+	}
+
 	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/api/v1/devices/%d", srv.URL, created.Device.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	resp, err = http.DefaultClient.Do(req)
@@ -355,7 +381,14 @@ func TestDeviceInfoMergesHelloAndLatestSysSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if shown.Device.Info["ip"] != "10.0.0.7" || shown.Device.Info["heap_free"] != 150000.0 || shown.Device.InfoUpdatedAt == nil {
+	if shown.Device.Info["ip"] != "10.0.0.8" || shown.Device.Info["heap_free"] != 99000.0 || shown.Device.InfoUpdatedAt == nil {
 		t.Fatalf("device show missing info: %+v", shown.Device)
+	}
+
+	devConn.Close(websocket.StatusNormalClosure, "")
+	for readFrameOfType(t, ctx, obsConn, "presence")["online"] != false {
+	}
+	if code := postInfo(); code != http.StatusServiceUnavailable {
+		t.Fatalf("refresh of an offline device returned %d", code)
 	}
 }

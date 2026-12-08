@@ -76,6 +76,8 @@ type Subscriber struct {
 	OTAUpdates chan OTAUpdate
 	OTAStatus  chan OTAStatusEvent
 	Info       chan InfoEvent
+	// InfoRequests asks a device connection to report its info now.
+	InfoRequests chan struct{}
 
 	teamID    int64
 	deviceID  *int64
@@ -144,17 +146,18 @@ func New() *Hub {
 
 func (h *Hub) Register(teamID int64, deviceID *int64, deviceUID string) *Subscriber {
 	sub := &Subscriber{
-		ID:         randomID("cli_"),
-		Events:     make(chan models.DeviceEvent, 64),
-		Presence:   make(chan PresenceEvent, 32),
-		Functions:  make(chan FunctionCall, 16),
-		OTAUpdates: make(chan OTAUpdate, 16),
-		OTAStatus:  make(chan OTAStatusEvent, 32),
-		Info:       make(chan InfoEvent, 16),
-		teamID:     teamID,
-		deviceID:   deviceID,
-		deviceUID:  deviceUID,
-		subs:       make(map[string]string),
+		ID:           randomID("cli_"),
+		Events:       make(chan models.DeviceEvent, 64),
+		Presence:     make(chan PresenceEvent, 32),
+		Functions:    make(chan FunctionCall, 16),
+		OTAUpdates:   make(chan OTAUpdate, 16),
+		OTAStatus:    make(chan OTAStatusEvent, 32),
+		Info:         make(chan InfoEvent, 16),
+		InfoRequests: make(chan struct{}, 1),
+		teamID:       teamID,
+		deviceID:     deviceID,
+		deviceUID:    deviceUID,
+		subs:         make(map[string]string),
 	}
 
 	h.mu.Lock()
@@ -267,6 +270,27 @@ func (h *Hub) BroadcastInfo(ev InfoEvent) {
 		default:
 		}
 	}
+}
+
+// RequestInfo asks every connection of a device to send a device.info
+// frame. It reports false when the device has no connection.
+func (h *Hub) RequestInfo(deviceID int64) bool {
+	h.mu.RLock()
+	conns := h.deviceConns[deviceID]
+	targets := make([]*Subscriber, 0, len(conns))
+	for _, s := range conns {
+		targets = append(targets, s)
+	}
+	h.mu.RUnlock()
+
+	for _, s := range targets {
+		select {
+		case s.InfoRequests <- struct{}{}:
+		default:
+		}
+	}
+
+	return len(targets) > 0
 }
 
 func (h *Hub) IsDeviceOnline(deviceID int64) bool {

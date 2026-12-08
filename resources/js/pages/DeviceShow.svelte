@@ -725,7 +725,13 @@ atom.subscribe('', (event) => {
         </Tabs>
 
         <div class="flex min-w-0 flex-col gap-6">
-            <DeviceInfo info={liveDevice.info ?? {}} updatedAt={liveDevice.info_updated_at} online={liveDevice.online} />
+            <DeviceInfo
+                deviceId={liveDevice.id}
+                deviceName={liveDevice.name}
+                info={liveDevice.info ?? {}}
+                updatedAt={liveDevice.info_updated_at}
+                online={liveDevice.online}
+            />
 
             <section aria-labelledby="variables-heading" class="panel">
                 <h2 id="variables-heading" class="panel-title border-b border-line px-4 py-3">Variables</h2>
