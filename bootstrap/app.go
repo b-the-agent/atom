@@ -1,12 +1,16 @@
 package bootstrap
 
 import (
+	"net/url"
+	"os"
+
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/inertia"
+	laravelmiddleware "go.laravel.com/middleware"
 	"go.laravel.com/web"
 
 	"app/commands"
@@ -30,6 +34,15 @@ func Options() laravel.Options {
 			Health:   "/up",
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
+			m.Proxies = []string{"*"}
+			if flyApp := os.Getenv("FLY_APP_NAME"); flyApp != "" {
+				hosts := []string{flyApp + ".fly.dev"}
+				if u, err := url.Parse(cfg.App.URL); err == nil && u.Hostname() != "" {
+					hosts = append(hosts, u.Hostname(), "*."+u.Hostname())
+				}
+				m.Replace(laravelmiddleware.TrustHosts{Hosts: hosts})
+			}
+
 			m.Web.Append(auth.Session[models.User]{})
 
 			m.Web.Append(inertia.Middleware{

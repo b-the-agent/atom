@@ -1,0 +1,9 @@
+.git
+node_modules
+packages/
+firmware/
+docs/
+particle-console-screenshots/
+storage/*.sqlite*
+storage/framework/air*
+.env
