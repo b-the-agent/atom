@@ -106,6 +106,87 @@ export interface CreateTokenResponse {
   plaintext: string;
 }
 
+export type OtaDeploymentStatus =
+  | 'pending'
+  | 'dispatched'
+  | 'downloading'
+  | 'flashing'
+  | 'rebooting'
+  | 'succeeded'
+  | 'failed'
+  | (string & {});
+
+export interface FirmwareRelease {
+  id: number;
+  uid: string;
+  version: string;
+  platform: string;
+  fleet: string;
+  filename: string;
+  sha256: string;
+  size_bytes: number;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListReleasesFilter {
+  fleet?: string;
+  platform?: string;
+}
+
+export interface UploadReleaseInput {
+  file: Blob | Uint8Array | ArrayBuffer;
+  filename?: string;
+  version: string;
+  platform?: string;
+  fleet?: string;
+  notes?: string;
+}
+
+export interface OtaDeployment {
+  id: number;
+  uid: string;
+  release_id: number;
+  device_id: number;
+  status: OtaDeploymentStatus;
+  progress: number;
+  error_message: string;
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListOtaDeploymentsFilter {
+  device_id?: number;
+  release_id?: number;
+  limit?: number;
+}
+
+export interface DeployToDeviceResult {
+  deployment: OtaDeployment;
+  dispatched: boolean;
+}
+
+export interface DeployToFleetOptions {
+  online_only?: boolean;
+}
+
+export interface DeployToFleetResult {
+  deployments: OtaDeployment[];
+  dispatched_count: number;
+}
+
+export interface OtaStatusEvent {
+  deployment_id: number;
+  device_id: number;
+  release_id: number;
+  status: OtaDeploymentStatus;
+  progress: number;
+  error?: string;
+}
+
 export type ConnectionState =
   | 'disconnected'
   | 'connecting'
@@ -114,6 +195,7 @@ export type ConnectionState =
 
 export type EventHandler = (event: DeviceEvent) => void;
 export type PresenceHandler = (presence: PresenceEvent) => void;
+export type OtaStatusHandler = (status: OtaStatusEvent) => void;
 
 export interface SubscribeOptions {
   fleet?: string;
@@ -278,6 +360,16 @@ export interface PresenceWSFrame {
   online: boolean;
 }
 
+export interface OtaStatusWSFrame {
+  type: 'ota.status';
+  deployment_id: number;
+  device_id: number;
+  release_id: number;
+  status: OtaDeploymentStatus;
+  progress: number;
+  error?: string;
+}
+
 export interface PongWSFrame {
   type: 'pong';
 }
@@ -292,5 +384,6 @@ export type ServerWSFrame =
   | EventWSFrame
   | FunctionCallWSFrame
   | PresenceWSFrame
+  | OtaStatusWSFrame
   | PongWSFrame
   | ErrorWSFrame;

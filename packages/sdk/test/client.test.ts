@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import { DeviceOS, DeviceOSError } from '../src/index.js';
-import type { DeviceEvent, PresenceEvent } from '../src/index.js';
+import type {
+  DeviceEvent,
+  OtaStatusEvent,
+  PresenceEvent,
+} from '../src/index.js';
 import { startMockServer, type MockServer } from './mock-server.js';
 
 let server: MockServer | null = null;
@@ -418,5 +422,146 @@ describe('DeviceOS Virtual Device mode', () => {
     unsub();
     handle.disconnect();
     assert.equal(handle.connected, false);
+  });
+});
+
+describe('DeviceOS Releases & OTA API', () => {
+  it('supports releases CRUD, multipart upload, binaryUrl, and OTA deployments', async () => {
+    server = await startMockServer();
+    const os = new DeviceOS({ baseUrl: server.baseUrl, token: 'admin_token' });
+
+    const listed = await os.releases.list({
+      fleet: 'greenhouse',
+      platform: 'esp32-cyd',
+    });
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0]?.version, '1.2.0');
+    const listReq = server.requests.at(-1)!;
+    assert.equal(listReq.searchParams.get('fleet'), 'greenhouse');
+    assert.equal(listReq.searchParams.get('platform'), 'esp32-cyd');
+
+    const fetched = await os.releases.get(7);
+    assert.equal(fetched.uid, 'rel_0123456789abcdef');
+
+    const uploaded = await os.releases.upload({
+      file: new Uint8Array([0xe9, 0x00, 0x01, 0x02]),
+      filename: 'cyd-1.2.0.bin',
+      version: '1.2.0',
+      platform: 'esp32-cyd',
+      fleet: 'greenhouse',
+      notes: 'Added TFT RGB support',
+    });
+    assert.equal(uploaded.id, 7);
+    const uploadReq = server.requests.at(-1)!;
+    assert.equal(uploadReq.method, 'POST');
+    assert.match(
+      String(uploadReq.headers['content-type'] ?? ''),
+      /^multipart\/form-data; boundary=/,
+    );
+    const rawMultipart = String(uploadReq.body ?? '');
+    assert.match(rawMultipart, /name="version"[\s\S]*1\.2\.0/);
+    assert.match(rawMultipart, /name="platform"[\s\S]*esp32-cyd/);
+    assert.match(rawMultipart, /name="fleet"[\s\S]*greenhouse/);
+    assert.match(rawMultipart, /name="notes"[\s\S]*Added TFT RGB support/);
+    assert.match(rawMultipart, /filename="cyd-1\.2\.0\.bin"/);
+
+    assert.equal(
+      os.releases.binaryUrl(7),
+      `${server.baseUrl}/api/v1/releases/7/binary`,
+    );
+
+    await os.releases.delete(7);
+    assert.equal(server.requests.at(-1)?.method, 'DELETE');
+    assert.equal(server.requests.at(-1)?.pathname, '/api/v1/releases/7');
+
+    const allOta = await os.ota.list({ device_id: 1, release_id: 7, limit: 10 });
+    assert.equal(allOta.length, 1);
+    assert.equal(allOta[0]?.uid, 'ota_0123456789abcdef');
+    const otaListReq = server.requests.at(-1)!;
+    assert.equal(otaListReq.searchParams.get('device_id'), '1');
+    assert.equal(otaListReq.searchParams.get('release_id'), '7');
+    assert.equal(otaListReq.searchParams.get('limit'), '10');
+
+    const devOta = await os.ota.forDevice(1);
+    assert.equal(devOta.length, 1);
+
+    const deployed = await os.ota.deployToDevice(1, 7);
+    assert.equal(deployed.dispatched, true);
+    assert.equal(deployed.deployment.release_id, 7);
+    assert.deepEqual(server.requests.at(-1)?.body, { release_id: 7 });
+
+    const rollout = await os.ota.deployToFleet('greenhouse', 7, {
+      online_only: true,
+    });
+    assert.equal(rollout.dispatched_count, 1);
+    assert.equal(rollout.deployments.length, 1);
+    assert.deepEqual(server.requests.at(-1)?.body, {
+      release_id: 7,
+      online_only: true,
+    });
+  });
+
+  it('delivers live WS ota.status frames via onOtaStatus and reconnects while subscribed', async () => {
+    server = await startMockServer();
+    const os = new DeviceOS({
+      baseUrl: server.baseUrl,
+      token: 'ota_ws_tok',
+      reconnectBaseDelayMs: 30,
+      reconnectMaxDelayMs: 100,
+      pingIntervalMs: 0,
+    });
+
+    const updates: OtaStatusEvent[] = [];
+    const unsub = os.onOtaStatus((ev) => updates.push(ev));
+
+    const ws1 = await server.waitForWSClient(0);
+    ws1.send({
+      type: 'ota.status',
+      deployment_id: 21,
+      device_id: 1,
+      release_id: 7,
+      status: 'downloading',
+      progress: 45,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(updates.length, 1);
+    assert.deepEqual(updates[0], {
+      deployment_id: 21,
+      device_id: 1,
+      release_id: 7,
+      status: 'downloading',
+      progress: 45,
+    });
+
+    // Drop socket and verify onOtaStatus alone keeps auto-reconnect active
+    ws1.destroy();
+    const ws2 = await server.waitForWSClient(1);
+    ws2.send({
+      type: 'ota.status',
+      deployment_id: 21,
+      device_id: 1,
+      release_id: 7,
+      status: 'failed',
+      progress: 80,
+      error: 'checksum mismatch',
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(updates.length, 2);
+    assert.equal(updates[1]?.status, 'failed');
+    assert.equal(updates[1]?.error, 'checksum mismatch');
+
+    unsub();
+    ws2.send({
+      type: 'ota.status',
+      deployment_id: 21,
+      device_id: 1,
+      release_id: 7,
+      status: 'succeeded',
+      progress: 100,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(updates.length, 2);
+
+    os.disconnect();
   });
 });

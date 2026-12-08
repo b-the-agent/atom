@@ -9,13 +9,21 @@ import type {
   CreateDeviceResponse,
   CreateTokenInput,
   CreateTokenResponse,
+  DeployToDeviceResult,
+  DeployToFleetOptions,
+  DeployToFleetResult,
   Device,
   DeviceEvent,
   DeviceOSOptions,
   EventHandler,
+  FirmwareRelease,
   FunctionCallResult,
   FunctionCallWSFrame,
   ListEventsFilter,
+  ListOtaDeploymentsFilter,
+  ListReleasesFilter,
+  OtaDeployment,
+  OtaStatusHandler,
   PresenceHandler,
   PublishEventOptions,
   SSEOptions,
@@ -23,6 +31,7 @@ import type {
   ServerWSFrame,
   SubscribeOptions,
   UpdateDeviceInput,
+  UploadReleaseInput,
   VariableResult,
   VirtualDeviceHandle,
   VirtualDeviceOptions,
@@ -110,7 +119,7 @@ export class DeviceOS {
   private readonly onConnectionStateChange?: (state: ConnectionState) => void;
   private readonly onError?: (error: Error) => void;
 
-  // Shared WebSocket state for subscribe() / onPresence()
+  // Shared WebSocket state for subscribe() / onPresence() / onOtaStatus()
   private ws: WebSocketLike | null = null;
   private state: ConnectionState = 'disconnected';
   private manuallyDisconnected = false;
@@ -120,6 +129,7 @@ export class DeviceOS {
   private nextSubId = 1;
   private readonly subscriptions = new Map<number, SubscriptionEntry>();
   private readonly presenceHandlers = new Set<PresenceHandler>();
+  private readonly otaStatusHandlers = new Set<OtaStatusHandler>();
 
   readonly devices: {
     list: () => Promise<Device[]>;
@@ -163,6 +173,28 @@ export class DeviceOS {
     create: (input: CreateTokenInput) => Promise<CreateTokenResponse>;
     list: () => Promise<ApiToken[]>;
     delete: (id: number | string) => Promise<void>;
+  };
+
+  readonly releases: {
+    list: (filters?: ListReleasesFilter) => Promise<FirmwareRelease[]>;
+    get: (id: number | string) => Promise<FirmwareRelease>;
+    upload: (input: UploadReleaseInput) => Promise<FirmwareRelease>;
+    delete: (id: number | string) => Promise<void>;
+    binaryUrl: (id: number | string) => string;
+  };
+
+  readonly ota: {
+    list: (filters?: ListOtaDeploymentsFilter) => Promise<OtaDeployment[]>;
+    forDevice: (deviceId: number | string) => Promise<OtaDeployment[]>;
+    deployToDevice: (
+      deviceId: number | string,
+      releaseId: number,
+    ) => Promise<DeployToDeviceResult>;
+    deployToFleet: (
+      fleet: string,
+      releaseId: number,
+      opts?: DeployToFleetOptions,
+    ) => Promise<DeployToFleetResult>;
   };
 
   constructor(options: DeviceOSOptions) {
@@ -331,6 +363,136 @@ export class DeviceOS {
         );
       },
     };
+
+    this.releases = {
+      list: async (filters?: ListReleasesFilter): Promise<FirmwareRelease[]> => {
+        const params = new URLSearchParams();
+        if (filters?.fleet !== undefined && filters.fleet !== '') {
+          params.set('fleet', filters.fleet);
+        }
+        if (filters?.platform !== undefined && filters.platform !== '') {
+          params.set('platform', filters.platform);
+        }
+        const qs = params.toString();
+        const path = qs ? `/api/v1/releases?${qs}` : '/api/v1/releases';
+        const res = await this.request<{ releases: FirmwareRelease[] }>(
+          'GET',
+          path,
+        );
+        return res.releases;
+      },
+      get: async (id: number | string): Promise<FirmwareRelease> => {
+        const res = await this.request<{ release: FirmwareRelease } | FirmwareRelease>(
+          'GET',
+          `/api/v1/releases/${encodeURIComponent(String(id))}`,
+        );
+        return isRecord(res) && 'release' in res && isRecord(res.release)
+          ? (res.release as unknown as FirmwareRelease)
+          : (res as FirmwareRelease);
+      },
+      upload: async (input: UploadReleaseInput): Promise<FirmwareRelease> => {
+        const form = new FormData();
+        const blob =
+          input.file instanceof Blob
+            ? input.file
+            : new Blob(
+                [
+                  input.file instanceof Uint8Array
+                    ? new Uint8Array(input.file)
+                    : input.file,
+                ],
+                { type: 'application/octet-stream' },
+              );
+        form.append('file', blob, input.filename ?? 'firmware.bin');
+        form.append('version', input.version);
+        if (input.platform !== undefined && input.platform !== '') {
+          form.append('platform', input.platform);
+        }
+        if (input.fleet !== undefined && input.fleet !== '') {
+          form.append('fleet', input.fleet);
+        }
+        if (input.notes !== undefined && input.notes !== '') {
+          form.append('notes', input.notes);
+        }
+        const res = await this.request<{ release: FirmwareRelease } | FirmwareRelease>(
+          'POST',
+          '/api/v1/releases',
+          form,
+        );
+        return isRecord(res) && 'release' in res && isRecord(res.release)
+          ? (res.release as unknown as FirmwareRelease)
+          : (res as FirmwareRelease);
+      },
+      delete: async (id: number | string): Promise<void> => {
+        await this.request<void>(
+          'DELETE',
+          `/api/v1/releases/${encodeURIComponent(String(id))}`,
+        );
+      },
+      binaryUrl: (id: number | string): string => {
+        return `${this.baseUrl}/api/v1/releases/${encodeURIComponent(String(id))}/binary`;
+      },
+    };
+
+    this.ota = {
+      list: async (
+        filters?: ListOtaDeploymentsFilter,
+      ): Promise<OtaDeployment[]> => {
+        const params = new URLSearchParams();
+        if (filters?.device_id !== undefined) {
+          params.set('device_id', String(filters.device_id));
+        }
+        if (filters?.release_id !== undefined) {
+          params.set('release_id', String(filters.release_id));
+        }
+        if (filters?.limit !== undefined) {
+          params.set('limit', String(filters.limit));
+        }
+        const qs = params.toString();
+        const path = qs ? `/api/v1/ota?${qs}` : '/api/v1/ota';
+        const res = await this.request<{ deployments: OtaDeployment[] }>(
+          'GET',
+          path,
+        );
+        return res.deployments;
+      },
+      forDevice: async (
+        deviceId: number | string,
+      ): Promise<OtaDeployment[]> => {
+        const res = await this.request<{ deployments: OtaDeployment[] }>(
+          'GET',
+          `/api/v1/devices/${encodeURIComponent(String(deviceId))}/ota`,
+        );
+        return res.deployments;
+      },
+      deployToDevice: async (
+        deviceId: number | string,
+        releaseId: number,
+      ): Promise<DeployToDeviceResult> => {
+        return await this.request<DeployToDeviceResult>(
+          'POST',
+          `/api/v1/devices/${encodeURIComponent(String(deviceId))}/ota`,
+          { release_id: releaseId },
+        );
+      },
+      deployToFleet: async (
+        fleet: string,
+        releaseId: number,
+        opts?: DeployToFleetOptions,
+      ): Promise<DeployToFleetResult> => {
+        const payload: { release_id: number; online_only?: boolean } = {
+          release_id: releaseId,
+        };
+        if (opts?.online_only !== undefined) {
+          payload.online_only = opts.online_only;
+        }
+        return await this.request<DeployToFleetResult>(
+          'POST',
+          `/api/v1/fleets/${encodeURIComponent(fleet)}/ota`,
+          payload,
+        );
+      },
+    };
   }
 
   get connectionState(): ConnectionState {
@@ -434,6 +596,16 @@ export class DeviceOS {
 
     return () => {
       this.presenceHandlers.delete(handler);
+    };
+  }
+
+  onOtaStatus(handler: OtaStatusHandler): () => void {
+    this.otaStatusHandlers.add(handler);
+    this.manuallyDisconnected = false;
+    this.ensureConnected();
+
+    return () => {
+      this.otaStatusHandlers.delete(handler);
     };
   }
 
@@ -656,6 +828,7 @@ export class DeviceOS {
               (opts.onError ?? this.onError)?.(new Error(frame.message));
               break;
             case 'pong':
+            case 'ota.status':
               break;
           }
         })();
@@ -929,6 +1102,18 @@ export class DeviceOS {
               });
             }
             break;
+          case 'ota.status':
+            for (const handler of this.otaStatusHandlers) {
+              handler({
+                deployment_id: frame.deployment_id,
+                device_id: frame.device_id,
+                release_id: frame.release_id,
+                status: frame.status,
+                progress: frame.progress,
+                ...(frame.error !== undefined ? { error: frame.error } : {}),
+              });
+            }
+            break;
           case 'error':
             this.onError?.(new Error(frame.message));
             break;
@@ -955,7 +1140,9 @@ export class DeviceOS {
       this.clearTimers();
 
       const hasListeners =
-        this.subscriptions.size > 0 || this.presenceHandlers.size > 0;
+        this.subscriptions.size > 0 ||
+        this.presenceHandlers.size > 0 ||
+        this.otaStatusHandlers.size > 0;
       if (!this.manuallyDisconnected && this.reconnectEnabled && hasListeners) {
         this.setState('reconnecting');
         const delay = Math.min(
@@ -983,10 +1170,14 @@ export class DeviceOS {
       Authorization: `Bearer ${this.token}`,
     };
 
-    let encodedBody: string | undefined;
+    let encodedBody: BodyInit | undefined;
     if (body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-      encodedBody = JSON.stringify(body);
+      if (typeof FormData !== 'undefined' && body instanceof FormData) {
+        encodedBody = body;
+      } else {
+        headers['Content-Type'] = 'application/json';
+        encodedBody = JSON.stringify(body);
+      }
     }
 
     const response = await this.fetchImpl(`${this.baseUrl}${path}`, {

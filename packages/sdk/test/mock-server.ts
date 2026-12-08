@@ -5,6 +5,8 @@ import type {
   ClientWSFrame,
   Device,
   DeviceEvent,
+  FirmwareRelease,
+  OtaDeployment,
   ServerWSFrame,
 } from '../src/types.js';
 
@@ -202,6 +204,8 @@ export interface MockServer {
   sseResponses: http.ServerResponse[];
   sampleDevice: Device;
   sampleEvent: DeviceEvent;
+  sampleRelease: FirmwareRelease;
+  sampleDeployment: OtaDeployment;
   onSSEConnect?: (req: RecordedRequest, res: http.ServerResponse) => void;
   onWSConnect?: (client: MockWSClient) => void;
   waitForWSClient(index: number, timeoutMs?: number): Promise<MockWSClient>;
@@ -243,6 +247,34 @@ export async function startMockServer(): Promise<MockServer> {
     ttl_seconds: 60,
     private: false,
     published_at: '2026-01-01T00:00:00Z',
+  };
+
+  const sampleRelease: FirmwareRelease = {
+    id: 7,
+    uid: 'rel_0123456789abcdef',
+    version: '1.2.0',
+    platform: 'esp32-cyd',
+    fleet: 'greenhouse',
+    filename: 'cyd-1.2.0.bin',
+    sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    size_bytes: 512000,
+    notes: 'Added TFT RGB support',
+    created_at: '2026-01-02T00:00:00Z',
+    updated_at: '2026-01-02T00:00:00Z',
+  };
+
+  const sampleDeployment: OtaDeployment = {
+    id: 21,
+    uid: 'ota_0123456789abcdef',
+    release_id: 7,
+    device_id: 1,
+    status: 'dispatched',
+    progress: 0,
+    error_message: '',
+    started_at: '2026-01-02T00:01:00Z',
+    completed_at: null,
+    created_at: '2026-01-02T00:01:00Z',
+    updated_at: '2026-01-02T00:01:00Z',
   };
 
   let mockServer!: MockServer;
@@ -404,6 +436,58 @@ export async function startMockServer(): Promise<MockServer> {
         return;
       }
 
+      // Releases & OTA routes
+      if (req.method === 'GET' && fullUrl.pathname === '/api/v1/releases') {
+        return json(200, { releases: [sampleRelease] });
+      }
+      if (req.method === 'POST' && fullUrl.pathname === '/api/v1/releases') {
+        return json(201, { release: sampleRelease });
+      }
+      if (req.method === 'GET' && fullUrl.pathname === '/api/v1/releases/7') {
+        return json(200, { release: sampleRelease });
+      }
+      if (req.method === 'GET' && fullUrl.pathname === '/api/v1/releases/7/binary') {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+        res.end(Buffer.from('FAKE_BIN_DATA'));
+        return;
+      }
+      if (req.method === 'DELETE' && fullUrl.pathname === '/api/v1/releases/7') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.method === 'GET' && fullUrl.pathname === '/api/v1/ota') {
+        return json(200, { deployments: [sampleDeployment] });
+      }
+      if (req.method === 'GET' && fullUrl.pathname === '/api/v1/devices/1/ota') {
+        return json(200, { deployments: [sampleDeployment] });
+      }
+      if (req.method === 'POST' && fullUrl.pathname === '/api/v1/devices/1/ota') {
+        const body = (parsedBody ?? {}) as { release_id?: number };
+        return json(201, {
+          deployment: {
+            ...sampleDeployment,
+            release_id: Number(body.release_id ?? 7),
+          },
+          dispatched: true,
+        });
+      }
+      if (
+        req.method === 'POST' &&
+        fullUrl.pathname === '/api/v1/fleets/greenhouse/ota'
+      ) {
+        const body = (parsedBody ?? {}) as { release_id?: number };
+        return json(201, {
+          deployments: [
+            {
+              ...sampleDeployment,
+              release_id: Number(body.release_id ?? 7),
+            },
+          ],
+          dispatched_count: 1,
+        });
+      }
+
       json(404, { error: 'Not found' });
     });
   });
@@ -475,6 +559,8 @@ export async function startMockServer(): Promise<MockServer> {
     sseResponses,
     sampleDevice,
     sampleEvent,
+    sampleRelease,
+    sampleDeployment,
     waitForWSClient(index: number, timeoutMs = 2000): Promise<MockWSClient> {
       if (wsClients[index]) {
         return Promise.resolve(wsClients[index]!);

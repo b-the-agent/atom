@@ -113,6 +113,31 @@ unsub();
 handle.disconnect();
 ```
 
+## Firmware Releases & OTA Updates
+
+```ts
+// Upload a firmware binary
+const release = await os.releases.upload({
+  file: await Bun.file('firmware.bin').bytes(),
+  filename: 'cyd-1.2.0.bin',
+  version: '1.2.0',
+  platform: 'esp32-cyd',
+  fleet: 'greenhouse',
+  notes: 'Added TFT RGB support',
+});
+
+// Watch live OTA progress over WebSocket
+const unsubOta = os.onOtaStatus((ev) => {
+  console.log(`Deployment #${ev.deployment_id}: ${ev.status} (${ev.progress}%)`);
+});
+
+// Deploy to a single device or roll out to a fleet
+await os.ota.deployToDevice(device.id, release.id);
+await os.ota.deployToFleet('greenhouse', release.id, { online_only: true });
+
+unsubOta();
+```
+
 ## Error Handling
 
 Non-2xx HTTP responses throw `DeviceOSError` with `status`, `body`, and optional `code`:
