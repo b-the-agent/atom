@@ -10,4 +10,6 @@ var All = []db.Migration{
 	{Name: "2026_12_08_000002_create_api_tokens_table", Run: createAPITokensTable},
 	{Name: "2026_12_08_000003_create_device_events_table", Run: createDeviceEventsTable},
 	{Name: "2026_12_08_000004_create_device_variables_table", Run: createDeviceVariablesTable},
+	{Name: "2026_12_08_000005_create_firmware_releases_table", Run: createFirmwareReleasesTable},
+	{Name: "2026_12_08_000006_create_ota_deployments_table", Run: createOTADeploymentsTable},
 }
