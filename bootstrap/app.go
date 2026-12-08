@@ -31,6 +31,7 @@ import (
 
 func Options() laravel.Options {
 	return laravel.Options{
+		Configure: configure,
 		Routes: laravel.Routes{
 			Web:      routes.Web,
 			API:      routes.API,
@@ -98,4 +99,13 @@ func share(r *web.Request) (inertia.Props, error) {
 		"name":      config.From(r).App.Name,
 		"auth.user": models.CurrentUser(r),
 	}, nil
+}
+
+// Production keeps the local disk on the Fly volume. The disk refuses paths that leave its root,
+// so it has to live there directly rather than through a symlink from storage/app/private.
+func configure(cfg *config.Config, env *config.Env) {
+	cfg.Filesystems.Disks["local"] = config.LocalDisk{
+		Root:  env.String("LOCAL_DISK_ROOT", "storage/app/private"),
+		Mount: "/storage/private/local",
+	}
 }

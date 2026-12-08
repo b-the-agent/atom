@@ -4,6 +4,9 @@ primary_region = "lax"
 [build]
   dockerfile = "Dockerfile"
 
+[env]
+  LOCAL_DISK_ROOT = "/data/storage"
+
 [mounts]
   source = "atom_data"
   destination = "/data"
