@@ -2,6 +2,12 @@
 
 #include <ArduinoJson.h>
 
+#include "AtomSystem.h"
+
+#ifdef __ZEPHYR__
+#include <zephyr/sys/reboot.h>
+#endif
+
 namespace atom {
 
 namespace {
@@ -238,7 +244,7 @@ bool AtomWiFi::setCloud(const String& url, const String& token) {
 bool AtomWiFi::clearCredentials() {
   configData_ = AtomConfigData{};
   const bool ok = configStore_.clear();
-#if defined(ESP32)
+#if defined(ESP32) || defined(__ZEPHYR__)
   WiFi.disconnect(true, true);
 #elif defined(ESP8266)
   WiFi.disconnect(true);
@@ -338,6 +344,12 @@ void AtomWiFi::startSetupPortal() {
     cliStream_->print(portalSsid_);
     cliStream_->println(F("' at http://192.168.4.1"));
   }
+#elif defined(__ZEPHYR__)
+  // No setup portal on these boards: the serial CLI and `atom serial provision` set them up.
+  // The Xenon has no Wi-Fi to set up; it reaches Atom over Thread.
+  if (IS_ENABLED(CONFIG_WIFI) && cliStream_) {
+    cliStream_->println(F("[Atom] No Wi-Fi credentials configured. Run 'wifi set <ssid> <pass>'."));
+  }
 #else
   portalActive_ = true;
 #endif
@@ -400,7 +412,11 @@ void AtomWiFi::reboot() {
     cliStream_->flush();
   }
   delay(100);
+#ifdef __ZEPHYR__
+  sys_reboot(SYS_REBOOT_COLD);
+#else
   ESP.restart();
+#endif
 #endif
 }
 
@@ -588,7 +604,7 @@ void AtomWiFi::printStatus() {
   cliStream_->println(cloudOk ? F("CONNECTED") : F("DISCONNECTED"));
 #ifdef ATOM_HAS_WIFI
   cliStream_->print(F("Free Heap:   "));
-  cliStream_->print(ESP.getFreeHeap());
+  cliStream_->print(systemFreeMemory());
   cliStream_->println(F(" bytes"));
 #endif
   cliStream_->println(F("-----------------------"));

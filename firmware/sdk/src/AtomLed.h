@@ -13,9 +13,29 @@
 #include <vector>
 
 // The ESP8266 is cooperative: its LED timer runs only while the sketch yields, so it needs no lock.
-#ifndef ESP8266
+#if defined(__ZEPHYR__)
+// Zephyr's libstdc++ has no std::recursive_mutex; its k_mutex is already recursive.
+#include <zephyr/kernel.h>
+
 #include <mutex>
 #define ATOM_LED_LOCKED 1
+namespace atom {
+class LedMutex {
+ public:
+  LedMutex() { k_mutex_init(&m_); }
+  void lock() { k_mutex_lock(&m_, K_FOREVER); }
+  void unlock() { k_mutex_unlock(&m_); }
+
+ private:
+  k_mutex m_;
+};
+}  // namespace atom
+#elif !defined(ESP8266)
+#include <mutex>
+#define ATOM_LED_LOCKED 1
+namespace atom {
+using LedMutex = std::recursive_mutex;
+}  // namespace atom
 #endif
 
 #define RGB_COLOR_BLUE 0x000000ffu
@@ -283,7 +303,7 @@ class LEDService {
 
 #ifdef ATOM_LED_LOCKED
   // Recursive so an onChange handler or custom pattern may call back into the LED API.
-  mutable std::recursive_mutex mutex_;
+  mutable LedMutex mutex_;
 #endif
   StatusDisplay* display_ = nullptr;
   std::vector<LEDStatus*> active_;  // highest priority first

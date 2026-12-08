@@ -10,6 +10,12 @@
 #elif defined(ESP8266)
 #include <ESP8266WiFi.h>
 #include <user_interface.h>
+#elif defined(__ZEPHYR__)
+#include <sys_malloc.h>
+#include <zephyr/drivers/hwinfo.h>
+#include <zephyr/kernel.h>
+#include <zephyr/linker/section_tags.h>
+#include <zephyr/version.h>
 #endif
 
 namespace atom {
@@ -38,6 +44,8 @@ RTC_NOINIT_ATTR RetainedState gRetained;
 #elif defined(ESP8266)
 // The last 20 bytes of the 512-byte RTC user memory; eboot uses the start of it.
 constexpr uint32_t kRtcOffsetBlocks = 123;
+#elif defined(__ZEPHYR__)
+__noinit RetainedState gRetained;
 #else
 RetainedState gRetained;
 #endif
@@ -147,6 +155,36 @@ void hardwareResetReason(BootInfo& info) {
       info.wireReason = "unknown";
       return;
   }
+#elif defined(__ZEPHYR__)
+  uint32_t cause = 0;
+  hwinfo_get_reset_cause(&cause);
+  hwinfo_clear_reset_cause();
+  // Checked most specific first: a pin reset can follow a lockup or a watchdog.
+  if (cause & RESET_WATCHDOG) {
+    info.reason = RESET_REASON_WATCHDOG;
+    info.wireReason = "watchdog";
+  } else if (cause & RESET_CPU_LOCKUP) {
+    info.reason = RESET_REASON_PANIC;
+    info.wireReason = "panic";
+  } else if (cause & RESET_SOFTWARE) {
+    info.reason = RESET_REASON_USER;
+    info.wireReason = "software";
+  } else if (cause & RESET_LOW_POWER_WAKE) {
+    info.reason = RESET_REASON_POWER_MANAGEMENT;
+    info.wireReason = "deep_sleep";
+  } else if (cause & RESET_PIN) {
+    info.reason = RESET_REASON_PIN_RESET;
+    info.wireReason = "external";
+  } else if (cause & RESET_BROWNOUT) {
+    info.reason = RESET_REASON_POWER_BROWNOUT;
+    info.wireReason = "brownout";
+  } else if (cause == 0 || (cause & RESET_POR)) {
+    info.reason = RESET_REASON_POWER_DOWN;
+    info.wireReason = "power_on";
+  } else {
+    info.reason = RESET_REASON_UNKNOWN;
+    info.wireReason = "unknown";
+  }
 #else
   info.reason = RESET_REASON_UNKNOWN;
   info.wireReason = "unknown";
@@ -162,6 +200,8 @@ const char* wireReasonFor(int reason) {
       return "safe_mode";
     case RESET_REASON_FACTORY_RESET:
       return "factory_reset";
+    case RESET_REASON_PANIC:
+      return "panic";
     default:
       return "user";
   }
@@ -208,6 +248,8 @@ uint64_t systemMillis64() {
   return static_cast<uint64_t>(esp_timer_get_time() / 1000);
 #elif defined(ESP8266)
   return micros64() / 1000;
+#elif defined(__ZEPHYR__)
+  return static_cast<uint64_t>(k_uptime_get());
 #else
   return millis();
 #endif
@@ -217,9 +259,21 @@ uint32_t systemUptimeSeconds() {
   return static_cast<uint32_t>(systemMillis64() / 1000);
 }
 
+#ifdef __ZEPHYR__
+namespace {
+sys_memory_stats heapStats() {
+  sys_memory_stats stats = {};
+  malloc_runtime_stats_get(&stats);
+  return stats;
+}
+}  // namespace
+#endif
+
 uint32_t systemFreeMemory() {
 #if defined(ESP32) || defined(ESP8266)
   return ESP.getFreeHeap();
+#elif defined(__ZEPHYR__)
+  return heapStats().free_bytes;
 #else
   return 0;
 #endif
@@ -228,13 +282,16 @@ uint32_t systemFreeMemory() {
 uint32_t systemTotalMemory() {
 #if defined(ESP32)
   return ESP.getHeapSize();
+#elif defined(__ZEPHYR__)
+  const sys_memory_stats stats = heapStats();
+  return stats.free_bytes + stats.allocated_bytes;
 #else
   return 0;
 #endif
 }
 
 bool setSystemClockMs(int64_t unixMs) {
-#if defined(ESP32) || defined(ESP8266)
+#if defined(ESP32) || defined(ESP8266) || defined(__ZEPHYR__)
   if (unixMs < kMinValidUnixMs) {
     return false;
   }
@@ -271,6 +328,12 @@ std::map<std::string, DeviceValue> systemDescription() {
   sys["chip"] = DeviceValue("ESP8266");
   sys["cpu_mhz"] = DeviceValue(static_cast<uint32_t>(ESP.getCpuFreqMHz()));
   sys["core_version"] = DeviceValue(ESP.getCoreVersion().c_str());
+#elif defined(__ZEPHYR__)
+  sys["platform"] = DeviceValue(ATOM_PLATFORM);
+  sys["chip"] = DeviceValue("nRF52840");
+  sys["cpu_mhz"] = DeviceValue(static_cast<uint32_t>(64));
+  sys["core_version"] = DeviceValue("Zephyr " KERNEL_VERSION_STRING);
+  sys["flash_size"] = DeviceValue(static_cast<uint32_t>(1024 * 1024));
 #endif
 #if defined(ESP32) || defined(ESP8266)
   sys["mac"] = DeviceValue(WiFi.macAddress().c_str());

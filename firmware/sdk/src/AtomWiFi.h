@@ -13,9 +13,11 @@
 #include <WiFi.h>
 #elif defined(ESP8266)
 #include <ESP8266WiFi.h>
+#elif defined(__ZEPHYR__)
+#include <WiFi.h>
 #endif
 
-#if defined(ESP32) || defined(ESP8266)
+#if defined(ESP32) || defined(ESP8266) || defined(__ZEPHYR__)
 #define ATOM_HAS_WIFI 1
 #endif
 

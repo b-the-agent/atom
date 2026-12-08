@@ -8,11 +8,16 @@
 #include <LittleFS.h>
 
 #include "AtomJson.h"
+#elif defined(__ZEPHYR__)
+#include <zephyr/settings/settings.h>
+#if defined(CONFIG_WIFI_CREDENTIALS)
+#include <zephyr/net/wifi_credentials.h>
+#endif
 #endif
 
 namespace atom {
 
-#if defined(ESP32) || defined(ESP8266)
+#if defined(ESP32) || defined(ESP8266) || defined(__ZEPHYR__)
 namespace {
 constexpr const char* kKeyWifiSsid = "wifi_ssid";
 constexpr const char* kKeyWifiPass = "wifi_pass";
@@ -23,6 +28,7 @@ constexpr const char* kKeyDeviceName = "device_name";
 constexpr const char* kKeys[] = {
     kKeyWifiSsid, kKeyWifiPass, kKeyServerUrl, kKeyDeviceToken, kKeyFleet, kKeyDeviceName};
 
+#if defined(ESP32) || defined(ESP8266)
 // Boards flashed before the rename keep their Wi-Fi and cloud credentials under "deviceos";
 // move them to "atom" once so an OTA to this firmware does not knock the board offline.
 constexpr const char* kLegacyNamespace = "deviceos";
@@ -61,6 +67,78 @@ void migrateLegacyStore(const char* nvsNamespace) {
   }
 #endif
 }
+#endif
+
+#if defined(__ZEPHYR__)
+// Zephyr settings live in the storage partition as "<namespace>/<key>". Boards set up before the
+// SDK ran here keep their cloud credentials as atom/url and atom/token.
+std::string settingName(const std::string& ns, const char* key) {
+  if (ns == "atom" && strcmp(key, kKeyServerUrl) == 0) return "atom/url";
+  if (ns == "atom" && strcmp(key, kKeyDeviceToken) == 0) return "atom/token";
+  return ns + "/" + key;
+}
+
+bool readSetting(const std::string& name, std::string& out) {
+  struct Ctx {
+    std::string* out;
+    bool found;
+  } ctx = {&out, false};
+  const int err = settings_load_subtree_direct(
+      name.c_str(),
+      [](const char* key, size_t len, settings_read_cb read, void* cb_arg, void* param) -> int {
+        auto* c = static_cast<Ctx*>(param);
+        // Only the exact name, not names below it.
+        if (key && *key) return 0;
+        c->out->resize(len);
+        const ssize_t n = read(cb_arg, c->out->data(), len);
+        c->found = n == static_cast<ssize_t>(len);
+        return 0;
+      },
+      &ctx);
+  return err == 0 && ctx.found;
+}
+
+bool writeSetting(const std::string& name, const std::string& value) {
+  // An empty value deletes the setting, so an unset key reads back as missing.
+  if (value.empty()) return settings_delete(name.c_str()) == 0;
+  return settings_save_one(name.c_str(), value.data(), value.size()) == 0;
+}
+
+String loadString(const std::string& ns, const char* key) {
+  std::string value;
+  readSetting(settingName(ns, key), value);
+  return String(value.c_str());
+}
+
+// Argons set up with `wifi cred add` before the SDK ran here have their network only in Zephyr's
+// Wi-Fi credentials store: use the first one.
+void loadStoredWiFi(AtomConfigData& out) {
+#if defined(CONFIG_WIFI_CREDENTIALS)
+  wifi_credentials_for_each_ssid(
+      [](void* arg, const char* ssid, size_t len) {
+        auto* data = static_cast<AtomConfigData*>(arg);
+        if (data->wifiSsid.length() > 0) return;
+        char pass[WIFI_CREDENTIALS_MAX_PASSWORD_LEN + 1] = {};
+        uint8_t bssid[WIFI_MAC_ADDR_LEN];
+        size_t passLen = 0;
+        enum wifi_security_type type;
+        uint32_t flags;
+        uint8_t channel;
+        uint32_t timeout;
+        if (wifi_credentials_get_by_ssid_personal(
+                ssid, len, &type, bssid, sizeof(bssid), pass, sizeof(pass) - 1, &passLen, &flags, &channel,
+                &timeout) != 0) {
+          return;
+        }
+        data->wifiSsid = String(std::string(ssid, len).c_str());
+        data->wifiPass = String(std::string(pass, passLen).c_str());
+      },
+      &out);
+#else
+  (void)out;
+#endif
+}
+#endif
 }  // namespace
 
 #endif
@@ -75,6 +153,8 @@ AtomConfig::AtomConfig(const char* nvsNamespace)
     : path_(String("/") + (nvsNamespace ? nvsNamespace : "atom") + ".json") {
   migrateLegacyStore(nvsNamespace ? nvsNamespace : "atom");
 }
+#elif defined(__ZEPHYR__)
+AtomConfig::AtomConfig(const char* nvsNamespace) : ns_(nvsNamespace ? nvsNamespace : "atom") {}
 #else
 AtomConfig::AtomConfig(const char* nvsNamespace) {
   (void)nvsNamespace;
@@ -119,6 +199,15 @@ bool AtomConfig::load(AtomConfigData& out) const {
   out.fleet = doc[kKeyFleet] | "";
   out.deviceName = doc[kKeyDeviceName] | "";
   return true;
+#elif defined(__ZEPHYR__)
+  out.wifiSsid = loadString(ns_, kKeyWifiSsid);
+  out.wifiPass = loadString(ns_, kKeyWifiPass);
+  out.serverUrl = loadString(ns_, kKeyServerUrl);
+  out.deviceToken = loadString(ns_, kKeyDeviceToken);
+  out.fleet = loadString(ns_, kKeyFleet);
+  out.deviceName = loadString(ns_, kKeyDeviceName);
+  if (out.wifiSsid.length() == 0) loadStoredWiFi(out);
+  return true;
 #else
   if (!hasMemoryStore_) {
     return false;
@@ -162,6 +251,15 @@ bool AtomConfig::save(const AtomConfigData& data) {
   const size_t written = file.write(reinterpret_cast<const uint8_t*>(text.data()), text.size());
   file.close();
   return written > 0;
+#elif defined(__ZEPHYR__)
+  const String* values[] = {
+      &data.wifiSsid, &data.wifiPass, &data.serverUrl, &data.deviceToken, &data.fleet,
+      &data.deviceName};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(kKeys) / sizeof(kKeys[0]); ++i) {
+    ok = writeSetting(settingName(ns_, kKeys[i]), values[i]->c_str()) && ok;
+  }
+  return ok;
 #else
   memoryStore_ = data;
   hasMemoryStore_ = true;
@@ -186,6 +284,8 @@ bool AtomConfig::clear() {
     return LittleFS.remove(path_);
   }
   return true;
+#elif defined(__ZEPHYR__)
+  return save(AtomConfigData{});
 #else
   memoryStore_ = AtomConfigData{};
   hasMemoryStore_ = false;
@@ -244,7 +344,7 @@ String stateSlot(const std::string& key) {
   return String(slot);
 }
 
-#if !defined(ESP32) && !defined(ESP8266)
+#if !defined(ESP32) && !defined(ESP8266) && !defined(__ZEPHYR__)
 std::map<std::string, std::string>& memoryStates() {
   static std::map<std::string, std::string> states;
   return states;
@@ -269,6 +369,8 @@ bool AtomConfig::loadState(const std::string& key, std::string& json) {
   json = file.readString().c_str();
   file.close();
   return true;
+#elif defined(__ZEPHYR__)
+  return readSetting(std::string("atom-state/") + stateSlot(key).c_str(), json);
 #else
   const auto it = memoryStates().find(key);
   if (it == memoryStates().end()) return false;
@@ -291,6 +393,11 @@ bool AtomConfig::saveState(const std::string& key, const std::string& json) {
   const size_t written = file.print(json.c_str());
   file.close();
   return written == json.size();
+#elif defined(__ZEPHYR__)
+  return settings_save_one(
+             (std::string("atom-state/") + stateSlot(key).c_str()).c_str(),
+             json.data(),
+             json.size()) == 0;
 #else
   memoryStates()[key] = json;
   return true;

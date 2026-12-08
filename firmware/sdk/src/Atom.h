@@ -53,6 +53,7 @@ using atom::LEDSystemTheme;
 using atom::RGB;
 using atom::StatusDisplay;
 using atom::StatusMonoLed;
+using atom::StatusRgbLed;
 using atom::StatusNeoPixel;
 
 // Short names for states, components, hardware and LED constants. Define ATOM_NO_GLOBAL_NAMES

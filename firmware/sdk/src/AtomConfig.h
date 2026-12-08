@@ -42,6 +42,8 @@ class AtomConfig {
   const char* nvsNamespace_;
 #elif defined(ESP8266)
   String path_;
+#elif defined(__ZEPHYR__)
+  std::string ns_;
 #else
   AtomConfigData memoryStore_;
   bool hasMemoryStore_ = false;

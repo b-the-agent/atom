@@ -3,7 +3,7 @@
 #include <algorithm>
 
 #ifdef ATOM_LED_LOCKED
-#define LED_GUARD std::lock_guard<std::recursive_mutex> guard(mutex_)
+#define LED_GUARD std::lock_guard<LedMutex> guard(mutex_)
 #else
 #define LED_GUARD
 #endif

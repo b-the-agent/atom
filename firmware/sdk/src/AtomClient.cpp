@@ -17,6 +17,10 @@
 #include <Ticker.h>
 #include <WiFiClientSecure.h>
 #endif
+#ifdef __ZEPHYR__
+#include <zephyr/kernel.h>
+#include <zephyr/sys/reboot.h>
+#endif
 
 namespace atom {
 
@@ -78,6 +82,27 @@ void startLedThread(const StatusDisplay& display) {
 #elif defined(ESP8266)
   static Ticker ticker;
   ticker.attach_ms(kLedThreadPeriodMs, []() { LEDService::instance().update(millis()); });
+#elif defined(__ZEPHYR__)
+  // Runs the sketch's RGB.onChange() handlers and custom patterns; ESP32 gives them 3 KB.
+  static K_THREAD_STACK_DEFINE(stack, 2048);
+  static k_thread thread;
+  k_thread_create(
+      &thread,
+      stack,
+      K_THREAD_STACK_SIZEOF(stack),
+      [](void*, void*, void*) {
+        for (;;) {
+          LEDService::instance().update(millis());
+          k_msleep(kLedThreadPeriodMs);
+        }
+      },
+      nullptr,
+      nullptr,
+      nullptr,
+      K_PRIO_PREEMPT(5),
+      0,
+      K_NO_WAIT);
+  k_thread_name_set(&thread, "atom-led");
 #endif
 }
 
@@ -1042,9 +1067,12 @@ void AtomClient::provision() {
   const char* platform = "esp32";
 #elif defined(ESP8266)
   const char* platform = "esp8266";
+#elif defined(ATOM_PLATFORM)
+  const char* platform = ATOM_PLATFORM;
 #else
   const char* platform = "";
 #endif
+#if defined(ESP32) || defined(ESP8266)
   const String name = cfg.deviceName.length() > 0 ? cfg.deviceName : options_.defaultDeviceName;
   const std::string body = buildProvisionBody(
       std::string(WiFi.macAddress().c_str()),
@@ -1073,6 +1101,11 @@ void AtomClient::provision() {
   const int status = http.POST(String(body.c_str()));
   const String response = status > 0 ? http.getString() : String();
   http.end();
+#else
+  (void)platform;
+  const int status = -1;
+  const String response;
+#endif
 
   const std::string token = status == 201 ? parseProvisionToken(std::string(response.c_str())) : "";
   if (token.empty()) {
@@ -1927,6 +1960,11 @@ std::map<std::string, DeviceValue> AtomClient::collectInfo(bool withVitals) {
   info["cpu_mhz"] = DeviceValue(static_cast<int>(ESP.getCpuFreqMHz()));
   info["flash_bytes"] = DeviceValue(ESP.getFlashChipRealSize());
   info["sdk"] = DeviceValue(ESP.getSdkVersion());
+#elif defined(__ZEPHYR__)
+  info["chip"] = DeviceValue("nRF52840");
+  info["cpu_mhz"] = DeviceValue(64);
+  info["flash_bytes"] = DeviceValue(static_cast<uint32_t>(1024 * 1024));
+  info["heap_total"] = DeviceValue(systemTotalMemory());
 #endif
 #ifdef ATOM_HAS_WIFI
   info["mac"] = DeviceValue(WiFi.macAddress().c_str());
@@ -1936,8 +1974,8 @@ std::map<std::string, DeviceValue> AtomClient::collectInfo(bool withVitals) {
   }
 #endif
   if (withVitals) {
-#if defined(ESP32) || defined(ESP8266)
-    info["heap_free"] = DeviceValue(ESP.getFreeHeap());
+#if defined(ESP32) || defined(ESP8266) || defined(__ZEPHYR__)
+    info["heap_free"] = DeviceValue(systemFreeMemory());
 #endif
 #ifdef ESP32
     info["heap_min"] = DeviceValue(ESP.getMinFreeHeap());
@@ -2143,6 +2181,8 @@ void AtomClient::restartWith(int reason, uint32_t data, bool safeMode, const cha
   delay(100);
 #if defined(ESP32) || defined(ESP8266)
   ESP.restart();
+#elif defined(__ZEPHYR__)
+  sys_reboot(SYS_REBOOT_COLD);
 #endif
   for (;;) {
     delay(1000);
@@ -2379,8 +2419,8 @@ TelemetrySpan AtomClient::startOtaSpan(const OtaUpdate& ota) {
 void AtomClient::sampleTelemetry() {
   {
     TelemetryRecord sys = telemetry_.record("sys");
-#if defined(ESP32) || defined(ESP8266)
-    sys.set("heap_free", ESP.getFreeHeap());
+#if defined(ESP32) || defined(ESP8266) || defined(__ZEPHYR__)
+    sys.set("heap_free", systemFreeMemory());
 #endif
 #ifdef ESP32
     sys.set("heap_min", ESP.getMinFreeHeap());

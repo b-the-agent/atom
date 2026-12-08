@@ -48,6 +48,21 @@ class StatusMonoLed : public StatusDisplay {
   bool activeLow_;
 };
 
+// The status LED on a common-anode or common-cathode RGB LED with one PWM pin per color, like
+// the onboard LED of Particle boards: StatusRgbLed(RGBR, RGBG, RGBB, Polarity::ActiveLow).
+class StatusRgbLed : public StatusDisplay {
+ public:
+  StatusRgbLed(uint8_t red, uint8_t green, uint8_t blue, Polarity polarity = Polarity::ActiveHigh)
+      : pins_{red, green, blue}, activeLow_(polarity == Polarity::ActiveLow) {}
+
+  void begin() override;
+  void show(uint8_t r, uint8_t g, uint8_t b) override;
+
+ private:
+  uint8_t pins_[3];
+  bool activeLow_;
+};
+
 // A NeoPixel strip as the pixels of a LedStrip.
 class NeoPixelStrip : public PixelOutput {
  public:

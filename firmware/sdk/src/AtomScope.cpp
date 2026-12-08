@@ -29,7 +29,11 @@
 #elif defined(ARDUINO_ARCH_ESP8266)
 #define ATOM_SCOPE_ESP8266 1
 #elif defined(NRF52_SERIES) || defined(NRF52) || defined(NRF52840_XXAA)
+#if defined(__ZEPHYR__)
+#include <nrfx.h>
+#else
 #include <nrf.h>
+#endif
 #define ATOM_SCOPE_NRF52 1
 #elif defined(ARDUINO_ARCH_RP2040)
 #include "hardware/gpio.h"
@@ -270,11 +274,20 @@ uint64_t usedPins() {
   for (int p = 0; p < kPinCount; p++) {
     if (port(p)->PIN_CNF[p & 31] != kResetCnf) inUse |= pinBit(p);
   }
+#if defined(__ZEPHYR__)
+  // Zephyr's drivers configure the board's own pads (the Argon's ESP32 link, external flash, the
+  // status LED); only the header pins belong to the sketch.
+  uint64_t header = 0;
+  for (pin_size_t p = 0; p <= A0; p++) header |= pinBit(atomPinGpio(p));
+  inUse &= header;
+#endif
   return inUse;
 }
 
 int hwPin(uint8_t pin) {
-#if defined(ARDUINO_ARCH_MBED)
+#if defined(__ZEPHYR__)
+  const int hw = static_cast<int>(atomPinGpio(pin));
+#elif defined(ARDUINO_ARCH_MBED)
   const int hw = static_cast<int>(digitalPinToPinName(pin));
 #else
   const int hw = pin < PINS_COUNT ? static_cast<int>(g_ADigitalPinMap[pin]) : -1;
