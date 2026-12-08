@@ -347,20 +347,22 @@ describe('CLI config, login, status, tokens', () => {
     expect(JSON.parse(ver.stdout)).toEqual({ version: '0.1.0' });
   });
 
-  it('sets/shows config and bootstraps admin token via login', async () => {
+  it('sets/shows config and saves a token via login', async () => {
+    const missing = await execCli(['login', '--url', baseUrl, '--json']);
+    expect(missing.code).not.toBe(0);
+
     const login = await execCli([
       'login',
       '--url',
       baseUrl,
-      '--bootstrap',
-      '--name',
-      'my-laptop',
+      '--token',
+      'dos_settings_token_1234',
       '--json',
     ]);
     expect(login.code).toBe(0);
     const loginJson = JSON.parse(login.stdout);
-    expect(loginJson.bootstrapped).toBe(true);
-    expect(loginJson.plaintext).toBe('tok_bootstrap_secret_999');
+    expect(loginJson.logged_in).toBe(true);
+    expect(loginJson.plaintext).toBeUndefined();
 
     const show = await execCli(['config', 'show', '--json']);
     expect(show.code).toBe(0);

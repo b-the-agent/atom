@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline/promises';
 import { stdin as defaultStdin, stdout as defaultStdout } from 'node:process';
-import { getFlag, hasFlag } from '../args.js';
+import { getFlag } from '../args.js';
 import { maskToken, writeConfig } from '../config.js';
 import type { CommandContext } from '../context.js';
 
@@ -88,90 +88,24 @@ export async function runConfigCommand(ctx: CommandContext): Promise<number> {
 
 export async function runLoginCommand(ctx: CommandContext): Promise<number> {
   const ask = ctx.prompt ?? defaultPrompt;
+  const interactive = ctx.isTTY || Boolean(ctx.prompt);
   let url = getFlag(ctx.args, 'url');
   let token = getFlag(ctx.args, 'token');
-  const bootstrap = hasFlag(ctx.args, 'bootstrap');
-  const tokenName = getFlag(ctx.args, 'name') ?? 'atom-cli';
 
   if (!url) {
-    if (ctx.isTTY || ctx.prompt) {
-      const answer = await ask(`Server URL [${ctx.config.url}]: `);
-      url = answer || ctx.config.url;
-    } else {
-      url = ctx.config.url;
-    }
+    url = interactive
+      ? (await ask(`Server URL [${ctx.config.url}]: `)) || ctx.config.url
+      : ctx.config.url;
   }
   url = url.replace(/\/+$/, '');
 
-  let bootstrapped = false;
-  if (bootstrap) {
-    const fetchFn = ctx.fetchImpl ?? globalThis.fetch;
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    };
-    if (token || ctx.config.token) {
-      headers.Authorization = `Bearer ${token || ctx.config.token}`;
-    }
-    const res = await fetchFn(`${url}/api/v1/tokens`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ name: tokenName, scope: 'admin' }),
-    });
-    const text = await res.text();
-    let parsed: Record<string, unknown> = {};
-    try {
-      parsed = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      // ignore
-    }
-    if (!res.ok) {
-      const msg =
-        typeof parsed.error === 'string'
-          ? parsed.error
-          : `HTTP ${res.status} bootstrapping admin token`;
-      throw new Error(msg);
-    }
-    if (typeof parsed.plaintext !== 'string' || !parsed.plaintext) {
-      throw new Error('Server did not return a plaintext token.');
-    }
-    token = parsed.plaintext;
-    bootstrapped = true;
+  if (!token && interactive) {
+    token = await ask('API token (create one under Team settings → API tokens): ');
   }
-
   if (!token) {
-    if (ctx.isTTY || ctx.prompt) {
-      const answer = await ask(
-        'API Token (leave blank to bootstrap first admin token): ',
-      );
-      if (answer) {
-        token = answer;
-      } else {
-        const fetchFn = ctx.fetchImpl ?? globalThis.fetch;
-        const res = await fetchFn(`${url}/api/v1/tokens`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify({ name: tokenName, scope: 'admin' }),
-        });
-        const data = (await res.json()) as Record<string, unknown>;
-        if (!res.ok || typeof data.plaintext !== 'string') {
-          throw new Error(
-            typeof data.error === 'string'
-              ? data.error
-              : `Bootstrap failed (HTTP ${res.status}). Pass --token <tok>.`,
-          );
-        }
-        token = data.plaintext;
-        bootstrapped = true;
-      }
-    } else {
-      throw new Error(
-        'Missing token. Pass --token <tok> or --bootstrap in non-interactive mode.',
-      );
-    }
+    throw new Error(
+      `Missing token. Create one at ${url}/settings and pass --token <tok>.`,
+    );
   }
 
   await writeConfig({ url, token }, ctx.config.configPath);
@@ -179,21 +113,14 @@ export async function runLoginCommand(ctx: CommandContext): Promise<number> {
   if (ctx.json) {
     ctx.printJson({
       logged_in: true,
-      bootstrapped,
       url,
       token: maskToken(token),
-      ...(bootstrapped ? { plaintext: token } : {}),
       config_path: ctx.config.configPath,
     });
   } else {
     const s = ctx.style;
-    ctx.stdout(
-      `${s.green('✓')} Logged in to ${s.cyan(url)}${bootstrapped ? ' (bootstrapped admin token)' : ''}\n`,
-    );
+    ctx.stdout(`${s.green('✓')} Logged in to ${s.cyan(url)}\n`);
     ctx.stdout(`  Config: ${s.dim(ctx.config.configPath)}\n`);
-    if (bootstrapped) {
-      ctx.stdout(`  Token:  ${s.yellow(token)}\n`);
-    }
   }
   return 0;
 }

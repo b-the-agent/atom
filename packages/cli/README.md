@@ -30,8 +30,8 @@ Precedence (highest to lowest):
 3. Config file: `~/.config/atom/config.json`
 
 ```bash
-# Interactive login (or bootstrap the first admin token on a fresh server)
-atom login --url http://localhost:8080 --bootstrap
+# Sign in to the dashboard, create a token under Team settings → API tokens, then:
+atom login --url http://localhost:8080 --token <your-token>
 
 # Or configure directly
 atom config set --url http://localhost:8080 --token <your-token>

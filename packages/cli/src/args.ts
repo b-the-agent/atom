@@ -56,7 +56,6 @@ const BOOLEAN_FLAGS = new Set([
   'sse',
   'watch',
   'online-only',
-  'bootstrap',
   'yes',
 ]);
 
