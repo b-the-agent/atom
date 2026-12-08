@@ -1,23 +1,26 @@
 <script lang="ts">
-    import { Link, router } from '@inertiajs/svelte';
-    import AccountMenu from '@/components/AccountMenu.svelte';
-    import EventFirehose from '@/components/EventFirehose.svelte';
-    import StatusBadge from '@/components/StatusBadge.svelte';
-    import {
-        deleteDevice,
-        invokeDeviceFunction,
-        setDeviceVariable,
-        triggerDeviceOta,
-        updateDevice,
-    } from '@/lib/api';
-    import {
-        copyToClipboard,
-        formatBytes,
-        formatRelativeTime,
-        formatVariableValue,
-        parseVariableInput,
-        shortSha,
-    } from '@/lib/format';
+    import { router } from '@inertiajs/svelte';
+    import PencilIcon from '@lucide/svelte/icons/pencil';
+    import Trash2Icon from '@lucide/svelte/icons/trash-2';
+    import { createConfirm } from '@ui-sdk/svelte/alert-dialog';
+    import { Button } from '@ui-sdk/svelte/button';
+    import { Field, FieldDescription, FieldLabel } from '@ui-sdk/svelte/field';
+    import { Input } from '@ui-sdk/svelte/input';
+    import { Progress, ProgressIndicator, ProgressTrack } from '@ui-sdk/svelte/progress';
+    import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ui-sdk/svelte/select';
+    import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/svelte/tabs';
+    import { Textarea } from '@ui-sdk/svelte/textarea';
+    import { toast } from '@ui-sdk/svelte/toast';
+    import CodeBlock from '@/components/CodeBlock.svelte';
+    import ConfirmDialog, { type ConfirmRequest } from '@/components/ConfirmDialog.svelte';
+    import CopyButton from '@/components/CopyButton.svelte';
+    import EventStream from '@/components/EventStream.svelte';
+    import PageHeader from '@/components/PageHeader.svelte';
+    import Status, { otaTone } from '@/components/Status.svelte';
+    import AppShell from '@/layouts/AppShell.svelte';
+    import { deleteDevice, invokeDeviceFunction, setDeviceVariable, triggerDeviceOta, updateDevice } from '@/lib/api';
+    import { formatBytes, formatRelativeTime, formatVariableValue, parseVariableInput, shortSha } from '@/lib/format';
+    import { applyOtaFrame, isOtaActive, otaLabel } from '@/lib/ota';
     import { firmwareMain } from '@/lib/snippets';
     import { TelemetrySocket } from '@/lib/ws';
     import type {
@@ -26,20 +29,17 @@
         DeviceEvent,
         DeviceShowProps,
         FirmwareRelease,
-        FunctionCallResponse,
         OtaDeployment,
         OtaStatus,
-        OtaStatusFrame,
-        PresenceFrame,
     } from '@/types/deviceos';
 
-    type InvocationRecord = {
+    type Invocation = {
         id: string;
         name: string;
         arg: string;
         latencyMs: number;
-        timestamp: string;
-        result?: FunctionCallResponse;
+        time: string;
+        value?: string;
         error?: string;
     };
 
@@ -58,48 +58,32 @@
     let liveDeployments = $state<OtaDeployment[]>([]);
     let connectionState = $state<ConnectionState>('disconnected');
     let prefixFilter = $state('');
-    let firehosePaused = $state(false);
+    let streamPaused = $state(false);
     let socket: TelemetrySocket | null = null;
 
-    // OTA update state
-    let selectedReleaseId = $state<string>('');
-    let flashingOta = $state(false);
-    let otaError = $state<string | null>(null);
-    let otaNotice = $state<string | null>(null);
+    let selectedReleaseId = $state<string | null>(null);
+    let flashing = $state(false);
 
-    // Edit device form state
     let editing = $state(false);
     let editName = $state('');
     let editFleet = $state('');
     let editPlatform = $state('');
     let editFirmware = $state('');
     let editMetadataJson = $state('{}');
-    let savingDevice = $state(false);
+    let saving = $state(false);
     let editError = $state<string | null>(null);
-    let editSuccess = $state<string | null>(null);
 
-    // Delete confirmation state
-    let confirmDelete = $state(false);
-    let deleting = $state(false);
-    let deleteError = $state<string | null>(null);
-
-    // Variables form state
     let varKey = $state('');
     let varValue = $state('');
     let savingVar = $state(false);
     let varError = $state<string | null>(null);
-    let varSuccess = $state<string | null>(null);
 
-    // Remote function invocation state
-    let fnName = $state('');
-    let fnArg = $state('');
-    let fnTimeoutMs = $state(10000);
-    let invoking = $state(false);
-    let invocations = $state<InvocationRecord[]>([]);
+    let fnArgs = $state<Record<string, string>>({});
+    let customFn = $state('');
+    let customArg = $state('');
+    let invocations = $state<Invocation[]>([]);
 
-    // Copy feedback state
-    let copiedUid = $state(false);
-    let copiedSnippet = $state(false);
+    const confirm = createConfirm<ConfirmRequest>();
 
     $effect(() => {
         liveDevice = { ...device };
@@ -108,9 +92,6 @@
         editPlatform = device.platform;
         editFirmware = device.firmware_version;
         editMetadataJson = JSON.stringify(device.metadata ?? {}, null, 2);
-        if (!fnName && (device.functions?.length ?? 0) > 0) {
-            fnName = device.functions[0];
-        }
     });
 
     $effect(() => {
@@ -134,39 +115,39 @@
     });
 
     $effect(() => {
-
         const ws = new TelemetrySocket({
             prefix: prefixFilter,
             onStateChange: (state) => {
                 connectionState = state;
             },
-            onPresence: (frame: PresenceFrame) => {
+            onPresence: (frame) => {
                 if (frame.device_id === liveDevice.id || frame.uid === liveDevice.uid) {
-                    liveDevice = {
-                        ...liveDevice,
-                        online: frame.online,
-                        last_seen_at: new Date().toISOString(),
-                    };
+                    liveDevice = { ...liveDevice, online: frame.online, last_seen_at: new Date().toISOString() };
                 }
             },
-            onEvent: (event: DeviceEvent) => {
-                if (firehosePaused) {
+            onEvent: (event) => {
+                if (streamPaused) {
                     return;
                 }
-                const matchesDevice =
+                const fromDevice =
                     event.source_device_id === liveDevice.id ||
                     event.source_name === liveDevice.name ||
                     event.source_name === liveDevice.uid;
-                if (!matchesDevice) {
-                    return;
+                if (fromDevice) {
+                    prependEvent(event);
                 }
-                prependEvent(event);
             },
-            onOtaStatus: (frame: OtaStatusFrame) => {
+            onOtaStatus: (frame) => {
                 if (frame.device_id !== liveDevice.id) {
                     return;
                 }
-                applyOtaFrame(frame);
+                liveDeployments = applyOtaFrame(liveDeployments, frame, 25);
+                if (frame.status === 'succeeded') {
+                    const release = liveReleases.find((r) => r.id === frame.release_id);
+                    if (release) {
+                        liveDevice = { ...liveDevice, firmware_version: release.version };
+                    }
+                }
             },
         });
 
@@ -192,143 +173,42 @@
         liveEvents = [event, ...liveEvents].slice(0, 200);
     }
 
-    function applyOtaFrame(frame: OtaStatusFrame) {
-        const now = new Date().toISOString();
-        const isTerminal = frame.status === 'succeeded' || frame.status === 'failed';
-        const existingIndex = liveDeployments.findIndex((d) => d.id === frame.deployment_id);
+    const releaseById = $derived(new Map(liveReleases.map((r) => [r.id, r])));
 
-        if (existingIndex >= 0) {
-            const existing = liveDeployments[existingIndex];
-            const updated: OtaDeployment = {
-                ...existing,
-                status: frame.status,
-                progress: frame.progress,
-                error_message: frame.error ?? (frame.status === 'failed' ? existing.error_message : ''),
-                started_at: existing.started_at ?? now,
-                completed_at: isTerminal ? now : existing.completed_at,
-                updated_at: now,
-            };
-            liveDeployments = [
-                updated,
-                ...liveDeployments.filter((d) => d.id !== frame.deployment_id),
-            ].slice(0, 25);
-        } else {
-            const created: OtaDeployment = {
-                id: frame.deployment_id,
-                uid: `ota-${frame.deployment_id}`,
-                release_id: frame.release_id,
-                device_id: frame.device_id,
-                status: frame.status,
-                progress: frame.progress,
-                error_message: frame.error ?? '',
-                started_at: now,
-                completed_at: isTerminal ? now : null,
-                created_at: now,
-                updated_at: now,
-            };
-            liveDeployments = [created, ...liveDeployments].slice(0, 25);
-        }
-
-        if (frame.status === 'succeeded') {
-            const rel = liveReleases.find((r) => r.id === frame.release_id);
-            if (rel) {
-                liveDevice = { ...liveDevice, firmware_version: rel.version };
-            }
-        }
-    }
-
-    const releaseById = $derived.by(() => {
-        const map = new Map<number, FirmwareRelease>();
-        for (const r of liveReleases) {
-            map.set(r.id, r);
-        }
-        return map;
-    });
-
-    const sortedReleases = $derived.by(() => {
-        return [...liveReleases].sort((a, b) => {
+    const sortedReleases = $derived(
+        [...liveReleases].sort((a, b) => {
             const aMatch = a.platform === liveDevice.platform ? 0 : 1;
             const bMatch = b.platform === liveDevice.platform ? 0 : 1;
-            if (aMatch !== bMatch) {
-                return aMatch - bMatch;
-            }
-            return b.id - a.id;
-        });
-    });
-
-    const latestDeployment = $derived(liveDeployments[0] ?? null);
-
-    const isDeploymentActive = $derived(
-        latestDeployment !== null &&
-            (latestDeployment.status === 'pending' ||
-                latestDeployment.status === 'downloading' ||
-                latestDeployment.status === 'flashing' ||
-                latestDeployment.status === 'rebooting'),
+            return aMatch - bMatch || b.id - a.id;
+        }),
     );
+
+    const releaseItems = $derived(
+        sortedReleases.map((r) => ({ value: String(r.id), label: `v${r.version} · ${r.platform}` })),
+    );
+
+    const chosenRelease = $derived(selectedReleaseId ? releaseById.get(Number(selectedReleaseId)) : undefined);
+    const latestDeployment = $derived(liveDeployments[0] ?? null);
+    const variableEntries = $derived(Object.entries(liveVariables).sort(([a], [b]) => a.localeCompare(b)));
+    const metadataEntries = $derived(Object.entries(liveDevice.metadata ?? {}));
+    const declaredFunctions = $derived(liveDevice.functions ?? []);
+    const origin = $derived(typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000');
 
     const otaStages: { key: OtaStatus; label: string }[] = [
-        { key: 'downloading', label: 'Downloading' },
-        { key: 'flashing', label: 'Flashing' },
-        { key: 'rebooting', label: 'Rebooting' },
-        { key: 'succeeded', label: 'Succeeded' },
+        { key: 'downloading', label: 'Download' },
+        { key: 'flashing', label: 'Flash' },
+        { key: 'rebooting', label: 'Reboot' },
+        { key: 'succeeded', label: 'Done' },
     ];
 
-    function otaStageRank(status: OtaStatus): number {
-        switch (status) {
-            case 'pending':
-                return 0;
-            case 'downloading':
-                return 1;
-            case 'flashing':
-                return 2;
-            case 'rebooting':
-                return 3;
-            case 'succeeded':
-                return 4;
-            case 'failed':
-                return -1;
-        }
-    }
-
-    async function handleFlashOta(e: SubmitEvent) {
-        e.preventDefault();
-        const releaseId = Number(selectedReleaseId);
-        if (!releaseId) {
-            otaError = 'Select a firmware release to flash.';
-            return;
-        }
-
-        flashingOta = true;
-        otaError = null;
-        otaNotice = null;
-
-        try {
-            const res = await triggerDeviceOta(liveDevice.id, releaseId);
-            if (res.deployment) {
-                liveDeployments = [
-                    res.deployment,
-                    ...liveDeployments.filter((d) => d.id !== res.deployment.id),
-                ].slice(0, 25);
-            }
-            const rel = releaseById.get(releaseId);
-            const versionLabel = rel ? `v${rel.version}` : `release #${releaseId}`;
-            otaNotice = res.dispatched
-                ? `Dispatched OTA ${versionLabel} to ${liveDevice.name}.`
-                : `Queued OTA ${versionLabel} — device is offline and will flash on reconnect.`;
-        } catch (err) {
-            otaError = err instanceof Error ? err.message : 'Failed to trigger OTA update';
-        } finally {
-            flashingOta = false;
-        }
-    }
-
-    const variableEntries = $derived(
-        Object.entries(liveVariables).sort(([a], [b]) => a.localeCompare(b)),
-    );
-
-    const declaredFunctions = $derived(liveDevice.functions ?? []);
-
-    const origin = $derived(typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000');
+    const stageRank: Record<OtaStatus, number> = {
+        failed: -1,
+        pending: 0,
+        downloading: 1,
+        flashing: 2,
+        rebooting: 3,
+        succeeded: 4,
+    };
 
     const firmwareSnippet = $derived(
         firmwareMain({ serverUrl: origin, variables: liveVariables, functions: declaredFunctions }),
@@ -354,787 +234,584 @@ atom.subscribe('', (event) => {
 }, { fleet: ${JSON.stringify(liveDevice.fleet || 'default')} });`;
     });
 
-    let activeSnippet = $state<'firmware' | 'app'>('firmware');
+    function formatDate(iso: string | null): string {
+        if (!iso) {
+            return 'Never';
+        }
+        const date = new Date(iso);
+        return Number.isNaN(date.getTime())
+            ? 'Unknown'
+            : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    }
 
-    async function handleSaveDevice(e: SubmitEvent) {
+    async function flash(e: SubmitEvent) {
+        e.preventDefault();
+        const releaseId = Number(selectedReleaseId);
+        if (!releaseId) {
+            return;
+        }
+
+        flashing = true;
+        try {
+            const res = await triggerDeviceOta(liveDevice.id, releaseId);
+            if (res.deployment) {
+                liveDeployments = [res.deployment, ...liveDeployments.filter((d) => d.id !== res.deployment.id)].slice(
+                    0,
+                    25,
+                );
+            }
+            const release = releaseById.get(releaseId);
+            const version = release ? `v${release.version}` : 'the release';
+            if (res.dispatched) {
+                toast.success(`Sent ${version} to ${liveDevice.name}`);
+            } else {
+                toast.info(`Queued ${version}`, {
+                    description: `${liveDevice.name} is offline. It flashes the next time it connects.`,
+                });
+            }
+        } catch (err) {
+            toast.error('Update did not start', {
+                description: err instanceof Error ? err.message : 'The server did not accept the request.',
+            });
+        } finally {
+            flashing = false;
+        }
+    }
+
+    async function saveDevice(e: SubmitEvent) {
         e.preventDefault();
         editError = null;
-        editSuccess = null;
 
-        let parsedMetadata: Record<string, unknown> = {};
+        let metadata: Record<string, unknown> = {};
         if (editMetadataJson.trim()) {
             try {
                 const parsed: unknown = JSON.parse(editMetadataJson);
                 if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-                    editError = 'Metadata must be a valid JSON object.';
+                    editError = 'Metadata has to be a JSON object, such as {"room": "lab"}.';
                     return;
                 }
-                parsedMetadata = parsed as Record<string, unknown>;
+                metadata = parsed as Record<string, unknown>;
             } catch {
-                editError = 'Metadata contains invalid JSON.';
+                editError = 'Metadata is not valid JSON. Check for a missing quote or comma.';
                 return;
             }
         }
 
-        savingDevice = true;
+        saving = true;
         try {
             const res = await updateDevice(liveDevice.id, {
                 name: editName.trim(),
                 fleet: editFleet.trim(),
                 platform: editPlatform.trim(),
                 firmware_version: editFirmware.trim(),
-                metadata: parsedMetadata,
+                metadata,
             });
             liveDevice = { ...liveDevice, ...res.device };
-            editSuccess = 'Device updated.';
             editing = false;
-            setTimeout(() => {
-                editSuccess = null;
-            }, 2500);
+            toast.success('Device saved');
         } catch (err) {
-            editError = err instanceof Error ? err.message : 'Failed to update device';
+            editError = err instanceof Error ? err.message : 'The device could not be saved.';
         } finally {
-            savingDevice = false;
+            saving = false;
         }
     }
 
-    async function handleDeleteDevice() {
-        deleting = true;
-        deleteError = null;
+    async function removeDevice() {
+        const agreed = await confirm({
+            title: `Delete ${liveDevice.name}?`,
+            description: 'This removes the device from Atom. It cannot be undone.',
+            action: 'Delete device',
+            destructive: true,
+        });
+        if (!agreed) {
+            return;
+        }
+
         try {
             await deleteDevice(liveDevice.id);
             router.visit('/');
         } catch (err) {
-            deleteError = err instanceof Error ? err.message : 'Failed to delete device';
-            deleting = false;
+            toast.error('Device was not deleted', {
+                description: err instanceof Error ? err.message : 'The server refused the request.',
+            });
         }
     }
 
-    async function handleSetVariable(e: SubmitEvent) {
+    async function setVariable(e: SubmitEvent) {
         e.preventDefault();
         const key = varKey.trim();
         if (!key) {
-            varError = 'Variable key is required.';
+            varError = 'Enter a variable name.';
             return;
         }
 
         savingVar = true;
         varError = null;
-        varSuccess = null;
-
         try {
-            const parsedValue = parseVariableInput(varValue);
-            const res = await setDeviceVariable(liveDevice.id, key, parsedValue);
-            liveVariables = { ...liveVariables, [res.key ?? key]: res.value ?? parsedValue };
-            varSuccess = `Saved "${key}"`;
+            const parsed = parseVariableInput(varValue);
+            const res = await setDeviceVariable(liveDevice.id, key, parsed);
+            liveVariables = { ...liveVariables, [res.key ?? key]: res.value ?? parsed };
             varKey = '';
             varValue = '';
-            setTimeout(() => {
-                varSuccess = null;
-            }, 2500);
+            toast.success(`Set ${key}`);
         } catch (err) {
-            varError = err instanceof Error ? err.message : 'Failed to update variable';
+            varError = err instanceof Error ? err.message : 'The variable could not be set.';
         } finally {
             savingVar = false;
         }
     }
 
-    function prefillVariable(key: string, value: unknown) {
+    function editVariable(key: string, value: unknown) {
         varKey = key;
         varValue = typeof value === 'string' ? value : JSON.stringify(value);
     }
 
-    async function handleInvokeFunction(e: SubmitEvent) {
-        e.preventDefault();
-        const targetFn = fnName.trim();
-        if (!targetFn) {
+    async function callFunction(name: string, arg: string) {
+        const target = name.trim();
+        if (!target) {
             return;
         }
 
-        invoking = true;
         const startedAt = performance.now();
-        const recordId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const record = {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: target,
+            arg,
+            time: new Date().toLocaleTimeString(),
+        };
 
         try {
-            const result = await invokeDeviceFunction(liveDevice.id,
-                targetFn,
-                fnArg,
-                fnTimeoutMs,
-            );
-            const latencyMs = Math.round(performance.now() - startedAt);
+            const result = await invokeDeviceFunction(liveDevice.id, target, arg, 10000);
             invocations = [
                 {
-                    id: recordId,
-                    name: targetFn,
-                    arg: fnArg,
-                    latencyMs,
-                    timestamp: new Date().toLocaleTimeString(),
-                    result,
+                    ...record,
+                    latencyMs: Math.round(performance.now() - startedAt),
+                    value: result.error ? undefined : formatVariableValue(result.return_value),
                     error: result.error,
                 },
                 ...invocations,
             ].slice(0, 10);
         } catch (err) {
-            const latencyMs = Math.round(performance.now() - startedAt);
             invocations = [
                 {
-                    id: recordId,
-                    name: targetFn,
-                    arg: fnArg,
-                    latencyMs,
-                    timestamp: new Date().toLocaleTimeString(),
-                    error: err instanceof Error ? err.message : 'Function invocation failed',
+                    ...record,
+                    latencyMs: Math.round(performance.now() - startedAt),
+                    error: err instanceof Error ? err.message : 'The call failed.',
                 },
                 ...invocations,
             ].slice(0, 10);
-        } finally {
-            invoking = false;
-        }
-    }
-
-    async function handleCopyUid() {
-        copiedUid = await copyToClipboard(liveDevice.uid);
-        if (copiedUid) {
-            setTimeout(() => {
-                copiedUid = false;
-            }, 1800);
-        }
-    }
-
-    async function handleCopySnippet() {
-        copiedSnippet = await copyToClipboard(activeSnippet === 'firmware' ? firmwareSnippet : appSnippet);
-        if (copiedSnippet) {
-            setTimeout(() => {
-                copiedSnippet = false;
-            }, 1800);
         }
     }
 </script>
 
 <svelte:head>
-    <title>{liveDevice.name || 'Device'} — DIY DeviceOS</title>
+    <title>{liveDevice.name || 'Device'} · Atom</title>
 </svelte:head>
 
-<div class="min-h-screen bg-zinc-950 text-zinc-100">
-    <header class="sticky top-0 z-30 border-b border-zinc-800/90 bg-zinc-950/90 backdrop-blur-md">
-        <div class="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
-            <div class="flex items-center gap-3 min-w-0">
-                <Link
-                    href="/"
-                    class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
-                >
-                    ← Fleet
-                </Link>
-                <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2.5">
-                        <h1 class="truncate text-base font-semibold tracking-tight text-zinc-100">
-                            {liveDevice.name}
-                        </h1>
-                        <StatusBadge kind="device" online={liveDevice.online} />
-                    </div>
-                    <div class="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[11px] text-zinc-500">
-                        <button
-                            type="button"
-                            onclick={handleCopyUid}
-                            class="hover:text-cyan-300 transition cursor-pointer"
-                            title="Copy UID"
-                        >
-                            {liveDevice.uid} {copiedUid ? '(copied)' : ''}
-                        </button>
-                        <span>·</span>
-                        <span>fleet:{liveDevice.fleet || 'default'}</span>
-                        <span>·</span>
-                        <span>{liveDevice.platform}</span>
-                        <span>·</span>
-                        <span>v{liveDevice.firmware_version}</span>
-                        <span>·</span>
-                        <span>seen {formatRelativeTime(liveDevice.last_seen_at)}</span>
-                    </div>
-                </div>
-            </div>
+<AppShell
+    active="devices"
+    crumbs={[{ label: 'Devices', href: '/' }, { label: liveDevice.name || 'Device' }]}
+    {connectionState}
+>
+    <PageHeader title={liveDevice.name || 'Device'}>
+        {#snippet actions()}
+            <Button onclick={() => (editing = !editing)} aria-pressed={editing}>
+                <PencilIcon aria-hidden="true" />
+                Edit
+            </Button>
+            <Button data-variant="destructive" onclick={() => void removeDevice()}>
+                <Trash2Icon aria-hidden="true" />
+                Delete
+            </Button>
+        {/snippet}
+    </PageHeader>
 
-            <div class="flex flex-wrap items-center gap-2">
-                <StatusBadge kind="connection" state={connectionState} compact />
-                <button
-                    type="button"
-                    onclick={() => (editing = !editing)}
-                    class={`rounded-lg border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-                        editing
-                            ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
-                            : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-zinc-700'
-                    }`}
-                >
-                    {editing ? 'Close Edit' : 'Edit Device'}
-                </button>
-                {#if !confirmDelete}
-                    <button
-                        type="button"
-                        onclick={() => (confirmDelete = true)}
-                        class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20 cursor-pointer"
-                    >
-                        Delete
-                    </button>
+    {#if editing}
+        <form onsubmit={saveDevice} class="panel mb-6 flex flex-col gap-4 p-4">
+            <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <Field>
+                    <FieldLabel>Name</FieldLabel>
+                    <Input bind:value={editName} required />
+                </Field>
+                <Field>
+                    <FieldLabel>Fleet</FieldLabel>
+                    <Input bind:value={editFleet} class="font-mono" />
+                </Field>
+                <Field>
+                    <FieldLabel>Platform</FieldLabel>
+                    <Input bind:value={editPlatform} class="font-mono" />
+                </Field>
+                <Field>
+                    <FieldLabel>Firmware version</FieldLabel>
+                    <Input bind:value={editFirmware} class="font-mono" />
+                </Field>
+            </div>
+            <Field>
+                <FieldLabel>Metadata</FieldLabel>
+                <Textarea bind:value={editMetadataJson} rows={4} class="font-mono text-xs" spellcheck={false} />
+                <FieldDescription>A JSON object of your own labels, such as location or hardware revision.</FieldDescription>
+            </Field>
+            {#if editError}
+                <p role="alert" class="text-xs text-danger">{editError}</p>
+            {/if}
+            <div class="flex justify-end gap-2">
+                <Button onclick={() => (editing = false)}>Cancel</Button>
+                <Button type="submit" data-variant="solid" disabled={saving} focusableWhenDisabled>
+                    {saving ? 'Saving…' : 'Save changes'}
+                </Button>
+            </div>
+        </form>
+    {:else}
+        <div class="panel mb-6 grid gap-x-10 gap-y-6 p-4 sm:grid-cols-2 xl:grid-cols-3">
+            <section aria-labelledby="general-heading">
+                <h2 id="general-heading" class="panel-title mb-3">General</h2>
+                <dl class="grid grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-y-2">
+                    <dt class="text-fg-muted">ID</dt>
+                    <dd class="flex min-w-0 items-center gap-1">
+                        <span class="truncate font-mono text-xs">{liveDevice.uid}</span>
+                        <CopyButton text={liveDevice.uid ?? ''} label="Copy device ID" />
+                    </dd>
+                    <dt class="text-fg-muted">Fleet</dt>
+                    <dd class="truncate">{liveDevice.fleet || 'default'}</dd>
+                    <dt class="text-fg-muted">Platform</dt>
+                    <dd class="truncate">{liveDevice.platform || 'unknown'}</dd>
+                    <dt class="text-fg-muted">Registered</dt>
+                    <dd class="truncate">{formatDate(liveDevice.created_at)}</dd>
+                </dl>
+            </section>
+
+            <section aria-labelledby="state-heading">
+                <h2 id="state-heading" class="panel-title mb-3">State</h2>
+                <dl class="grid grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-y-2">
+                    <dt class="text-fg-muted">Status</dt>
+                    <dd>
+                        <Status tone={liveDevice.online ? 'live' : 'idle'} pulse>
+                            {liveDevice.online ? 'Online' : 'Offline'}
+                        </Status>
+                    </dd>
+                    <dt class="text-fg-muted">Last seen</dt>
+                    <dd class="truncate" title={formatDate(liveDevice.last_seen_at)}>
+                        {liveDevice.online ? 'Connected now' : formatRelativeTime(liveDevice.last_seen_at)}
+                    </dd>
+                    <dt class="text-fg-muted">Firmware</dt>
+                    <dd class="font-mono text-xs">v{liveDevice.firmware_version || '0.0.0'}</dd>
+                    {#if latestDeployment && latestDeployment.status !== 'succeeded'}
+                        <dt class="text-fg-muted">Update</dt>
+                        <dd>
+                            <Status tone={otaTone(latestDeployment.status)}>
+                                {otaLabel(latestDeployment.status)}
+                                {#if isOtaActive(latestDeployment.status) && latestDeployment.status !== 'pending'}
+                                    {Math.round(latestDeployment.progress)}%
+                                {/if}
+                            </Status>
+                        </dd>
+                    {/if}
+                </dl>
+            </section>
+
+            <section aria-labelledby="metadata-heading" class="sm:col-span-2 xl:col-span-1">
+                <h2 id="metadata-heading" class="panel-title mb-3">Metadata</h2>
+                {#if metadataEntries.length === 0}
+                    <p class="text-fg-muted">
+                        No labels yet. Use Edit to record things like location or hardware revision.
+                    </p>
                 {:else}
-                    <div class="flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/60 px-2.5 py-1">
-                        <span class="font-mono text-[11px] text-rose-200">Confirm?</span>
-                        <button
-                            type="button"
-                            disabled={deleting}
-                            onclick={handleDeleteDevice}
-                            class="rounded bg-rose-500 px-2 py-0.5 text-xs font-semibold text-white hover:bg-rose-400 disabled:opacity-50 cursor-pointer"
-                        >
-                            {deleting ? '…' : 'Yes'}
-                        </button>
-                        <button
-                            type="button"
-                            onclick={() => (confirmDelete = false)}
-                            class="rounded bg-zinc-800 px-2 py-0.5 text-xs text-zinc-300 hover:bg-zinc-700 cursor-pointer"
-                        >
-                            No
-                        </button>
-                    </div>
+                    <dl class="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-y-2">
+                        {#each metadataEntries as [key, value] (key)}
+                            <dt class="truncate text-fg-muted">{key}</dt>
+                            <dd class="truncate font-mono text-xs leading-5">{formatVariableValue(value)}</dd>
+                        {/each}
+                    </dl>
                 {/if}
-
-                <AccountMenu />
-            </div>
+            </section>
         </div>
-    </header>
+    {/if}
 
-    <main class="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 space-y-6">
-        {#if deleteError}
-            <div class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300">
-                {deleteError}
-            </div>
-        {/if}
-        {#if editSuccess}
-            <div class="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
-                {editSuccess}
-            </div>
-        {/if}
+    <div class="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_23rem]">
+        <Tabs defaultValue="events" class="min-w-0">
+            <TabsList aria-label="Device views">
+                <TabsTab value="events">Events</TabsTab>
+                <TabsTab value="firmware">Firmware</TabsTab>
+                <TabsTab value="connect">Connect</TabsTab>
+            </TabsList>
 
-        {#if editing}
-            <form
-                onsubmit={handleSaveDevice}
-                class="rounded-xl border border-cyan-500/30 bg-zinc-900/80 p-5 space-y-4"
-            >
-                <div class="flex items-center justify-between">
-                    <h2 class="font-mono text-xs uppercase tracking-wider text-cyan-300">
-                        Edit Device Configuration &amp; Metadata
-                    </h2>
-                    <span class="font-mono text-[11px] text-zinc-500">PATCH /api/v1/devices/{liveDevice.id}</span>
-                </div>
+            <TabsPanel value="events" class="pt-4">
+                <EventStream
+                    events={liveEvents}
+                    prefix={prefixFilter}
+                    paused={streamPaused}
+                    showDevice={false}
+                    defaultFleet={liveDevice.fleet || 'default'}
+                    listClass="h-[26rem]"
+                    onPrefixChange={(value) => (prefixFilter = value)}
+                    onTogglePause={() => (streamPaused = !streamPaused)}
+                    onClear={() => (liveEvents = [])}
+                    onPublished={prependEvent}
+                />
+            </TabsPanel>
 
-                <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                    <div>
-                        <label for="edit-name" class="block text-xs text-zinc-400">Name</label>
-                        <input
-                            id="edit-name"
-                            type="text"
-                            bind:value={editName}
-                            required
-                            class="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-cyan-500/60 focus:outline-none"
-                        />
+            <TabsPanel value="firmware" class="pt-4">
+                {#if liveReleases.length === 0}
+                    <div class="panel px-6 py-12 text-center">
+                        <p class="text-base font-medium">No firmware to flash</p>
+                        <p class="mt-1 text-fg-muted">
+                            Upload a release from
+                            <a href="/#firmware" class="text-fg underline underline-offset-4">Firmware</a>, then come back
+                            to send it to this device.
+                        </p>
                     </div>
-                    <div>
-                        <label for="edit-fleet" class="block text-xs text-zinc-400">Fleet</label>
-                        <input
-                            id="edit-fleet"
-                            type="text"
-                            bind:value={editFleet}
-                            class="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-cyan-500/60 focus:outline-none"
-                        />
-                    </div>
-                    <div>
-                        <label for="edit-platform" class="block text-xs text-zinc-400">Platform</label>
-                        <input
-                            id="edit-platform"
-                            type="text"
-                            bind:value={editPlatform}
-                            class="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-cyan-500/60 focus:outline-none"
-                        />
-                    </div>
-                    <div>
-                        <label for="edit-fw" class="block text-xs text-zinc-400">Firmware Version</label>
-                        <input
-                            id="edit-fw"
-                            type="text"
-                            bind:value={editFirmware}
-                            class="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-cyan-500/60 focus:outline-none"
-                        />
-                    </div>
-                </div>
+                {:else}
+                    <form onsubmit={flash} class="flex flex-wrap items-end gap-3">
+                        <Field class="min-w-0 flex-1 basis-64">
+                            <FieldLabel>Release</FieldLabel>
+                            <Select bind:value={selectedReleaseId} items={releaseItems}>
+                                <SelectTrigger class="justify-between font-mono">
+                                    <SelectValue class="truncate" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {#each sortedReleases as release (release.id)}
+                                        <SelectItem value={String(release.id)}>
+                                            <span class="font-mono">v{release.version}</span>
+                                            <span class="text-fg-muted">
+                                                {release.platform} · {formatBytes(release.size_bytes)}
+                                            </span>
+                                        </SelectItem>
+                                    {/each}
+                                </SelectContent>
+                            </Select>
+                        </Field>
+                        <Button
+                            type="submit"
+                            data-variant="solid"
+                            disabled={flashing || !selectedReleaseId}
+                            focusableWhenDisabled
+                        >
+                            {flashing ? 'Sending…' : 'Flash device'}
+                        </Button>
+                    </form>
 
-                <div>
-                    <label for="edit-meta" class="block text-xs text-zinc-400">Metadata (JSON object)</label>
-                    <textarea
-                        id="edit-meta"
-                        rows="3"
-                        bind:value={editMetadataJson}
-                        class="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-cyan-500/60 focus:outline-none"
-                    ></textarea>
-                </div>
+                    {#if chosenRelease}
+                        <p class="mt-2 text-xs text-fg-muted">
+                            <span class="font-mono">{chosenRelease.filename}</span> · SHA-256
+                            <span class="font-mono">{shortSha(chosenRelease.sha256)}</span>
+                            {#if chosenRelease.platform !== liveDevice.platform}
+                                <span class="text-warn">
+                                    · built for {chosenRelease.platform}, this device is {liveDevice.platform}
+                                </span>
+                            {/if}
+                        </p>
+                    {/if}
 
-                {#if editError}
-                    <p class="rounded border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                        {editError}
+                    {#if latestDeployment}
+                        {@const release = releaseById.get(latestDeployment.release_id)}
+                        {@const rank = stageRank[latestDeployment.status]}
+                        {@const failed = latestDeployment.status === 'failed'}
+                        <div class="panel mt-5 p-4">
+                            <div class="flex items-center justify-between gap-3">
+                                <p class="font-medium">
+                                    {release ? `Update to v${release.version}` : 'Latest update'}
+                                </p>
+                                <Status tone={otaTone(latestDeployment.status)}>
+                                    {otaLabel(latestDeployment.status)}
+                                </Status>
+                            </div>
+                            <Progress
+                                value={latestDeployment.status === 'succeeded' ? 100 : latestDeployment.progress}
+                                aria-label="Update progress"
+                                class="mt-4"
+                            >
+                                <ProgressTrack>
+                                    <ProgressIndicator class={failed ? '!bg-danger' : ''} />
+                                </ProgressTrack>
+                            </Progress>
+                            <ol class="mt-3 grid grid-cols-4 text-xs">
+                                {#each otaStages as stage, index (stage.key)}
+                                    <li
+                                        aria-current={latestDeployment.status === stage.key ? 'step' : undefined}
+                                        class={[
+                                            index > 0 && 'text-center last:text-end',
+                                            failed || rank < index + 1 ? 'text-fg-subtle' : 'text-fg',
+                                            latestDeployment.status === stage.key && 'font-medium',
+                                        ]}
+                                    >
+                                        {stage.label}
+                                    </li>
+                                {/each}
+                            </ol>
+                            {#if failed && latestDeployment.error_message}
+                                <p class="mt-3 text-xs text-danger">{latestDeployment.error_message}</p>
+                            {/if}
+                        </div>
+                    {/if}
+
+                    {#if liveDeployments.length > 0}
+                        <h3 class="mt-8 mb-3 font-medium">History</h3>
+                        <div class="scroll-thin overflow-x-auto">
+                            <table class="data-table">
+                                <thead>
+                                    <tr>
+                                        <th>Release</th>
+                                        <th>Status</th>
+                                        <th>Detail</th>
+                                        <th>Updated</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {#each liveDeployments.slice(0, 8) as dep (dep.id)}
+                                        {@const release = releaseById.get(dep.release_id)}
+                                        <tr>
+                                            <td>
+                                                {#if release}
+                                                    <span class="font-mono text-xs">v{release.version}</span>
+                                                    <span class="ms-2 text-fg-muted">{release.platform}</span>
+                                                {:else}
+                                                    <span class="text-fg-muted">Deleted release</span>
+                                                {/if}
+                                            </td>
+                                            <td><Status tone={otaTone(dep.status)}>{otaLabel(dep.status)}</Status></td>
+                                            <td class="max-w-64 truncate text-xs text-fg-muted" title={dep.error_message}>
+                                                {#if dep.status === 'failed' && dep.error_message}
+                                                    <span class="text-danger">{dep.error_message}</span>
+                                                {:else if dep.status === 'pending'}
+                                                    Waiting for the device
+                                                {:else if isOtaActive(dep.status)}
+                                                    {Math.round(dep.progress)}%
+                                                {:else}
+                                                    —
+                                                {/if}
+                                            </td>
+                                            <td class="text-fg-muted">
+                                                {formatRelativeTime(dep.completed_at ?? dep.updated_at)}
+                                            </td>
+                                        </tr>
+                                    {/each}
+                                </tbody>
+                            </table>
+                        </div>
+                    {/if}
+                {/if}
+            </TabsPanel>
+
+            <TabsPanel value="connect" class="pt-4">
+                <section aria-labelledby="firmware-snippet-heading">
+                    <h3 id="firmware-snippet-heading" class="panel-title">On the device</h3>
+                    <p class="mt-1 mb-3 max-w-2xl text-fg-muted">
+                        PlatformIO firmware for {liveDevice.name}: its variables, functions and over-the-air updates
+                        through the C++ firmware SDK.
+                    </p>
+                    <CodeBlock code={firmwareSnippet} class="max-h-96" />
+                </section>
+                <section aria-labelledby="app-snippet-heading" class="mt-8">
+                    <h3 id="app-snippet-heading" class="panel-title">From your app</h3>
+                    <p class="mt-1 mb-3 max-w-2xl text-fg-muted">
+                        The TypeScript SDK in your own app or website reads and controls this device with an API token
+                        from Team settings.
+                    </p>
+                    <CodeBlock code={appSnippet} />
+                </section>
+            </TabsPanel>
+        </Tabs>
+
+        <div class="flex min-w-0 flex-col gap-6">
+            <section aria-labelledby="variables-heading" class="panel">
+                <h2 id="variables-heading" class="panel-title border-b border-line px-4 py-3">Variables</h2>
+                {#if variableEntries.length === 0}
+                    <p class="px-4 py-5 text-fg-muted">This device has not reported any variables.</p>
+                {:else}
+                    <ul>
+                        {#each variableEntries as [key, value] (key)}
+                            <li class="flex items-baseline justify-between gap-4 border-b border-line px-4 py-2">
+                                <button
+                                    type="button"
+                                    class="shrink-0 cursor-pointer font-mono text-xs text-fg underline-offset-4 hover:underline"
+                                    title="Edit this variable"
+                                    onclick={() => editVariable(key, value)}
+                                >
+                                    {key}
+                                </button>
+                                <span class="min-w-0 text-end font-mono text-xs break-all whitespace-pre-wrap text-fg-muted">
+                                    {formatVariableValue(value)}
+                                </span>
+                            </li>
+                        {/each}
+                    </ul>
+                {/if}
+                <form onsubmit={setVariable} class="flex flex-col gap-2 p-4">
+                    <div class="flex gap-2">
+                        <Input bind:value={varKey} aria-label="Variable name" placeholder="name" class="min-w-0 flex-1 font-mono" />
+                        <Input bind:value={varValue} aria-label="Variable value" placeholder="value" class="min-w-0 flex-1 font-mono" />
+                        <Button type="submit" disabled={savingVar} focusableWhenDisabled>Set</Button>
+                    </div>
+                    {#if varError}
+                        <p role="alert" class="text-xs text-danger">{varError}</p>
+                    {:else}
+                        <p class="text-xs text-fg-subtle">Numbers, true, false, null and JSON are stored as typed values.</p>
+                    {/if}
+                </form>
+            </section>
+
+            <section aria-labelledby="functions-heading" class="panel">
+                <h2 id="functions-heading" class="panel-title border-b border-line px-4 py-3">Functions</h2>
+                <ul>
+                    {#each declaredFunctions as fn (fn)}
+                        <li class="flex items-center gap-2 border-b border-line px-4 py-2">
+                            <span class="w-28 shrink-0 truncate font-mono text-xs" title={fn}>{fn}</span>
+                            <Input
+                                bind:value={fnArgs[fn]}
+                                aria-label={`Argument for ${fn}`}
+                                placeholder="argument"
+                                class="min-w-0 flex-1 font-mono"
+                            />
+                            <Button aria-label={`Call ${fn}`} onclick={() => callFunction(fn, fnArgs[fn] ?? '')}>
+                                Call
+                            </Button>
+                        </li>
+                    {/each}
+                    <li class="flex items-center gap-2 px-4 py-2">
+                        <Input
+                            bind:value={customFn}
+                            aria-label="Function name"
+                            placeholder={declaredFunctions.length ? 'other function' : 'function name'}
+                            class="w-28 shrink-0 font-mono"
+                        />
+                        <Input
+                            bind:value={customArg}
+                            aria-label="Argument"
+                            placeholder="argument"
+                            class="min-w-0 flex-1 font-mono"
+                        />
+                        <Button disabled={!customFn.trim()} onclick={() => callFunction(customFn, customArg)}>Call</Button>
+                    </li>
+                </ul>
+                {#if declaredFunctions.length === 0}
+                    <p class="border-t border-line px-4 py-3 text-xs text-fg-subtle">
+                        This device has not declared any functions. You can still call one by name.
                     </p>
                 {/if}
-
-                <div class="flex justify-end gap-2">
-                    <button
-                        type="button"
-                        onclick={() => (editing = false)}
-                        class="rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-700 cursor-pointer"
-                    >
-                        Cancel
-                    </button>
-                    <button
-                        type="submit"
-                        disabled={savingDevice}
-                        class="rounded-lg bg-cyan-400 px-4 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-cyan-300 disabled:opacity-50 cursor-pointer"
-                    >
-                        {savingDevice ? 'Saving…' : 'Save Changes'}
-                    </button>
-                </div>
-            </form>
-        {/if}
-
-        <div class="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
-            <div class="lg:col-span-6 space-y-6">
-                <!-- Over-the-Air (OTA) Updates Panel -->
-                <section class="rounded-xl border border-zinc-800 bg-zinc-900/70 overflow-hidden">
-                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/90 px-4 py-3">
-                        <div>
-                            <div class="flex items-center gap-2">
-                                <h2 class="text-sm font-semibold text-zinc-100">Over-the-Air (OTA) Updates</h2>
-                                <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
-                                    v{liveDevice.firmware_version || '0.0.0'}
-                                </span>
-                            </div>
-                            <p class="mt-0.5 text-xs text-zinc-500">
-                                Flash firmware releases via <span class="font-mono">POST /devices/{liveDevice.id}/ota</span>
-                            </p>
-                        </div>
-                        {#if latestDeployment}
-                            <StatusBadge
-                                kind="ota"
-                                status={latestDeployment.status}
-                                progress={latestDeployment.progress}
-                                compact
-                            />
-                        {/if}
-                    </div>
-
-                    <div class="p-4 space-y-4">
-                        {#if sortedReleases.length === 0}
-                            <div class="rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-4 py-5 text-center">
-                                <p class="font-mono text-xs text-zinc-400">
-                                    No firmware releases available yet.
-                                </p>
-                                <p class="mt-1 text-xs text-zinc-500">
-                                    Upload a <span class="font-mono">.bin</span> release from the
-                                    <Link href="/" class="text-cyan-400 hover:text-cyan-300 underline underline-offset-2">
-                                        Fleet Dashboard
-                                    </Link>
-                                    to flash this device over the air.
-                                </p>
-                            </div>
-                        {:else}
-                            <form onsubmit={handleFlashOta} class="space-y-2.5">
-                                <label for="ota-release-select" class="block font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-                                    Target Firmware Release
-                                </label>
-                                <div class="flex flex-col gap-2 sm:flex-row">
-                                    <select
-                                        id="ota-release-select"
-                                        bind:value={selectedReleaseId}
-                                        class="flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-2 font-mono text-xs text-zinc-100 focus:border-cyan-500/60 focus:outline-none"
-                                    >
-                                        {#each sortedReleases as rel (rel.id)}
-                                            <option value={String(rel.id)}>
-                                                v{rel.version} · {rel.platform}{rel.platform === liveDevice.platform ? ' ★' : ''} · {formatBytes(rel.size_bytes)} — {rel.filename}
-                                            </option>
-                                        {/each}
-                                    </select>
-                                    <button
-                                        type="submit"
-                                        disabled={flashingOta || !selectedReleaseId}
-                                        class="shrink-0 rounded-md bg-cyan-400 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-cyan-300 disabled:opacity-50 cursor-pointer"
-                                    >
-                                        {flashingOta ? 'Flashing…' : 'Flash OTA'}
-                                    </button>
-                                </div>
-                                {#if selectedReleaseId}
-                                    {@const chosen = releaseById.get(Number(selectedReleaseId))}
-                                    {#if chosen}
-                                        <p class="font-mono text-[11px] text-zinc-500">
-                                            sha256:{shortSha(chosen.sha256)} · fleet:{chosen.fleet || 'default'}
-                                            {#if chosen.notes}
-                                                · {chosen.notes}
-                                            {/if}
-                                        </p>
-                                    {/if}
-                                {/if}
-                            </form>
-                        {/if}
-
-                        {#if otaNotice}
-                            <p class="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-                                {otaNotice}
-                            </p>
-                        {/if}
-
-                        {#if otaError}
-                            <p class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                                {otaError}
-                            </p>
-                        {/if}
-
-                        {#if latestDeployment}
-                            {@const activeRel = releaseById.get(latestDeployment.release_id)}
-                            {@const rank = otaStageRank(latestDeployment.status)}
-                            {@const clampedPct = Math.max(
-                                latestDeployment.status === 'succeeded'
-                                    ? 100
-                                    : latestDeployment.status === 'pending'
-                                      ? 6
-                                      : 4,
-                                Math.min(100, latestDeployment.progress),
-                            )}
-                            <div
-                                class={`rounded-lg border p-3.5 space-y-3 ${
-                                    latestDeployment.status === 'failed'
-                                        ? 'border-rose-500/30 bg-rose-500/5'
-                                        : latestDeployment.status === 'succeeded'
-                                          ? 'border-emerald-500/30 bg-emerald-500/5'
-                                          : 'border-cyan-500/30 bg-cyan-500/5'
-                                }`}
-                            >
-                                <div class="flex items-center justify-between gap-2">
-                                    <div class="font-mono text-xs">
-                                        <span class="text-zinc-400">Deployment #{latestDeployment.id}</span>
-                                        <span class="mx-1.5 text-zinc-600">→</span>
-                                        <span class="font-semibold text-zinc-100">
-                                            {activeRel ? `v${activeRel.version}` : `release #${latestDeployment.release_id}`}
-                                        </span>
-                                    </div>
-                                    <span class="font-mono text-xs font-semibold text-zinc-200">
-                                        {Math.round(latestDeployment.status === 'succeeded' ? 100 : latestDeployment.progress)}%
+                {#if invocations.length > 0}
+                    <ul aria-label="Recent calls" class="border-t border-line">
+                        {#each invocations as call (call.id)}
+                            <li class="border-b border-line px-4 py-2 last:border-b-0">
+                                <div class="flex items-baseline justify-between gap-3">
+                                    <span class="truncate font-mono text-xs">
+                                        {call.name}({call.arg ? JSON.stringify(call.arg) : ''})
+                                    </span>
+                                    <span class="shrink-0 text-xs text-fg-subtle tabular-nums">
+                                        {call.latencyMs} ms · {call.time}
                                     </span>
                                 </div>
-
-                                <div class="relative h-2.5 w-full overflow-hidden rounded-full bg-zinc-800/90">
-                                    <div
-                                        class={`relative h-full overflow-hidden rounded-full transition-all duration-300 ${
-                                            latestDeployment.status === 'failed'
-                                                ? 'bg-rose-500'
-                                                : latestDeployment.status === 'succeeded'
-                                                  ? 'bg-emerald-400'
-                                                  : latestDeployment.status === 'flashing'
-                                                    ? 'bg-amber-400'
-                                                    : latestDeployment.status === 'rebooting'
-                                                      ? 'bg-violet-400'
-                                                      : 'bg-cyan-400'
-                                        }`}
-                                        style={`width: ${clampedPct}%`}
-                                    >
-                                        {#if isDeploymentActive}
-                                            <span class="ota-progress-shimmer absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/35 to-transparent"></span>
-                                        {/if}
-                                    </div>
-                                </div>
-
-                                <div class="grid grid-cols-4 gap-1.5 font-mono text-[10px]">
-                                    {#each otaStages as stage, idx (stage.key)}
-                                        {@const stepRank = idx + 1}
-                                        {@const reached = rank >= stepRank}
-                                        {@const current = latestDeployment.status === stage.key}
-                                        <div
-                                            class={`rounded px-2 py-1 text-center border transition-colors ${
-                                                latestDeployment.status === 'failed'
-                                                    ? 'border-zinc-800 bg-zinc-900/60 text-zinc-500'
-                                                    : current
-                                                      ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200 font-semibold'
-                                                      : reached
-                                                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                                                        : 'border-zinc-800/80 bg-zinc-950/50 text-zinc-600'
-                                            }`}
-                                        >
-                                            {stage.label}
-                                        </div>
-                                    {/each}
-                                </div>
-
-                                {#if latestDeployment.status === 'failed' && latestDeployment.error_message}
-                                    <p class="font-mono text-xs text-rose-300">
-                                        error: {latestDeployment.error_message}
-                                    </p>
+                                {#if call.error}
+                                    <p class="mt-1 text-xs text-danger">{call.error}</p>
+                                {:else}
+                                    <pre class="mt-1 overflow-x-auto text-xs text-fg-muted">{call.value}</pre>
                                 {/if}
-                            </div>
-                        {/if}
-
-                        {#if liveDeployments.length > 0}
-                            <div class="space-y-2 pt-2 border-t border-zinc-800/80">
-                                <p class="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-                                    Recent OTA History ({liveDeployments.length})
-                                </p>
-                                <div class="divide-y divide-zinc-800/70 rounded-lg border border-zinc-800/80 bg-zinc-950/50 overflow-hidden">
-                                    {#each liveDeployments.slice(0, 8) as dep (dep.id)}
-                                        {@const rel = releaseById.get(dep.release_id)}
-                                        <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 font-mono text-xs">
-                                            <div class="min-w-0">
-                                                <span class="text-zinc-200">
-                                                    {rel ? `v${rel.version}` : `release #${dep.release_id}`}
-                                                </span>
-                                                {#if rel}
-                                                    <span class="ml-1.5 text-[11px] text-zinc-500">{rel.platform}</span>
-                                                {/if}
-                                                {#if dep.status === 'failed' && dep.error_message}
-                                                    <p class="mt-0.5 truncate text-[11px] text-rose-300" title={dep.error_message}>
-                                                        {dep.error_message}
-                                                    </p>
-                                                {/if}
-                                            </div>
-                                            <div class="flex items-center gap-2.5 shrink-0">
-                                                <StatusBadge
-                                                    kind="ota"
-                                                    status={dep.status}
-                                                    progress={dep.progress}
-                                                    compact
-                                                />
-                                                <span class="text-[11px] text-zinc-500">
-                                                    {formatRelativeTime(dep.completed_at ?? dep.updated_at)}
-                                                </span>
-                                            </div>
-                                        </div>
-                                    {/each}
-                                </div>
-                            </div>
-                        {/if}
-                    </div>
-                </section>
-
-                <!-- Variables Panel -->
-                <section class="rounded-xl border border-zinc-800 bg-zinc-900/70 overflow-hidden">
-                    <div class="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/90 px-4 py-3">
-                        <div>
-                            <div class="flex items-center gap-2">
-                                <h2 class="text-sm font-semibold text-zinc-100">Device Variables</h2>
-                                <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
-                                    {variableEntries.length}
-                                </span>
-                            </div>
-                            <p class="mt-0.5 text-xs text-zinc-500">
-                                Inspect or set key/value state via <span class="font-mono">PUT /variables/:key</span>
-                            </p>
-                        </div>
-                    </div>
-
-                    <div class="divide-y divide-zinc-800/70">
-                        {#if variableEntries.length === 0}
-                            <div class="px-4 py-8 text-center font-mono text-xs text-zinc-500">
-                                No variables reported yet.
-                            </div>
-                        {:else}
-                            {#each variableEntries as [key, value] (key)}
-                                <div class="flex items-start justify-between gap-3 px-4 py-2.5 hover:bg-zinc-800/30">
-                                    <button
-                                        type="button"
-                                        onclick={() => prefillVariable(key, value)}
-                                        class="text-left font-mono text-xs font-medium text-cyan-300 hover:underline cursor-pointer shrink-0"
-                                        title="Click to edit"
-                                    >
-                                        {key}
-                                    </button>
-                                    <pre class="overflow-x-auto text-right font-mono text-xs text-emerald-200/90 whitespace-pre-wrap break-all">{formatVariableValue(value)}</pre>
-                                </div>
-                            {/each}
-                        {/if}
-                    </div>
-
-                    <form
-                        onsubmit={handleSetVariable}
-                        class="border-t border-zinc-800 bg-zinc-950/60 p-4 space-y-2.5"
-                    >
-                        <p class="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-                            Set / Update Variable
-                        </p>
-                        <div class="grid grid-cols-1 gap-2 sm:grid-cols-12">
-                            <input
-                                type="text"
-                                bind:value={varKey}
-                                placeholder="key (e.g. target_temp)"
-                                required
-                                class="sm:col-span-5 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-cyan-500/60 focus:outline-none"
-                            />
-                            <input
-                                type="text"
-                                bind:value={varValue}
-                                placeholder="value (string, number, bool, JSON)"
-                                class="sm:col-span-5 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-cyan-500/60 focus:outline-none"
-                            />
-                            <button
-                                type="submit"
-                                disabled={savingVar}
-                                class="sm:col-span-2 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50 cursor-pointer"
-                            >
-                                {savingVar ? '…' : 'Set'}
-                            </button>
-                        </div>
-                        {#if varError}
-                            <p class="text-xs text-rose-300">{varError}</p>
-                        {/if}
-                        {#if varSuccess}
-                            <p class="text-xs text-emerald-300">{varSuccess}</p>
-                        {/if}
-                    </form>
-                </section>
-
-                <!-- Remote Functions Panel -->
-                <section class="rounded-xl border border-zinc-800 bg-zinc-900/70 overflow-hidden">
-                    <div class="border-b border-zinc-800 bg-zinc-900/90 px-4 py-3">
-                        <div class="flex items-center gap-2">
-                            <h2 class="text-sm font-semibold text-zinc-100">Remote Functions (RPC)</h2>
-                            <span class="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
-                                {declaredFunctions.length} declared
-                            </span>
-                        </div>
-                        <p class="mt-0.5 text-xs text-zinc-500">
-                            Invoke device handlers synchronously via <span class="font-mono">POST /functions/:name</span>
-                        </p>
-                    </div>
-
-                    <div class="p-4 space-y-4">
-                        {#if declaredFunctions.length > 0}
-                            <div class="flex flex-wrap gap-1.5">
-                                {#each declaredFunctions as fn (fn)}
-                                    <button
-                                        type="button"
-                                        onclick={() => (fnName = fn)}
-                                        class={`rounded-md border px-2.5 py-1 font-mono text-xs transition cursor-pointer ${
-                                            fnName === fn
-                                                ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300'
-                                                : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700'
-                                        }`}
-                                    >
-                                        {fn}()
-                                    </button>
-                                {/each}
-                            </div>
-                        {/if}
-
-                        <form onsubmit={handleInvokeFunction} class="space-y-2.5">
-                            <div class="grid grid-cols-1 gap-2 sm:grid-cols-12">
-                                <input
-                                    type="text"
-                                    bind:value={fnName}
-                                    placeholder="function name"
-                                    required
-                                    class="sm:col-span-4 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-cyan-500/60 focus:outline-none"
-                                />
-                                <input
-                                    type="text"
-                                    bind:value={fnArg}
-                                    placeholder="arg string (optional)"
-                                    class="sm:col-span-5 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-cyan-500/60 focus:outline-none"
-                                />
-                                <button
-                                    type="submit"
-                                    disabled={invoking || !fnName.trim()}
-                                    class="sm:col-span-3 rounded-md bg-cyan-400 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-cyan-300 disabled:opacity-50 cursor-pointer"
-                                >
-                                    {invoking ? 'Calling…' : 'Invoke'}
-                                </button>
-                            </div>
-                        </form>
-
-                        {#if invocations.length > 0}
-                            <div class="space-y-2 pt-2 border-t border-zinc-800/80">
-                                <p class="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
-                                    Recent Invocations
-                                </p>
-                                {#each invocations as inv (inv.id)}
-                                    <div
-                                        class={`rounded-lg border p-3 font-mono text-xs ${
-                                            inv.error
-                                                ? 'border-rose-500/30 bg-rose-500/5'
-                                                : 'border-emerald-500/30 bg-emerald-500/5'
-                                        }`}
-                                    >
-                                        <div class="flex items-center justify-between gap-2">
-                                            <span class="text-zinc-100">
-                                                {inv.name}({inv.arg ? JSON.stringify(inv.arg) : ''})
-                                            </span>
-                                            <span class="text-[11px] text-zinc-400">
-                                                {inv.latencyMs}ms · {inv.timestamp}
-                                            </span>
-                                        </div>
-                                        {#if inv.error}
-                                            <p class="mt-1.5 text-rose-300">error: {inv.error}</p>
-                                        {:else if inv.result}
-                                            <pre class="mt-1.5 overflow-x-auto text-emerald-300">{formatVariableValue(inv.result.return_value)}</pre>
-                                        {/if}
-                                    </div>
-                                {/each}
-                            </div>
-                        {/if}
-                    </div>
-                </section>
-
-                <!-- Code Quick-Start -->
-                <section class="rounded-xl border border-zinc-800 bg-zinc-900/70 overflow-hidden">
-                    <div class="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/90 px-4 py-3">
-                        <div>
-                            <h2 class="text-sm font-semibold text-zinc-100">Code Quick-Start</h2>
-                            <div class="mt-1 flex items-center gap-1">
-                                {#each [['firmware', 'Firmware · PlatformIO'], ['app', 'App · TypeScript SDK']] as const as [key, label] (key)}
-                                    <button
-                                        type="button"
-                                        onclick={() => (activeSnippet = key)}
-                                        class={`rounded-md px-2 py-0.5 font-mono text-[11px] transition cursor-pointer ${
-                                            activeSnippet === key
-                                                ? 'bg-zinc-800 text-cyan-300'
-                                                : 'text-zinc-500 hover:text-zinc-200'
-                                        }`}
-                                    >
-                                        {label}
-                                    </button>
-                                {/each}
-                            </div>
-                        </div>
-                        <button
-                            type="button"
-                            onclick={handleCopySnippet}
-                            class="rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 font-mono text-xs text-zinc-200 hover:border-zinc-600 hover:bg-zinc-700 cursor-pointer"
-                        >
-                            {copiedSnippet ? 'Copied!' : 'Copy'}
-                        </button>
-                    </div>
-                    <p class="border-b border-zinc-800/70 px-4 py-2 text-[11px] text-zinc-500">
-                        {activeSnippet === 'firmware'
-                            ? 'Runs on the device: variables, functions, and OTA via the C++ firmware SDK.'
-                            : 'Runs in your own app or website to read and control this device.'}
-                    </p>
-                    <pre class="telemetry-scroll overflow-x-auto bg-zinc-950/80 p-4 font-mono text-[11px] leading-relaxed text-zinc-200">{activeSnippet === 'firmware' ? firmwareSnippet : appSnippet}</pre>
-                </section>
-            </div>
-
-            <div class="lg:col-span-6">
-                <EventFirehose
-                    events={liveEvents}
-                    {connectionState}
-                    prefix={prefixFilter}
-                    paused={firehosePaused}
-                    title="Device Event Stream"
-                    subtitle={`Filtered to ${liveDevice.name} (${liveDevice.uid})`}
-                    defaultFleet={liveDevice.fleet || 'default'}
-                    maxHeightClass="h-[640px]"
-                    onPrefixChange={(val) => (prefixFilter = val)}
-                    onTogglePause={() => (firehosePaused = !firehosePaused)}
-                    onClear={() => (liveEvents = [])}
-                    onPublished={(ev) => prependEvent(ev)}
-                />
-            </div>
+                            </li>
+                        {/each}
+                    </ul>
+                {/if}
+            </section>
         </div>
-    </main>
-</div>
+    </div>
+</AppShell>
+
+<ConfirmDialog {confirm} />

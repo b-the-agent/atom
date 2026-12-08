@@ -1,16 +1,37 @@
 <script lang="ts">
-    let { status, message }: { status: number; message?: string } = $props();
+    import { inertia } from '@inertiajs/svelte';
+    import { Button } from '@ui-sdk/svelte/button';
+    import Logo from '@/components/Logo.svelte';
+
+    interface Props {
+        status: number;
+        message?: string;
+    }
+
+    let { status, message }: Props = $props();
+
+    const fallback: Record<number, string> = {
+        403: 'You do not have access to this page.',
+        404: 'This page does not exist.',
+        419: 'The page expired. Reload and try again.',
+        500: 'The server hit an error.',
+        503: 'Atom is down for maintenance.',
+    };
 </script>
 
-<main class="min-h-screen flex items-center justify-center bg-zinc-950 text-zinc-100 p-6">
-    <div class="max-w-md w-full border border-zinc-800 bg-zinc-900/70 rounded-xl p-6 text-center">
-        <p class="font-mono text-sm text-cyan-400">{status}</p>
-        <h1 class="mt-2 text-xl font-semibold">{message || 'Something went wrong'}</h1>
-        <a
-            href="/"
-            class="mt-5 inline-flex items-center justify-center rounded-lg bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-950 hover:bg-white transition"
-        >
-            Back to Control Plane
-        </a>
-    </div>
+<svelte:head>
+    <title>{status} · Atom</title>
+</svelte:head>
+
+<main class="flex min-h-dvh flex-col items-center justify-center px-6 text-center">
+    <Logo size={28} />
+    <p class="mt-6 font-mono text-sm text-fg-muted">{status}</p>
+    <h1 class="mt-1 text-xl font-medium tracking-[-0.02em]">
+        {message || fallback[status] || 'Something went wrong.'}
+    </h1>
+    <Button data-variant="solid" class="mt-6">
+        {#snippet render({ props })}
+            <a {...props} href="/" use:inertia>Back to devices</a>
+        {/snippet}
+    </Button>
 </main>
