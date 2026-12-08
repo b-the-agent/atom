@@ -15,6 +15,7 @@
     import ConfirmDialog, { type ConfirmRequest } from '@/components/ConfirmDialog.svelte';
     import CopyButton from '@/components/CopyButton.svelte';
     import DeviceInfo from '@/components/DeviceInfo.svelte';
+    import DeviceTelemetry from '@/components/DeviceTelemetry.svelte';
     import EventStream from '@/components/EventStream.svelte';
     import PageHeader from '@/components/PageHeader.svelte';
     import Status, { otaTone } from '@/components/Status.svelte';
@@ -537,6 +538,7 @@ atom.subscribe('', (event) => {
         <Tabs defaultValue="events" class="min-w-0">
             <TabsList aria-label="Device views">
                 <TabsTab value="events">Events</TabsTab>
+                <TabsTab value="telemetry">Telemetry</TabsTab>
                 <TabsTab value="firmware">Firmware</TabsTab>
                 <TabsTab value="connect">Connect</TabsTab>
             </TabsList>
@@ -554,6 +556,10 @@ atom.subscribe('', (event) => {
                     onClear={() => (liveEvents = [])}
                     onPublished={prependEvent}
                 />
+            </TabsPanel>
+
+            <TabsPanel value="telemetry" class="pt-4">
+                <DeviceTelemetry deviceId={liveDevice.id} />
             </TabsPanel>
 
             <TabsPanel value="firmware" class="pt-4">

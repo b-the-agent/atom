@@ -5,6 +5,7 @@ import type {
     CreateTokenResponse,
     Device,
     DeviceEvent,
+    DeviceTelemetry,
     FirmwareRelease,
     FunctionCallResponse,
     PublishEventInput,
@@ -116,6 +117,10 @@ export async function deleteDevice(deviceId: number): Promise<void> {
     await requestJson<void>(`/api/v1/devices/${deviceId}`, {
         method: 'DELETE',
     });
+}
+
+export async function getDeviceTelemetry(deviceId: number, minutes: 15 | 60): Promise<DeviceTelemetry> {
+    return requestJson<DeviceTelemetry>(`/api/v1/devices/${deviceId}/telemetry?minutes=${minutes}`);
 }
 
 export async function publishEvent(input: PublishEventInput): Promise<{ event: DeviceEvent }> {

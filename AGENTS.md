@@ -15,7 +15,7 @@ This is a full-stack Laravel for Go application with an Inertia + Svelte 5 + Typ
 - `database/` — Migrations, seeders, and factories.
 - `resources/js/pages/` — Inertia Svelte page components.
 - `tests/feature/` — Feature and direct component tests using `tests.New(t)`.
-- `telemetry/` — Exports server log lines and device telemetry (spans, logs, sensor channels) as OTLP next to Laravel's own traces.
+- `telemetry/` — Exports server log lines and device telemetry (spans, logs, sensor channels) as OTLP next to Laravel's own traces. `actions/telemetry.go` also stores device telemetry in the app database for the device page's Telemetry tab (logs and spans 7 days, readings 24 hours).
 - `observe/` — The trace viewer and its OpenTelemetry collector, deployed to an Amp Box. Read `observe/AGENTS.md` to query production traces, logs, errors, and devices.
 
 ## Tenancy and Auth

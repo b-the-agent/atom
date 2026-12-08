@@ -181,6 +181,44 @@ export type DeviceShowProps = {
     deployments?: OtaDeployment[];
 };
 
+export type TelemetryChannel = {
+    name: string;
+    latest: { value: number; time: number } | null;
+    points: { t: number; v: number }[];
+};
+
+export type DeviceSpan = {
+    id: number;
+    trace_id: string;
+    span_id: string;
+    parent_id: string;
+    name: string;
+    started_at: string;
+    duration_ms: number;
+    status: string;
+    message: string;
+    attrs: Record<string, unknown> | null;
+};
+
+export type DeviceLog = {
+    id: number;
+    logged_at: string;
+    level: string;
+    body: string;
+    trace_id: string;
+    span_id: string;
+    attrs: Record<string, unknown> | null;
+};
+
+/** A device's charts over a window split into 60 buckets, and its newest spans and logs. Times are Unix ms. */
+export type DeviceTelemetry = {
+    from: number;
+    step: number;
+    channels: TelemetryChannel[];
+    spans: DeviceSpan[] | null;
+    logs: DeviceLog[] | null;
+};
+
 export type User = {
     id: number;
     name: string;

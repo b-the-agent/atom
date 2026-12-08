@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -372,13 +373,18 @@ func handleFrame(
 			send(errorFrame("telemetry requires a device-scoped token"))
 			return
 		}
-		services.From(ctx).Telemetry.ExportDevice(*device, telemetry.DeviceBatch{
+		batch := telemetry.DeviceBatch{
 			Now:     frame.Now,
 			Spans:   frame.Spans,
 			Logs:    frame.Logs,
 			Records: frame.Records,
 			Dropped: frame.Dropped,
-		}, time.Now())
+		}
+		receivedAt := time.Now()
+		services.From(ctx).Telemetry.ExportDevice(*device, batch, receivedAt)
+		if err := actions.RecordDeviceTelemetry(ctx, *device, batch, receivedAt); err != nil {
+			slog.ErrorContext(ctx, "storing device telemetry failed", "device.id", device.ID, "error", err)
+		}
 		_ = actions.RecordDeviceInfo(ctx, bus, device, latestSys(frame.Records))
 
 	case "function.result":

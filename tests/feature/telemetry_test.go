@@ -258,6 +258,82 @@ func TestDeviceTelemetryIsExportedAsOTLP(t *testing.T) {
 		t.Errorf("gauges = %+v", values)
 	}
 
+	// The device page reads the same frame back from Atom's own database.
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/api/v1/devices/%d/telemetry", srv.URL, created.Device.ID), nil)
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored struct {
+		From     int64 `json:"from"`
+		Step     int64 `json:"step"`
+		Channels []struct {
+			Name   string `json:"name"`
+			Latest struct {
+				Value float64 `json:"value"`
+				Time  int64   `json:"time"`
+			} `json:"latest"`
+			Points []struct {
+				T int64   `json:"t"`
+				V float64 `json:"v"`
+			} `json:"points"`
+		} `json:"channels"`
+		Spans []struct {
+			SpanID     string    `json:"span_id"`
+			ParentID   string    `json:"parent_id"`
+			Name       string    `json:"name"`
+			Status     string    `json:"status"`
+			DurationMs float64   `json:"duration_ms"`
+			StartedAt  time.Time `json:"started_at"`
+		} `json:"spans"`
+		Logs []struct {
+			Level    string    `json:"level"`
+			Body     string    `json:"body"`
+			SpanID   string    `json:"span_id"`
+			LoggedAt time.Time `json:"logged_at"`
+		} `json:"logs"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&stored); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || stored.Step != 15000 {
+		t.Fatalf("telemetry returned %d with step %d, want 200 and 15 s buckets for the default 15 minutes", resp.StatusCode, stored.Step)
+	}
+	// The database keeps microseconds; the OTLP export keeps nanoseconds.
+	near := func(got time.Time, want time.Time) bool { return got.Sub(want).Abs() < time.Millisecond }
+	storedSpans := map[string]float64{}
+	for _, s := range stored.Spans {
+		storedSpans[s.SpanID] = s.DurationMs
+	}
+	if len(storedSpans) != 2 || storedSpans["1111222233334444"] != 500 || storedSpans["9999aaaabbbbcccc"] != 1296 {
+		t.Errorf("stored span durations = %+v, want blink 500ms and the wrapped span 1296ms", storedSpans)
+	}
+	for _, s := range stored.Spans {
+		if s.SpanID == "1111222233334444" && (s.ParentID != parentID || s.Status != "error" || !near(s.StartedAt, start)) {
+			t.Errorf("stored blink span = %+v, want parent %s, error, started %v", s, parentID, start)
+		}
+	}
+	if len(stored.Logs) != 1 || stored.Logs[0].Body != "led current high" || stored.Logs[0].Level != "warn" ||
+		stored.Logs[0].SpanID != "1111222233334444" || !near(stored.Logs[0].LoggedAt, start.Add(200*time.Millisecond)) {
+		t.Errorf("stored logs = %+v", stored.Logs)
+	}
+	latest := map[string]float64{}
+	for _, c := range stored.Channels {
+		latest[c.Name] = c.Latest.Value
+		if !near(time.UnixMilli(c.Latest.Time), start.Add(time.Second)) {
+			t.Errorf("%s read at %d, want 1s after the span started (%d)", c.Name, c.Latest.Time, start.Add(time.Second).UnixMilli())
+		}
+		// Each chart bucket starts at its t and lasts one step; the reading belongs in the one that holds it.
+		if len(c.Points) != 1 || c.Latest.Time < c.Points[0].T || c.Latest.Time >= c.Points[0].T+stored.Step || c.Points[0].V != c.Latest.Value {
+			t.Errorf("%s points = %+v, want one bucket holding the reading at %d", c.Name, c.Points, c.Latest.Time)
+		}
+	}
+	if latest["bno055.heading"] != 182.4 || latest["bno055.pitch"] != 0.6 || len(latest) != 2 {
+		t.Errorf("stored channels = %+v, want heading and pitch without the null temp", latest)
+	}
+
 	sink.mu.Lock()
 	defer sink.mu.Unlock()
 	for _, auth := range sink.auth {

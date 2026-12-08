@@ -49,9 +49,9 @@ type Dropped struct {
 	Records int `json:"records"`
 }
 
-// maxPerFrame bounds what one frame can queue, so a device token cannot
-// fill the server's memory.
-const maxPerFrame = 256
+// MaxPerFrame bounds what one frame can queue or store, so a device token
+// cannot fill the server's memory.
+const MaxPerFrame = 256
 
 // DeviceBatch is one telemetry frame. Now is the device's millis() when it
 // built the frame, which places every other time on the server's clock.
@@ -74,17 +74,34 @@ func validID(re *regexp.Regexp, id string) bool {
 	return re.MatchString(id) && !allZero.MatchString(id)
 }
 
+// ValidTraceID and ValidSpanID report whether a device sent a well-formed,
+// non-zero W3C id.
+func ValidTraceID(id string) bool { return validID(traceID, id) }
+func ValidSpanID(id string) bool  { return validID(spanID, id) }
+
+// ValidName reports whether a record channel or field name is usable as a
+// metric name.
+func ValidName(s string) bool { return name.MatchString(s) }
+
+// At places a device millis() time on the server's clock. Device times are
+// uint32 millis(); unsigned subtraction survives the 49.7-day wraparound and
+// keeps every time within that window of the frame.
+func (b DeviceBatch) At(receivedAt time.Time, millis int64) time.Time {
+	age := uint32(b.Now) - uint32(millis)
+	return receivedAt.Add(-time.Duration(age) * time.Millisecond)
+}
+
+// Duration is how long a span that started and ended at these device times lasted.
+func Duration(start, end int64) time.Duration {
+	return time.Duration(uint32(end)-uint32(start)) * time.Millisecond
+}
+
 // ExportDevice converts a device's telemetry frame to OTLP and queues it.
 // Spans become spans, log lines become log records, and each record field
 // becomes a gauge named channel.field. Every item also carries the device's
 // attributes so a viewer can filter by device without reading the resource.
 func (e *Exporter) ExportDevice(device models.Device, batch DeviceBatch, receivedAt time.Time) {
-	// Device times are uint32 millis(); unsigned subtraction survives the
-	// 49.7-day wraparound and keeps every time within that window of now.
-	at := func(millis int64) time.Time {
-		age := uint32(batch.Now) - uint32(millis)
-		return receivedAt.Add(-time.Duration(age) * time.Millisecond)
-	}
+	at := func(millis int64) time.Time { return batch.At(receivedAt, millis) }
 	deviceAttrs := map[string]any{
 		"device.id":   device.ID,
 		"device.uid":  device.UID,
@@ -113,8 +130,8 @@ func (e *Exporter) ExportDevice(device models.Device, batch DeviceBatch, receive
 		"device.platform": device.Platform,
 	})
 
-	spans := make([]Span, 0, min(len(batch.Spans), maxPerFrame))
-	for _, s := range batch.Spans[:min(len(batch.Spans), maxPerFrame)] {
+	spans := make([]Span, 0, min(len(batch.Spans), MaxPerFrame))
+	for _, s := range batch.Spans[:min(len(batch.Spans), MaxPerFrame)] {
 		if !validID(traceID, s.TraceID) || !validID(spanID, s.SpanID) || s.Name == "" {
 			continue
 		}
@@ -122,7 +139,7 @@ func (e *Exporter) ExportDevice(device models.Device, batch DeviceBatch, receive
 		if !validID(spanID, parent) {
 			parent = ""
 		}
-		end := at(s.Start).Add(time.Duration(uint32(s.End)-uint32(s.Start)) * time.Millisecond)
+		end := at(s.Start).Add(Duration(s.Start, s.End))
 		status := Status{Message: s.Message}
 		switch s.Status {
 		case "ok":
@@ -146,9 +163,9 @@ func (e *Exporter) ExportDevice(device models.Device, batch DeviceBatch, receive
 		e.Add(Traces, resource, deviceScope, spans, len(spans))
 	}
 
-	logs := make([]LogRecord, 0, min(len(batch.Logs), maxPerFrame)+1)
+	logs := make([]LogRecord, 0, min(len(batch.Logs), MaxPerFrame)+1)
 	observed := nanos(receivedAt)
-	for _, l := range batch.Logs[:min(len(batch.Logs), maxPerFrame)] {
+	for _, l := range batch.Logs[:min(len(batch.Logs), MaxPerFrame)] {
 		number, text := severity(l.Level)
 		body := l.Body
 		record := LogRecord{
@@ -193,7 +210,7 @@ func (e *Exporter) ExportDevice(device models.Device, batch DeviceBatch, receive
 		t := nanos(at(r.Time))
 		for field, value := range r.Fields {
 			// A failed sensor read arrives as null; it is a gap, not a zero.
-			if value == nil || !name.MatchString(field) || points >= maxPerFrame*4 {
+			if value == nil || !name.MatchString(field) || points >= MaxPerFrame*4 {
 				continue
 			}
 			points++
