@@ -1,6 +1,8 @@
 package routes
 
 import (
+	"time"
+
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	laravelmiddleware "go.laravel.com/middleware"
@@ -65,7 +67,8 @@ func API(route *routing.Router, cfg *config.Config) {
 		operate.Post("/devices/{device}/info", deviceinfo.Store)
 
 		operate.Get("/releases", releases.Index)
-		operate.Post("/releases", releases.Store).Limits(web.Limits{Uploads: 64 << 20})
+		// The handler reads the upload as it arrives, so a slow uploader needs more than the default 30s.
+		operate.Post("/releases", releases.Store).Limits(web.Limits{Uploads: 64 << 20}).Timeout(10 * time.Minute)
 		operate.Get("/releases/{release}", releases.Show)
 		operate.Delete("/releases/{release}", releases.Destroy)
 
