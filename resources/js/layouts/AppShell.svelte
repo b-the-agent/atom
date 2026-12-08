@@ -11,6 +11,7 @@
     import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
     import CpuIcon from '@lucide/svelte/icons/cpu';
     import PackageIcon from '@lucide/svelte/icons/package';
+    import RocketIcon from '@lucide/svelte/icons/rocket';
     import SettingsIcon from '@lucide/svelte/icons/settings';
     import { toast, Toast, ToastClose, ToastDescription, ToastRegion, ToastTitle } from '@ui-sdk/svelte/toast';
     import { untrack, type Component, type Snippet } from 'svelte';
@@ -33,14 +34,15 @@
 
     let { active, crumbs, connectionState, samePage = false, scope, children }: Props = $props();
 
-    // Ledgers is its own page; the other sections are parts of the dashboard.
-    type NavId = Section | 'ledgers';
+    // Ledgers and rollouts are their own pages; the other sections are parts of the dashboard.
+    type NavId = Section | 'ledgers' | 'rollouts';
 
     const sections: { id: NavId; label: string; icon: Component; page?: string }[] = [
         { id: 'devices', label: 'Devices', icon: CpuIcon },
         { id: 'events', label: 'Events', icon: ActivityIcon },
         { id: 'firmware', label: 'Firmware', icon: PackageIcon },
         { id: 'ledgers', label: 'Ledgers', icon: BookOpenTextIcon, page: '/ledgers' },
+        { id: 'rollouts', label: 'Rollouts', icon: RocketIcon, page: '/rollouts' },
     ];
 
     const signedIn = $derived(Boolean((page.props.auth as Auth | undefined)?.user));

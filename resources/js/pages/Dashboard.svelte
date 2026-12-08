@@ -200,7 +200,7 @@
             }
             return (
                 !q ||
-                [d.name, d.uid, d.fleet, d.platform, d.firmware_version].some((field) =>
+                [d.name, d.uid, d.fleet, d.platform, d.firmware_version, ...(d.tags ?? [])].some((field) =>
                     field.toLowerCase().includes(q),
                 )
             );
@@ -363,7 +363,7 @@
                     <Input
                         type="search"
                         aria-label="Search devices"
-                        placeholder="Search by name, ID, platform or firmware"
+                        placeholder="Search by name, ID, tag or firmware"
                         bind:value={searchQuery}
                     />
                     <InputClear aria-label="Clear search" />
@@ -381,6 +381,7 @@
                             <th>Device</th>
                             <th>ID</th>
                             <th>Fleet</th>
+                            <th>Tags</th>
                             <th>Platform</th>
                             <th>Firmware</th>
                             <th class="hidden xl:table-cell">Exposes</th>
@@ -408,6 +409,17 @@
                                 </td>
                                 <td class="font-mono text-xs text-fg-muted">{device.uid}</td>
                                 <td>{device.fleet || 'default'}</td>
+                                <td>
+                                    <span class="flex gap-1">
+                                        {#each device.tags ?? [] as tag (tag)}
+                                            <span class="rounded-sm border border-line-strong px-1.5 font-mono text-xs leading-5">
+                                                {tag}
+                                            </span>
+                                        {:else}
+                                            <span class="text-fg-subtle">—</span>
+                                        {/each}
+                                    </span>
+                                </td>
                                 <td class="text-fg-muted">{device.platform || 'unknown'}</td>
                                 <td>
                                     <span class="font-mono text-xs">v{device.firmware_version || '0.0.0'}</span>
@@ -419,6 +431,8 @@
                                         </span>
                                     {:else if ota?.status === 'deferred'}
                                         <span class="ms-2 text-xs text-warn">Update deferred</span>
+                                    {:else if ota?.status === 'staged'}
+                                        <span class="ms-2 text-xs text-warn">Update staged</span>
                                     {:else if ota?.status === 'failed'}
                                         <span class="ms-2 text-xs text-danger">Update failed</span>
                                     {/if}
@@ -455,7 +469,7 @@
                             </tr>
                         {:else}
                             <tr>
-                                <td colspan="8" class="!h-32 text-center text-fg-muted">
+                                <td colspan="9" class="!h-32 text-center text-fg-muted">
                                     No devices match these filters.
                                     <button
                                         type="button"
@@ -639,6 +653,10 @@
                                         <span class="text-fg-muted">Waiting for the device</span>
                                     {:else if dep.status === 'deferred'}
                                         <span class="text-fg-muted">Waiting for the device to enable updates</span>
+                                    {:else if dep.status === 'staged'}
+                                        <span class="block max-w-56 truncate text-xs text-fg-muted" title={dep.error_message}>
+                                            {dep.error_message || 'Staged on the device'}
+                                        </span>
                                     {:else if active}
                                         <div class="flex items-center gap-3">
                                             <Progress

@@ -10,6 +10,7 @@ import type {
     LedgerSetMode,
     VariableReadResponse,
     CreateDeviceResponse,
+    CreateRolloutInput,
     CreateTokenInput,
     CreateTokenResponse,
     Device,
@@ -18,6 +19,7 @@ import type {
     FirmwareRelease,
     FunctionCallResponse,
     PublishEventInput,
+    Rollout,
     RolloutFleetOtaInput,
     RolloutFleetOtaResponse,
     TriggerDeviceOtaResponse,
@@ -307,4 +309,37 @@ export async function deleteLedgerInstance(name: string, scope: string): Promise
     await requestJson<void>(`/api/v1/ledgers/${encodeURIComponent(name)}/instances/${encodeURIComponent(scope)}`, {
         method: 'DELETE',
     });
+}
+
+export async function listRollouts(): Promise<{ rollouts: Rollout[] }> {
+    return requestJson<{ rollouts: Rollout[] }>('/api/v1/rollouts?limit=50');
+}
+
+export async function getRollout(rolloutId: number): Promise<{ rollout: Rollout }> {
+    return requestJson<{ rollout: Rollout }>(`/api/v1/rollouts/${rolloutId}`);
+}
+
+export async function createRollout(input: CreateRolloutInput): Promise<{ rollout: Rollout }> {
+    return requestJson<{ rollout: Rollout }>('/api/v1/rollouts', {
+        method: 'POST',
+        body: JSON.stringify(input),
+    });
+}
+
+export async function continueRollout(rolloutId: number, note: string): Promise<{ rollout: Rollout }> {
+    return requestJson<{ rollout: Rollout }>(`/api/v1/rollouts/${rolloutId}/continue`, {
+        method: 'POST',
+        body: JSON.stringify({ note }),
+    });
+}
+
+export async function abortRollout(rolloutId: number, note: string): Promise<{ rollout: Rollout }> {
+    return requestJson<{ rollout: Rollout }>(`/api/v1/rollouts/${rolloutId}/abort`, {
+        method: 'POST',
+        body: JSON.stringify({ note }),
+    });
+}
+
+export async function applyOtaDeployment(deploymentId: number): Promise<{ sent: boolean }> {
+    return requestJson<{ sent: boolean }>(`/api/v1/ota/${deploymentId}/apply`, { method: 'POST' });
 }

@@ -29,6 +29,7 @@
     import AppShell from '@/layouts/AppShell.svelte';
     import {
         ApiError,
+        applyOtaDeployment,
         deleteDevice,
         invokeDeviceFunction,
         listDeviceCommands,
@@ -117,6 +118,8 @@
     let editPlatform = $state('');
     let editFirmware = $state('');
     let editMetadataJson = $state('{}');
+    let editTags = $state('');
+    let applyingId = $state<number | null>(null);
     let saving = $state(false);
     let editError = $state<string | null>(null);
 
@@ -139,6 +142,7 @@
         editPlatform = device.platform;
         editFirmware = device.firmware_version;
         editMetadataJson = JSON.stringify(device.metadata ?? {}, null, 2);
+        editTags = (device.tags ?? []).join(', ');
     });
 
     $effect(() => {
@@ -503,6 +507,7 @@
         pending: 0,
         deferred: 0,
         downloading: 1,
+        staged: 1,
         flashing: 2,
         rebooting: 3,
         succeeded: 4,
@@ -600,6 +605,10 @@ atom.subscribe('', (event) => {
                 fleet: editFleet.trim(),
                 platform: editPlatform.trim(),
                 firmware_version: editFirmware.trim(),
+                tags: editTags
+                    .split(',')
+                    .map((t) => t.trim())
+                    .filter(Boolean),
                 metadata,
             });
             liveDevice = { ...liveDevice, ...res.device };
@@ -609,6 +618,26 @@ atom.subscribe('', (event) => {
             editError = err instanceof Error ? err.message : 'The device could not be saved.';
         } finally {
             saving = false;
+        }
+    }
+
+    async function installNow(dep: OtaDeployment) {
+        applyingId = dep.id;
+        try {
+            const res = await applyOtaDeployment(dep.id);
+            if (res.sent) {
+                toast.success(`Told ${liveDevice.name} to install now`);
+            } else {
+                toast.info(`${liveDevice.name} is offline`, {
+                    description: 'It installs the staged update under its own policy when it reconnects.',
+                });
+            }
+        } catch (err) {
+            toast.error('Install did not start', {
+                description: err instanceof Error ? err.message : 'The server did not accept the request.',
+            });
+        } finally {
+            applyingId = null;
         }
     }
 
@@ -779,6 +808,11 @@ atom.subscribe('', (event) => {
                 </Field>
             </div>
             <Field>
+                <FieldLabel>Tags</FieldLabel>
+                <Input bind:value={editTags} placeholder="canary, desk" class="font-mono" />
+                <FieldDescription>Comma separated. Rollout waves pick devices by tag.</FieldDescription>
+            </Field>
+            <Field>
                 <FieldLabel>Metadata</FieldLabel>
                 <Textarea bind:value={editMetadataJson} rows={4} class="font-mono text-xs" spellcheck={false} />
                 <FieldDescription>A JSON object of your own labels, such as location or hardware revision.</FieldDescription>
@@ -807,6 +841,14 @@ atom.subscribe('', (event) => {
                     <dd class="truncate">{liveDevice.fleet || 'default'}</dd>
                     <dt class="text-fg-muted">Platform</dt>
                     <dd class="truncate">{liveDevice.platform || 'unknown'}</dd>
+                    <dt class="text-fg-muted">Tags</dt>
+                    <dd class="flex min-w-0 flex-wrap gap-1">
+                        {#each liveDevice.tags ?? [] as tag (tag)}
+                            <span class="rounded-sm border border-line-strong px-1.5 font-mono text-xs leading-5">{tag}</span>
+                        {:else}
+                            <span class="text-fg-subtle">None</span>
+                        {/each}
+                    </dd>
                     <dt class="text-fg-muted">Registered</dt>
                     <dd class="truncate">{formatDate(liveDevice.created_at)}</dd>
                 </dl>
@@ -1029,6 +1071,21 @@ atom.subscribe('', (event) => {
                             </ol>
                             {#if failed && latestDeployment.error_message}
                                 <p class="mt-3 text-xs text-danger">{latestDeployment.error_message}</p>
+                            {:else if latestDeployment.status === 'staged'}
+                                <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
+                                    <p class="text-xs text-fg-muted">
+                                        Downloaded and verified.
+                                        {latestDeployment.error_message || 'The device installs it under its own update policy.'}
+                                    </p>
+                                    <Button
+                                        data-size="sm"
+                                        disabled={applyingId === latestDeployment.id}
+                                        focusableWhenDisabled
+                                        onclick={() => void installNow(latestDeployment)}
+                                    >
+                                        Install now
+                                    </Button>
+                                </div>
                             {/if}
                         </div>
                     {/if}
@@ -1061,6 +1118,18 @@ atom.subscribe('', (event) => {
                                             <td class="max-w-64 truncate text-xs text-fg-muted" title={dep.error_message}>
                                                 {#if dep.status === 'failed' && dep.error_message}
                                                     <span class="text-danger">{dep.error_message}</span>
+                                                {:else if dep.status === 'staged'}
+                                                    <span class="inline-flex items-center gap-2">
+                                                        <span class="truncate">{dep.error_message || 'Waiting for the device'}</span>
+                                                        <Button
+                                                            data-size="sm"
+                                                            disabled={applyingId === dep.id}
+                                                            focusableWhenDisabled
+                                                            onclick={() => void installNow(dep)}
+                                                        >
+                                                            Install now
+                                                        </Button>
+                                                    </span>
                                                 {:else if dep.status === 'pending'}
                                                     Waiting for the device
                                                 {:else if dep.status === 'deferred'}

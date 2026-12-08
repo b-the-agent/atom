@@ -17,6 +17,7 @@ export type Device = {
     safe_mode: boolean;
     last_disconnect_reason: string;
     sleeping_until: string | null;
+    tags: string[];
     created_at: string;
     updated_at: string;
 };
@@ -50,13 +51,22 @@ export type FirmwareRelease = {
     updated_at: string;
 };
 
-export type OtaStatus = 'pending' | 'deferred' | 'downloading' | 'flashing' | 'rebooting' | 'succeeded' | 'failed';
+export type OtaStatus =
+    | 'pending'
+    | 'deferred'
+    | 'downloading'
+    | 'staged'
+    | 'flashing'
+    | 'rebooting'
+    | 'succeeded'
+    | 'failed';
 
 export type OtaDeployment = {
     id: number;
     uid: string;
     release_id: number;
     device_id: number;
+    rollout_wave_id?: number | null;
     status: OtaStatus;
     progress: number;
     force?: boolean;
@@ -155,6 +165,7 @@ export type UpdateDeviceInput = {
     fleet?: string;
     platform?: string;
     firmware_version?: string;
+    tags?: string[];
     metadata?: Record<string, unknown>;
 };
 
@@ -393,4 +404,90 @@ export type SettingsProps = {
     canManage: boolean;
     invitations?: TeamInvitation[];
     tokens?: ApiToken[];
+};
+
+export type RolloutStatus = 'running' | 'waiting' | 'halted' | 'completed' | 'aborted';
+
+export type WaveStatus = 'pending' | 'installing' | 'soaking' | 'waiting' | 'passed' | 'failed';
+
+export type CheckResult = {
+    check: string;
+    status: 'pending' | 'passed' | 'failed';
+    detail?: string;
+    device?: string;
+};
+
+/** Where one device in a wave stands: an OTA status, or already_installed / not_offered. */
+export type WaveMember = {
+    device_id: number;
+    name: string;
+    online: boolean;
+    firmware_version: string;
+    deployment_id?: number;
+    status: OtaStatus | 'already_installed' | 'not_offered';
+    error?: string;
+    updated_at?: string;
+};
+
+export type RolloutWave = {
+    id: number;
+    position: number;
+    name: string;
+    tag: string;
+    devices: string[];
+    rest: boolean;
+    checks: string[];
+    soak_seconds: number;
+    min_devices: number;
+    max_failures: number;
+    status: WaveStatus;
+    results: CheckResult[];
+    members?: WaveMember[];
+    started_at: string | null;
+    soak_started_at: string | null;
+    finished_at: string | null;
+    continued_by: string;
+    note: string;
+};
+
+export type Rollout = {
+    id: number;
+    uid: string;
+    release_id: number;
+    release_version?: string;
+    fleet: string;
+    status: RolloutStatus;
+    current_wave: number;
+    halted_reason: string;
+    created_by: string;
+    finished_at: string | null;
+    created_at: string;
+    updated_at: string;
+    waves?: RolloutWave[];
+};
+
+export type WaveSpec = {
+    name?: string;
+    tag?: string;
+    devices?: string[];
+    rest?: boolean;
+    checks: string[];
+    soak?: string;
+};
+
+export type CreateRolloutInput = {
+    release_id: number;
+    fleet: string;
+    waves: WaveSpec[];
+};
+
+export type RolloutsProps = {
+    rollouts: Rollout[];
+    releases: FirmwareRelease[];
+    devices: Device[];
+    fleets: string[];
+};
+
+export type RolloutShowProps = {
+    rollout: Rollout;
 };
