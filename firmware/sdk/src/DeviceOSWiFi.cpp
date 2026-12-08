@@ -200,6 +200,7 @@ void DeviceOSWiFi::attemptWiFiConnect() {
 #endif
   }
   WiFi.begin(configData_.wifiSsid.c_str(), configData_.wifiPass.c_str());
+  ++connectAttempts_;
   connectInFlight_ = true;
   lastConnectAttemptMs_ = millis();
   if (cliStream_) {

@@ -53,6 +53,8 @@ class DeviceOSWiFi {
   String localIP() const;
   int32_t rssi() const;
   String portalSSID() const { return portalSsid_; }
+  // WiFi.begin() calls since boot.
+  uint32_t connectAttempts() const { return connectAttempts_; }
 
   const DeviceOSConfigData& config() const { return configData_; }
 
@@ -84,6 +86,7 @@ class DeviceOSWiFi {
   bool connectInFlight_ = false;
   uint32_t reconnectDelayMs_ = 2000;
   uint32_t pendingRebootAtMs_ = 0;
+  uint32_t connectAttempts_ = 0;
 
 #ifdef DEVICEOS_HAS_WIFI
   uint32_t lastConnectAttemptMs_ = 0;

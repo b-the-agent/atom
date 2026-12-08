@@ -106,6 +106,48 @@ theme.apply();
 
 Like Particle's, the LED runs on a system thread, so it keeps animating through `delay()` and long work in `loop()`. On ESP32 that is a FreeRTOS task above `loop()`'s priority; on the ESP8266 it is a timer that fires whenever the sketch yields (`delay()`, `yield()`, the end of `loop()`). Custom `update(ticks)` patterns and `RGB.onChange()` handlers run on that thread, so keep them short. Which signal shows is still decided in `device.loop()`, so a connection change during a long `delay()` appears when `loop()` runs again. A `StatusNeoPixel` on a strip the sketch also drives, and any `StatusDisplay` whose `threadSafe()` returns `false`, animates from `device.loop()` instead.
 
+## Particle-style Cloud and System API
+
+Version 1.1 implements the device side of [docs/protocol.md](../../docs/protocol.md) with the names Particle Device OS uses. `DeviceOS.h` brings Particle's constants (`PRIVATE`, `WITH_ACK`, `ContentType::JSON`, `NOW`, `cloud_status`, `RESET_REASON_*`, `SystemSleepConfiguration`, …) into scope and defines `Particle` and `System` as the sketch's `DeviceOS` client, so `Particle.publish(...)`, `System.reset()` and `device.publish(...)` are the same call. Define `DEVICEOS_NO_PARTICLE_ALIASES` before the include to turn the aliases off. There is no automatic mode: call `device.begin(statusLed, opts)` in `setup()` and `device.loop()` (or `Particle.process()`) in `loop()`.
+
+### Cloud (`Particle.*`)
+
+| Call | Behavior |
+| --- | --- |
+| `connect()`, `disconnect()`, `disconnect(CloudDisconnectOptions().graceful(true).timeout(500).reconnect(false))`, `setDisconnectOptions(opts)` | `disconnect` sends `device.goodbye` (reason `user`) when graceful (the default), waits up to `timeout` ms for outstanding publish acks, and stays offline until `connect()` unless `reconnect(true)`. |
+| `connected()`, `disconnected()`, `process()` | `process()` is `loop()` and returns `connected()`. |
+| `deviceID()` | The numeric device ID from the `connected` frame, as a string; `""` before the first connect. |
+| `keepAlive(seconds)`, `getKeepAlive()` | 5–3600 s, sent as a `keepalive` frame now and after every reconnect. Otherwise the client pings every `keepalive_s` from the server (falling back to `heartbeatIntervalMs`). The ping→pong time is the vitals round trip. |
+| `maxEventDataSize()`, `maxVariableValueSize()`, `maxFunctionArgumentSize()` | From the server's `limits`; negative while disconnected. |
+| `publish(name, data, ttl, flags)`, `publish(name, data, ContentType::JSON)`, `publish(name, bytes, size, ContentType::BINARY)` | Also `PRIVATE`, `WITH_ACK` and an ack callback `(bool ok, const String& error)` that runs once: on `publish.ack`, after 20 s with `"timeout"`, or on disconnect. Binary, JPEG and PNG data go out as base64. Returns `false` when offline, for names over 64 bytes or starting with `atom/`, for data over 16384 bytes (after base64), for more than 8 outstanding acks, and beyond the server's rate limit of 4 at once and 1 per second (counted as `rate_limited` in vitals). |
+| `subscribe(prefix, handler)` | Handlers may take `(const DeviceOSEvent&)` (with `ev.contentType`), `(const char* name, const char* data)`, or `(name, data, size, ContentType)`, which receives decoded bytes for binary types. |
+| `variable(...)`, `function(...)` | Names over 64 bytes are refused. `device.hello` now reports each variable's type (`bool`, `int`, `double`, `string`), and a cloud `variable.get` calls the getter right then, so computed variables are read live. The periodic change-only `variable.set` sync is unchanged. |
+| `syncTime()`, `syncTimePending()`, `syncTimeDone()`, `timeSyncedLast()`, `timeSyncedLast(time_t&)` | Sets the system clock (`settimeofday`) from the `time` reply, corrected by half the round trip. The clock is also set from `server_time_ms` on every connect. Both fire `time_changed`. |
+| `publishVitals(NOW)`, `publishVitals(0)`, `publishVitals(seconds)`, `onPowerVitals(cb)` | `NOW` sends once; `0` sends once and stops the periodic send; `n` sends now and every `n` s. Vitals also go out on connect and on the `vitals` command, with heap, uptime, reset reason, longest loop gap, RSSI with strength and quality, SSID, IP, gateway, Wi-Fi and cloud attempts and disconnects, ping round trip, and publishes sent and rate limited. Fill `power` (source, battery charge and state) from `onPowerVitals`. |
+| `ledger("name")` | A `Ledger` with `get()` (JSON object text, `"{}"` before the first sync), `set(json, Ledger::REPLACE or Ledger::MERGE, ackCb)`, `onSync(cb)`, `lastSynced()` (Unix ms), `scope()` and `updatedAt()`. The client sends `ledger.get` for every ledger the sketch asked for after each connect and keeps only those in RAM. `set()` updates `get()` at once and is sent now, or on the next connect when offline. |
+| `onSignal(cb)` | The cloud's identify request (`device.signal`) cycles the status LED through the rainbow, as Particle's does, above every other signal until it stops, and calls `cb(true/false)`. |
+
+### System (`System.*`)
+
+| Call | Behavior |
+| --- | --- |
+| `version()`, `versionNumber()`, `freeMemory()`, `uptime()`, `millis64()` | SDK version `1.1.0` (`0x01010000`), free heap, seconds and milliseconds since boot. |
+| `reset(data)`, `enterSafeMode()`, `factoryReset()` | Send `device.goodbye` (`reset`, `safe_mode`), then restart. `data` is `resetReasonData()` after boot. `factoryReset()` clears the saved Wi-Fi and cloud credentials first. |
+| `resetReason()`, `resetReasonData()` | `RESET_REASON_POWER_DOWN`, `PIN_RESET`, `WATCHDOG`, `PANIC`, `POWER_BROWNOUT`, `POWER_MANAGEMENT` (deep sleep), and `USER`, `UPDATE`, `SAFE_MODE` or `FACTORY_RESET` for restarts made through this API. The first `device.hello` after boot carries it as `power_on`, `external`, `watchdog`, `task_watchdog`, `panic`, `brownout`, `deep_sleep`, `software`, `user`, `update`, `safe_mode` or `factory_reset`. |
+| `disableUpdates()`, `enableUpdates()`, `updatesEnabled()`, `updatesPending()`, `updatesForced()`, `updateStatus()` | While disabled, an `ota.update` without `force` is answered `deferred`, fires `firmware_update_pending`, and installs when updates are enabled again. |
+| `disableReset()`, `enableReset()`, `resetEnabled()`, `resetPending()` | While disabled, the cloud's `reset`, `safe_mode` and `factory_reset` commands and the reboot after an OTA wait (firing `reset_pending`) until resets are enabled. A forced OTA reboots anyway. |
+| `on(events, handler)`, `off(events)` | Handlers take `(system_event_t event, int param)` or nothing. Events: `setup_begin`, `setup_end`, `network_status` (`network_status_connecting`, `_connected`, `_disconnected`), `cloud_status` (`cloud_status_connecting`, `_connected`, `_disconnecting`, `_disconnected`), `firmware_update` (`firmware_update_begin`, `_progress`, `_complete`, `_failed`), `firmware_update_pending`, `reset_pending`, `reset`, `time_changed` and `signal_status` (1 on, 0 off; not in Particle). Combine with `|`. |
+| `sleep(SystemSleepConfiguration().mode(SystemSleepMode::STOP).duration(30000).gpio(0, FALLING))` | Sends `device.goodbye` (`sleep`, `sleep_seconds`), closes the cloud and Wi-Fi, and sleeps. `STOP` and `ULTRA_LOW_POWER` use ESP32 light sleep and return a `SystemSleepResult` (`wakeupReason()` `BY_RTC` or `BY_GPIO`, `wakeupPin()`, `error()`); Wi-Fi and the cloud reconnect from `loop()`. `HIBERNATE` is deep sleep and wakes through a reset; its GPIOs must all wake on the same level and be RTC-capable. On ESP8266 only `HIBERNATE` with a duration works (wire GPIO16 to RST); everything else returns `SYSTEM_ERROR_NOT_SUPPORTED`. |
+| `isSafeMode()` | See below. |
+
+### Cloud commands and safe mode
+
+The cloud's `device.command` frame runs `reset`, `safe_mode`, `factory_reset`, `vitals`, and `setup` (opens the Wi-Fi setup portal; ESP32 only, since ESP8266 has no portal). `safe_mode` and `enterSafeMode()` set a flag in RTC memory and restart. On the next boot, `begin()` clears the flag and never returns: it drops the sketch's variables, functions, subscriptions and callbacks and runs only the cloud loop, so `device.hello` carries `safe_mode: true`, OTA updates and commands work, and the rest of the sketch's `setup()` and its `loop()` don't run. Keep hardware setup that could crash after `begin()` so safe mode skips it. The `reset` command (or the CLI's `reboot`) leaves safe mode. The flag survives a software restart, not a power cycle.
+
+### Porting from Particle
+
+The cloud's own events use the `atom/` prefix instead of Particle's `spark/`: subscribe to `atom/status`, not `spark/status`. Atom never publishes `spark/*` events, so handlers subscribed to them never run. See [Events in docs/protocol.md](../../docs/protocol.md#events) for the full list of names.
+
 ## Telemetry (spans, logs, sensor records)
 
 Every device produces OpenTelemetry-style telemetry by default, buffered in bounded RAM ring buffers and sent to the server over the same WebSocket as `telemetry` frames. Nothing is written to flash, and nothing blocks `loop()`: while offline, items queue in RAM (the oldest are dropped and counted when a buffer is full) and are flushed after the device reconnects. The device's Telemetry tab in Atom shows them, and the server also exports them as OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.

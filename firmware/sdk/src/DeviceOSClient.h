@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include <WebSocketsClient.h>
 
+#include <ctime>
 #include <functional>
 #include <map>
 #include <string>
@@ -14,6 +15,7 @@
 #include "DeviceOSOTA.h"
 #include "DeviceOSProtocol.h"
 #include "DeviceOSScope.h"
+#include "DeviceOSSystem.h"
 #include "DeviceOSTelemetry.h"
 #include "DeviceOSWiFi.h"
 
@@ -50,6 +52,7 @@ struct DeviceOSOptions {
   bool enableSerialCli = true;
   bool enableOta = true;
   uint32_t variableSyncIntervalMs = 5000;
+  // Ping interval until the server's keepalive_s arrives; Particle.keepAlive() overrides both.
   uint32_t heartbeatIntervalMs = 25000;
   const char* nvsNamespace = "deviceos";
   Stream* cliStream = &Serial;
@@ -67,15 +70,61 @@ struct DeviceOSOptions {
 
 using FunctionHandler = std::function<int(const String&)>;
 using EventCallback = std::function<void(const DeviceEvent&)>;
+// Particle handler forms: (name, data) and (name, data, size, type); binary data is decoded.
+using SimpleEventHandler = std::function<void(const char* name, const char* data)>;
+using TypedEventHandler =
+    std::function<void(const char* name, const char* data, size_t size, ContentType type)>;
 using VariableGetter = std::function<DeviceValue()>;
 using WatchFn = std::function<float()>;
+// Runs once per WITH_ACK publish that publish() accepted: on publish.ack, or after 20 s with
+// ok = false, or with ok = false when the connection drops first.
+using PublishAckCallback = std::function<void(bool ok, const String& error)>;
+using SystemEventHandler = std::function<void(system_event_t event, int param)>;
+using PowerVitalsCallback = std::function<void(PowerVitals& power)>;
+
+class DeviceOSClient;
+
+// Handle to a cloud-synced JSON document (Particle.ledger). Cheap to copy.
+class Ledger {
+ public:
+  enum SetMode { REPLACE, MERGE };
+  using SyncCallback = std::function<void(Ledger ledger)>;
+  using AckCallback = std::function<void(bool ok, const String& error)>;
+
+  Ledger() = default;
+  bool isValid() const { return client_ != nullptr; }
+  String name() const { return String(name_.c_str()); }
+  // Last synced (or locally set) contents as a JSON object; "{}" before the first sync.
+  String get() const;
+  // Writes this device's instance of a device-to-cloud ledger. Sent now when connected,
+  // otherwise on the next connect. Returns false for invalid JSON or data over max_ledger_data.
+  bool set(const String& json, SetMode mode = REPLACE, AckCallback onAck = nullptr);
+  void onSync(SyncCallback cb);
+  // Unix ms of the last ledger.sync, or 0 if it never synced.
+  int64_t lastSynced() const;
+  String scope() const;
+  String updatedAt() const;
+
+ private:
+  friend class DeviceOSClient;
+  Ledger(DeviceOSClient* client, const std::string& name) : client_(client), name_(name) {}
+
+  DeviceOSClient* client_ = nullptr;
+  std::string name_;
+};
 
 class DeviceOSClient {
  public:
   DeviceOSClient();
+  ~DeviceOSClient();
+
+  // The first client constructed; DeviceOS.h maps `Particle` and `System` to it.
+  static DeviceOSClient& instance();
 
   // Every device has a status LED: pass the display it lives on, such as
   // StatusNeoPixel(pin, index) or StatusMonoLed(pin). It must outlive the client.
+  // In safe mode (after enterSafeMode() or the `safe_mode` command) begin() never returns: it
+  // runs only the cloud loop (OTA, commands) so the application's setup() and loop() stay off.
   void begin(StatusDisplay& statusDisplay, const DeviceOSOptions& options = DeviceOSOptions());
   template <typename Missing = void>
   void begin(const DeviceOSOptions& = DeviceOSOptions()) {
@@ -85,6 +134,45 @@ class DeviceOSClient {
         "is a StatusNeoPixel, StatusMonoLed or your own StatusDisplay");
   }
   void loop();
+  bool process() {
+    loop();
+    return connected();
+  }
+
+  // ---- Cloud (Particle.*) ----
+  void connect();
+  void disconnect(const CloudDisconnectOptions& options);
+  void disconnect() { disconnect(disconnectOptions_); }
+  void setDisconnectOptions(const CloudDisconnectOptions& options) {
+    disconnectOptions_ = options;
+  }
+  bool connected() const { return wsConnected_; }
+  bool disconnected() const { return !wsConnected_; }
+  // Numeric device ID from the `connected` frame; "" until the first connect.
+  String deviceID() const;
+  // 5..3600 s. Sent to the server now and after every reconnect; returns false out of range.
+  bool keepAlive(unsigned seconds);
+  int getKeepAlive() const;
+  // Server limits; negative while disconnected.
+  int maxEventDataSize() const { return wsConnected_ ? limits_.maxEventData : -1; }
+  int maxVariableValueSize() const { return wsConnected_ ? limits_.maxVariableValue : -1; }
+  int maxFunctionArgumentSize() const { return wsConnected_ ? limits_.maxFunctionArg : -1; }
+  // NOW (-1): send now; 0: send now and stop periodic vitals; n: send now and every n seconds.
+  // Returns 0, or SYSTEM_ERROR_INVALID_STATE when disconnected (the period is still kept).
+  int publishVitals(int periodSeconds = particle::NOW);
+  void onPowerVitals(PowerVitalsCallback cb) { powerVitalsCb_ = std::move(cb); }
+  bool syncTime();
+  bool syncTimePending() const { return timeSyncPending_; }
+  bool syncTimeDone() const { return !timeSyncPending_ || !wsConnected_; }
+  // millis() of the last time sync, 0 if never.
+  uint32_t timeSyncedLast() const { return timeSyncedLastMs_; }
+  uint32_t timeSyncedLast(time_t& tm) const {
+    tm = static_cast<time_t>(timeSyncedUnixMs_ / 1000);
+    return timeSyncedLastMs_;
+  }
+  Ledger ledger(const char* name);
+  // Called with true when the cloud starts the identify blink and false when it stops.
+  void onSignal(std::function<void(bool)> cb) { onSignalCb_ = std::move(cb); }
 
   // Particle-style cloud variable registration.
   bool variable(const String& key, int* ptr);
@@ -108,14 +196,88 @@ class DeviceOSClient {
   // Particle-style remote function registration.
   bool function(const String& name, FunctionHandler handler);
 
-  // Global Event Bus publish / subscribe.
+  // Global Event Bus publish / subscribe. Every publish returns false when disconnected, when
+  // the name or data breaks the server limits, or when the 4-burst / 1-per-second rate limit
+  // is exceeded (counted as rate_limited in vitals). Binary types are sent as base64.
   bool publish(
       const String& name,
       const String& data = "",
       const String& fleet = "",
       bool isPrivate = false);
+  bool publish(const String& name, PublishFlags flags, PublishAckCallback onAck = nullptr);
+  bool publish(
+      const String& name,
+      const String& data,
+      PublishFlags flags,
+      PublishAckCallback onAck = nullptr);
+  bool publish(
+      const String& name,
+      const String& data,
+      int ttl,
+      PublishFlags flags = PublishFlags(),
+      PublishAckCallback onAck = nullptr);
+  bool publish(
+      const String& name,
+      const String& data,
+      ContentType type,
+      PublishFlags flags = PublishFlags(),
+      PublishAckCallback onAck = nullptr);
+  bool publish(
+      const String& name,
+      const uint8_t* data,
+      size_t size,
+      ContentType type,
+      PublishFlags flags = PublishFlags(),
+      PublishAckCallback onAck = nullptr);
+  bool publish(
+      const String& name,
+      const char* data,
+      size_t size,
+      ContentType type,
+      PublishFlags flags = PublishFlags(),
+      PublishAckCallback onAck = nullptr);
   bool subscribe(const String& prefix, EventCallback callback, const String& fleet = "");
+  bool subscribe(const String& prefix, SimpleEventHandler handler, const String& fleet = "");
+  bool subscribe(const String& prefix, TypedEventHandler handler, const String& fleet = "");
   bool unsubscribe(const String& prefix);
+
+  // ---- System (System.*) ----
+  String version() const { return DEVICEOS_SDK_VERSION; }
+  uint32_t versionNumber() const { return DEVICEOS_SDK_VERSION_NUMBER; }
+  uint32_t freeMemory() const { return systemFreeMemory(); }
+  uint32_t uptime() const { return systemUptimeSeconds(); }
+  uint64_t millis64() const { return systemMillis64(); }
+  // Sends device.goodbye, then restarts. `data` is readable as resetReasonData() after boot.
+  void reset(uint32_t data = 0);
+  // Restarts into safe mode: the next begin() runs only the cloud loop (see begin()).
+  void enterSafeMode();
+  // Clears the saved Wi-Fi and cloud credentials, then restarts.
+  void factoryReset();
+  bool isSafeMode() const { return safeMode_; }
+  int resetReason() const { return bootInfo().reason; }
+  uint32_t resetReasonData() const { return bootInfo().data; }
+  // While updates are disabled, an ota.update without `force` is answered `deferred` and
+  // installed once enableUpdates() is called.
+  void enableUpdates();
+  void disableUpdates() { updatesEnabled_ = false; }
+  bool updatesEnabled() const { return updatesEnabled_; }
+  bool updatesPending() const { return hasDeferredOta_; }
+  bool updatesForced() const { return updatesForced_; }
+  particle::UpdateStatus updateStatus() const;
+  // While resets are disabled, the cloud's reset / safe_mode / factory_reset commands and the
+  // reboot after an OTA wait until enableReset().
+  void enableReset() { resetEnabled_ = true; }
+  void disableReset() { resetEnabled_ = false; }
+  bool resetEnabled() const { return resetEnabled_; }
+  bool resetPending() const { return pendingReset_ != PendingReset::None; }
+  // events is a mask such as cloud_status | network_status.
+  void on(system_event_t events, SystemEventHandler handler);
+  void on(system_event_t events, std::function<void()> handler);
+  void off(system_event_t events);
+  // STOP / ULTRA_LOW_POWER: ESP32 light sleep, then reconnects. HIBERNATE: deep sleep (resets
+  // on wake). Sends device.goodbye with sleep_seconds and closes the cloud first. ESP8266
+  // supports HIBERNATE with a duration only (GPIO16 wired to RST).
+  SystemSleepResult sleep(const SystemSleepConfiguration& config);
 
   // Connection & OTA lifecycle callbacks & state.
   void onConnected(std::function<void()> cb) { onConnectedCb_ = std::move(cb); }
@@ -152,10 +314,39 @@ class DeviceOSClient {
   Telemetry& telemetry() { return telemetry_; }
 
  private:
+  friend class Ledger;
+
+  enum class PendingReset : uint8_t { None, Reset, SafeMode, FactoryReset, OtaReboot };
+
   struct VariableBinding {
     VariableGetter getter;
     DeviceValue lastSent;
     bool hasLastSent = false;
+  };
+
+  struct PendingAck {
+    std::string id;
+    uint32_t sentMs;
+    PublishAckCallback callback;
+  };
+
+  struct SystemHandler {
+    system_event_t events;
+    SystemEventHandler handler;
+  };
+
+  struct LedgerState {
+    std::string data = "{}";
+    std::string scope;
+    std::string updatedAt;
+    int64_t lastSyncedMs = 0;
+    // Local writes not yet sent; a MERGE after a REPLACE stays a REPLACE.
+    bool hasPending = false;
+    std::string pending;
+    Ledger::SetMode pendingMode = Ledger::REPLACE;
+    std::string requestId;
+    Ledger::AckCallback onAck;
+    Ledger::SyncCallback onSync;
   };
 
   struct Subscription {
@@ -174,12 +365,39 @@ class DeviceOSClient {
   void stopWebSocket();
   void handleWebSocketEvent(WStype_t type, uint8_t* payload, size_t length);
   void handleIncomingText(const std::string& text);
+  void handleConnectedFrame(const IncomingFrame& frame);
+  void handleVariableGet(const RequestFrame& request);
+  void handleOtaUpdate(const OtaUpdate& ota);
+  void handleCommand(const std::string& commandId, const std::string& command);
+  void handleTime(const RequestFrame& time);
+  void handleLedgerSync(const LedgerSyncFrame& sync);
+  void handlePublishAck(const AckFrame& ack);
+  void handleLedgerAck(const AckFrame& ack);
   void runPendingOta(const OtaUpdate& ota);
   void sendHelloAndResubscribe();
   // Chip and network facts; withVitals adds the current "sys" readings.
   std::map<std::string, DeviceValue> collectInfo(bool withVitals);
   void syncVariables(bool forceAll);
   bool sendRawFrame(const std::string& json);
+  bool publishEvent(PublishFrame& frame, PublishFlags flags, PublishAckCallback onAck);
+  void failPendingAcks(const char* error);
+  void expirePendingAcks(uint32_t now);
+  void sendVitals();
+  void setSignal(bool on);
+  void fireSystemEvent(system_event_t event, int param);
+  void setCloudStatus(int status);
+  void trackSystemState();
+  void requestReset(PendingReset kind);
+  void runPendingReset();
+  // Sends device.goodbye (when reason is set) and closes the WebSocket.
+  void closeCloud(const char* reason, uint32_t sleepSeconds, uint32_t ackWaitMs);
+  [[noreturn]] void restartWith(int reason, uint32_t data, bool safeMode, const char* goodbye);
+  uint32_t pingIntervalMs() const;
+  bool nameFits(const String& name, int limit) const;
+  LedgerState* findLedger(const std::string& name);
+  bool ledgerSet(const std::string& name, const String& json, Ledger::SetMode mode,
+                 Ledger::AckCallback onAck);
+  void flushLedger(const std::string& name, LedgerState& state);
   void beginTelemetry();
   void trackWiFiTelemetry();
   void startCloudConnectSpan();
@@ -227,9 +445,71 @@ class DeviceOSClient {
   uint32_t loopMaxMs_ = 0;
   LEDSignal statusSignal_ = LED_SIGNAL_COUNT;
 
+  // Cloud session.
+  bool autoConnect_ = true;
+  bool closing_ = false;
+  CloudDisconnectOptions disconnectOptions_;
+  bool hasDeviceId_ = false;
+  int64_t deviceId_ = 0;
+  ServerLimits limits_;
+  TokenBucket publishBucket_;
+  int serverKeepaliveS_ = 0;
+  int userKeepaliveS_ = 0;
+  bool awaitingPong_ = false;
+  uint32_t pingSentMs_ = 0;
+  int32_t roundTripMs_ = -1;
+  uint32_t nextId_ = 0;
+  std::vector<PendingAck> pendingAcks_;
+  bool helloSentSinceBoot_ = false;
+
+  // Time sync.
+  bool timeSyncPending_ = false;
+  std::string timeRequestId_;
+  uint32_t timeSyncSentMs_ = 0;
+  uint32_t timeSyncedLastMs_ = 0;
+  int64_t timeSyncedUnixMs_ = 0;
+
+  // Vitals.
+  int vitalsPeriodS_ = 0;
+  uint32_t lastVitalsMs_ = 0;
+  uint32_t vitalsLoopMaxMs_ = 0;
+  uint32_t wifiDisconnects_ = 0;
+  uint32_t cloudAttempts_ = 0;
+  uint32_t cloudDisconnects_ = 0;
+  uint32_t publishesSent_ = 0;
+  uint32_t publishesRateLimited_ = 0;
+  PowerVitalsCallback powerVitalsCb_;
+
+  // System state.
+  bool safeMode_ = false;
+  bool updatesEnabled_ = true;
+  bool updatesForced_ = false;
+  bool hasDeferredOta_ = false;
+  OtaUpdate deferredOta_;
+  bool otaBeginFired_ = false;
+  bool resetEnabled_ = true;
+  PendingReset pendingReset_ = PendingReset::None;
+  // The cloud command behind pendingReset_, answered "done" just before the restart.
+  std::string pendingResetCommandId_;
+  std::string pendingResetCommand_;
+  bool setupRequested_ = false;
+  std::vector<SystemHandler> systemHandlers_;
+  int cloudStatus_ = -1;
+  int networkStatus_ = -1;
+  uint32_t seenWifiAttempts_ = 0;
+  bool portalWasActive_ = false;
+
+  // Identify blink.
+  bool signaling_ = false;
+  std::function<void(bool)> onSignalCb_;
+
+  std::map<std::string, LedgerState> ledgers_;
+
   std::function<void()> onConnectedCb_;
   std::function<void()> onDisconnectedCb_;
   OtaProgressCallback onOtaProgressCb_;
+
+  static DeviceOSClient* instance_;
 };
 
 }  // namespace deviceos

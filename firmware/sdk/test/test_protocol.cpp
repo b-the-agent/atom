@@ -334,6 +334,485 @@ void testBuildOtaDownloadUrl() {
   pass("testBuildOtaDownloadUrl");
 }
 
+std::string str(JsonVariantConst v) {
+  assert(v.is<const char*>());
+  return v.as<const char*>();
+}
+
+void testParseConnectedExtended() {
+  IncomingFrame frame;
+  assert(parseIncomingFrame(
+      R"({"type":"connected","client_id":"c1","device_id":9,"server_time_ms":1796000000123,"keepalive_s":40,)"
+      R"("limits":{"max_event_name":63,"max_event_data":16000,"max_variable_name":62,"max_variable_value":1000,)"
+      R"("max_function_name":61,"max_function_arg":900,"max_ledger_data":12000,"publish_burst":5,"publish_per_second":2}})",
+      frame));
+  assert(frame.type == IncomingFrameType::Connected);
+  assert(frame.hasDeviceId && frame.deviceId == 9);
+  assert(frame.serverTimeMs == 1796000000123LL);
+  assert(frame.keepaliveS == 40);
+  assert(frame.hasLimits);
+  assert(frame.limits.maxEventName == 63);
+  assert(frame.limits.maxEventData == 16000);
+  assert(frame.limits.maxVariableName == 62);
+  assert(frame.limits.maxVariableValue == 1000);
+  assert(frame.limits.maxFunctionName == 61);
+  assert(frame.limits.maxFunctionArg == 900);
+  assert(frame.limits.maxLedgerData == 12000);
+  assert(frame.limits.publishBurst == 5);
+  assert(frame.limits.publishPerSecond == 2);
+
+  // Older servers send no limits: defaults are Particle's.
+  assert(parseIncomingFrame(R"({"type":"connected","client_id":"c2"})", frame));
+  assert(!frame.hasLimits && !frame.hasDeviceId);
+  assert(frame.serverTimeMs == 0 && frame.keepaliveS == 0);
+  assert(frame.limits.maxEventData == 16384 && frame.limits.maxVariableValue == 1024);
+  assert(frame.limits.publishBurst == 4 && frame.limits.publishPerSecond == 1);
+
+  // A partial limits object keeps the defaults for missing keys.
+  assert(parseIncomingFrame(R"({"type":"connected","limits":{"max_event_data":2048}})", frame));
+  assert(frame.hasLimits && frame.limits.maxEventData == 2048 && frame.limits.maxEventName == 64);
+  pass("testParseConnectedExtended");
+}
+
+void testParseNewServerFrames() {
+  IncomingFrame frame;
+
+  assert(parseIncomingFrame(R"({"type":"variable.get","request_id":"req_1","key":"temp"})", frame));
+  assert(frame.type == IncomingFrameType::VariableGet);
+  assert(frame.request.requestId == "req_1");
+  assert(frame.request.key == "temp");
+  // Numeric IDs are kept as their JSON text.
+  assert(parseIncomingFrame(R"({"type":"variable.get","request_id":77,"key":"t"})", frame));
+  assert(frame.request.requestId == "77");
+
+  assert(parseIncomingFrame(R"({"type":"device.signal","signal":true})", frame));
+  assert(frame.type == IncomingFrameType::DeviceSignal && frame.signal);
+  assert(parseIncomingFrame(R"({"type":"device.signal","signal":false})", frame));
+  assert(frame.type == IncomingFrameType::DeviceSignal && !frame.signal);
+
+  assert(parseIncomingFrame(
+      R"({"type":"device.command","command":"safe_mode","command_id":"cmd_3"})", frame));
+  assert(frame.type == IncomingFrameType::DeviceCommand);
+  assert(frame.request.key == "safe_mode");
+  assert(frame.request.requestId == "cmd_3");
+
+  assert(parseIncomingFrame(R"({"type":"time","unix_ms":1796000000456,"request_id":"t5"})", frame));
+  assert(frame.type == IncomingFrameType::Time);
+  assert(frame.request.unixMs == 1796000000456LL);
+  assert(frame.request.requestId == "t5");
+
+  assert(parseIncomingFrame(
+      R"({"type":"ledger.sync","name":"config","scope":"fleet","data":{"mode":"auto","level":3},"updated_at":"2026-12-08T03:00:00Z"})",
+      frame));
+  assert(frame.type == IncomingFrameType::LedgerSync);
+  assert(frame.ledger.name == "config");
+  assert(frame.ledger.scope == "fleet");
+  assert(frame.ledger.updatedAt == "2026-12-08T03:00:00Z");
+  {
+    JsonDocument data;
+    assert(!deserializeJson(data, frame.ledger.data));
+    assert(str(data["mode"]) == "auto");
+    assert(data["level"].as<int>() == 3);
+  }
+  assert(parseIncomingFrame(R"({"type":"ledger.sync","name":"empty","data":null})", frame));
+  assert(frame.ledger.data == "{}");
+
+  assert(parseIncomingFrame(
+      R"({"type":"ledger.ack","request_id":"l9","name":"status","ok":false,"error":"ledger is cloud_to_device"})",
+      frame));
+  assert(frame.type == IncomingFrameType::LedgerAck);
+  assert(frame.ack.id == "l9");
+  assert(frame.ack.name == "status");
+  assert(!frame.ack.ok);
+  assert(frame.ack.error == "ledger is cloud_to_device");
+
+  assert(parseIncomingFrame(
+      R"({"type":"publish.ack","ack_id":"p4","ok":true,"event_id":1234})", frame));
+  assert(frame.type == IncomingFrameType::PublishAck);
+  assert(frame.ack.id == "p4");
+  assert(frame.ack.ok);
+  assert(frame.ack.error.empty());
+  assert(frame.ack.eventId == "1234");
+
+  assert(parseIncomingFrame(
+      R"({"type":"ota.update","deployment_id":3,"version":"1.0.0","url":"/x","force":true})", frame));
+  assert(frame.type == IncomingFrameType::OtaUpdate && frame.otaUpdate.force);
+  assert(parseIncomingFrame(R"({"type":"ota.update","deployment_id":3,"url":"/x"})", frame));
+  assert(!frame.otaUpdate.force);
+
+  assert(parseIncomingFrame(
+      R"({"type":"event","event":{"id":1,"name":"cam/shot","data":"AP8Q","content_type":"image/jpeg"}})",
+      frame));
+  assert(frame.event.contentType == "image/jpeg");
+  assert(frame.event.data == "AP8Q");
+  assert(parseIncomingFrame(R"({"type":"event","event":{"id":2,"name":"a","data":"b"}})", frame));
+  assert(frame.event.contentType == "text/plain");
+
+  assert(parseIncomingFrame(R"({"type":"some.future.frame"})", frame));
+  assert(frame.type == IncomingFrameType::Unknown);
+  pass("testParseNewServerFrames");
+}
+
+void testBuildHelloExtended() {
+  HelloFrame hello;
+  hello.firmwareVersion = "2.0.0";
+  hello.variables["on"] = DeviceValue(true);
+  hello.variables["count"] = DeviceValue(7);
+  hello.variables["temp"] = DeviceValue(21.5);
+  hello.variables["label"] = DeviceValue("x");
+  hello.functions = {"toggle"};
+  hello.system["platform"] = DeviceValue("esp32");
+  hello.system["flash_size"] = DeviceValue(static_cast<uint32_t>(4194304));
+  hello.resetReason = "user";
+  hello.resetReasonData = 42;
+  hello.safeMode = true;
+
+  JsonDocument doc;
+  assert(!deserializeJson(doc, buildHelloFrame(hello)));
+  assert(str(doc["type"]) == "device.hello");
+  assert(str(doc["firmware_version"]) == "2.0.0");
+  assert(str(doc["variable_types"]["on"]) == "bool");
+  assert(str(doc["variable_types"]["count"]) == "int");
+  assert(str(doc["variable_types"]["temp"]) == "double");
+  assert(str(doc["variable_types"]["label"]) == "string");
+  assert(doc["variables"]["count"].as<int>() == 7);
+  assert(str(doc["functions"][0]) == "toggle");
+  assert(str(doc["system"]["platform"]) == "esp32");
+  assert(doc["system"]["flash_size"].is<int>());
+  assert(doc["system"]["flash_size"].as<uint32_t>() == 4194304);
+  assert(str(doc["reset_reason"]) == "user");
+  assert(doc["reset_reason_data"].is<int>() && doc["reset_reason_data"].as<int>() == 42);
+  assert(doc["safe_mode"].is<bool>() && doc["safe_mode"].as<bool>());
+
+  // Reconnect hellos carry no reset reason, no safe_mode flag and no empty system object.
+  HelloFrame plain;
+  plain.variables["n"] = DeviceValue(1);
+  JsonDocument doc2;
+  assert(!deserializeJson(doc2, buildHelloFrame(plain)));
+  assert(!doc2["reset_reason"].is<const char*>() && doc2["reset_reason"].isNull());
+  assert(doc2["reset_reason_data"].isNull());
+  assert(doc2["safe_mode"].isNull());
+  assert(doc2["system"].isNull());
+  assert(str(doc2["variable_types"]["n"]) == "int");
+
+  // reset_reason_data 0 is omitted.
+  plain.resetReason = "power_on";
+  JsonDocument doc3;
+  assert(!deserializeJson(doc3, buildHelloFrame(plain)));
+  assert(str(doc3["reset_reason"]) == "power_on");
+  assert(doc3["reset_reason_data"].isNull());
+  pass("testBuildHelloExtended");
+}
+
+void testBuildKeepaliveAndGoodbye() {
+  JsonDocument doc;
+  assert(!deserializeJson(doc, buildKeepaliveFrame(30)));
+  assert(str(doc["type"]) == "keepalive");
+  assert(doc["seconds"].is<int>() && doc["seconds"].as<int>() == 30);
+
+  JsonDocument sleep;
+  assert(!deserializeJson(sleep, buildGoodbyeFrame("sleep", 600)));
+  assert(str(sleep["type"]) == "device.goodbye");
+  assert(str(sleep["reason"]) == "sleep");
+  assert(sleep["sleep_seconds"].is<int>() && sleep["sleep_seconds"].as<int>() == 600);
+
+  JsonDocument reset;
+  assert(!deserializeJson(reset, buildGoodbyeFrame("safe_mode")));
+  assert(str(reset["reason"]) == "safe_mode");
+  assert(reset["sleep_seconds"].isNull());
+  pass("testBuildKeepaliveAndGoodbye");
+}
+
+void testBuildVitalsFrame() {
+  DeviceVitals v;
+  v.uptime = 3642;
+  v.memoryTotal = 327680;
+  v.memoryUsed = 44032;
+  v.memoryFree = 283648;
+  v.resetReason = "power_on";
+  v.loopMaxMs = 12;
+  v.hasSignal = true;
+  v.rssi = -62;
+  v.signalStrength = 76;
+  v.signalQuality = 80;
+  v.networkStatus = "connected";
+  v.networkAttempts = 1;
+  v.networkDisconnects = 0;
+  v.ip = "192.168.0.40";
+  v.gateway = "192.168.0.1";
+  v.ssid = "home";
+  v.cloudStatus = "connected";
+  v.cloudAttempts = 2;
+  v.cloudDisconnects = 1;
+  v.roundTripMs = 115;
+  v.publishesSent = 12;
+  v.publishesRateLimited = 3;
+  v.power.source = "usb_host";
+  v.power.hasBattery = true;
+  v.power.batteryCharge = 98.5;
+  v.power.batteryState = "charged";
+
+  JsonDocument doc;
+  assert(!deserializeJson(doc, buildVitalsFrame(v)));
+  assert(str(doc["type"]) == "device.vitals");
+  JsonObjectConst vt = doc["vitals"];
+  assert(vt["system"]["uptime"].as<int>() == 3642);
+  assert(vt["system"]["memory"]["total"].as<int>() == 327680);
+  assert(vt["system"]["memory"]["used"].as<int>() == 44032);
+  assert(vt["system"]["memory"]["free"].as<int>() == 283648);
+  assert(str(vt["system"]["reset_reason"]) == "power_on");
+  assert(vt["system"]["loop_max_ms"].as<int>() == 12);
+  assert(str(vt["network"]["signal"]["at"]) == "Wi-Fi");
+  assert(vt["network"]["signal"]["rssi"].as<int>() == -62);
+  assert(vt["network"]["signal"]["strength"].as<int>() == 76);
+  assert(vt["network"]["signal"]["quality"].as<int>() == 80);
+  assert(str(vt["network"]["connection"]["status"]) == "connected");
+  assert(vt["network"]["connection"]["attempts"].as<int>() == 1);
+  assert(vt["network"]["connection"]["disconnects"].is<int>());
+  assert(vt["network"]["connection"]["disconnects"].as<int>() == 0);
+  assert(str(vt["network"]["ip"]["address"]) == "192.168.0.40");
+  assert(str(vt["network"]["ip"]["gateway"]) == "192.168.0.1");
+  assert(str(vt["network"]["ssid"]) == "home");
+  assert(str(vt["cloud"]["connection"]["status"]) == "connected");
+  assert(vt["cloud"]["connection"]["attempts"].as<int>() == 2);
+  assert(vt["cloud"]["connection"]["disconnects"].as<int>() == 1);
+  assert(vt["cloud"]["coap"]["round_trip"].as<int>() == 115);
+  assert(vt["cloud"]["publishes"]["sent"].as<int>() == 12);
+  assert(vt["cloud"]["publishes"]["rate_limited"].as<int>() == 3);
+  assert(str(vt["power"]["source"]) == "usb_host");
+  assert(std::fabs(vt["power"]["battery"]["charge"].as<double>() - 98.5) < 1e-9);
+  assert(str(vt["power"]["battery"]["state"]) == "charged");
+
+  // Unknown values are omitted rather than sent as -1 or "".
+  DeviceVitals sparse;
+  sparse.memoryFree = 30000;
+  JsonDocument doc2;
+  assert(!deserializeJson(doc2, buildVitalsFrame(sparse)));
+  JsonObjectConst sv = doc2["vitals"];
+  assert(sv["system"]["memory"]["free"].as<int>() == 30000);
+  assert(sv["system"]["memory"]["total"].isNull());
+  assert(sv["system"]["uptime"].isNull());
+  assert(sv["network"].isNull());
+  assert(sv["cloud"].isNull());
+  assert(sv["power"].isNull());
+  pass("testBuildVitalsFrame");
+}
+
+void testBuildPublishExtended() {
+  {
+    PublishFrame p;
+    p.name = "t/json";
+    p.data = R"({"a":1})";
+    p.contentType = ContentType::JSON;
+    p.ttl = 120;
+    p.isPrivate = true;
+    p.ackId = "p7";
+    p.fleet = "lab";
+    JsonDocument doc;
+    assert(!deserializeJson(doc, buildPublishFrame(p)));
+    assert(str(doc["type"]) == "publish");
+    assert(str(doc["name"]) == "t/json");
+    assert(str(doc["data"]) == R"({"a":1})");
+    assert(str(doc["content_type"]) == "application/json");
+    assert(doc["ttl"].is<int>() && doc["ttl"].as<int>() == 120);
+    assert(doc["private"].as<bool>());
+    assert(str(doc["ack_id"]) == "p7");
+    assert(str(doc["fleet"]) == "lab");
+  }
+  {
+    PublishFrame p;
+    p.name = "t/bin";
+    p.data = std::string("\x00\xff\x10", 3);
+    p.contentType = ContentType::BINARY;
+    JsonDocument doc;
+    assert(!deserializeJson(doc, buildPublishFrame(p)));
+    assert(str(doc["data"]) == "AP8Q");
+    assert(str(doc["content_type"]) == "application/octet-stream");
+    assert(doc["ttl"].isNull());
+    assert(doc["ack_id"].isNull());
+    assert(doc["private"].isNull());
+  }
+  {
+    PublishFrame p;
+    p.name = "t/png";
+    p.data = "ab";
+    p.contentType = ContentType::PNG;
+    JsonDocument doc;
+    assert(!deserializeJson(doc, buildPublishFrame(p)));
+    assert(str(doc["data"]) == "YWI=");
+    assert(str(doc["content_type"]) == "image/png");
+  }
+  {
+    // Legacy builder: text/plain, unchanged fields.
+    JsonDocument doc;
+    assert(!deserializeJson(doc, buildPublishFrame("a/b", "hi")));
+    assert(str(doc["content_type"]) == "text/plain");
+    assert(str(doc["data"]) == "hi");
+    assert(doc["fleet"].isNull());
+  }
+  pass("testBuildPublishExtended");
+}
+
+void testBuildRequestFrames() {
+  {
+    JsonDocument doc;
+    assert(!deserializeJson(doc, buildVariableValueFrame("req_1", "temp", DeviceValue(21.5))));
+    assert(str(doc["type"]) == "variable.value");
+    assert(str(doc["request_id"]) == "req_1");
+    assert(str(doc["key"]) == "temp");
+    assert(doc["value"].is<double>() && std::fabs(doc["value"].as<double>() - 21.5) < 1e-9);
+    assert(doc["error"].isNull());
+  }
+  {
+    JsonDocument doc;
+    assert(!deserializeJson(doc, buildVariableValueFrame("req_2", "on", DeviceValue(false))));
+    assert(doc["value"].is<bool>() && !doc["value"].as<bool>());
+  }
+  {
+    JsonDocument doc;
+    assert(!deserializeJson(
+        doc, buildVariableValueFrame("req_3", "nope", DeviceValue(), "unknown variable: nope")));
+    assert(str(doc["error"]) == "unknown variable: nope");
+    assert(doc["value"].isNull());
+  }
+  {
+    JsonDocument doc;
+    assert(!deserializeJson(
+        doc, buildCommandResultFrame("cmd_3", "reset", "deferred", "resets are disabled")));
+    assert(str(doc["type"]) == "device.command.result");
+    assert(str(doc["command_id"]) == "cmd_3");
+    assert(str(doc["command"]) == "reset");
+    assert(str(doc["status"]) == "deferred");
+    assert(str(doc["error"]) == "resets are disabled");
+  }
+  {
+    JsonDocument doc;
+    assert(!deserializeJson(doc, buildCommandResultFrame("cmd_4", "vitals", "done")));
+    assert(doc["error"].isNull());
+  }
+  {
+    JsonDocument doc;
+    assert(!deserializeJson(doc, buildTimeSyncFrame("t1")));
+    assert(str(doc["type"]) == "time.sync");
+    assert(str(doc["request_id"]) == "t1");
+  }
+  {
+    JsonDocument doc;
+    assert(!deserializeJson(doc, buildLedgerGetFrame("config")));
+    assert(str(doc["type"]) == "ledger.get");
+    assert(str(doc["name"]) == "config");
+  }
+  {
+    JsonDocument doc;
+    assert(!deserializeJson(doc, buildLedgerSetFrame("status", R"({"temp":21,"ok":true})", "merge", "l2")));
+    assert(str(doc["type"]) == "ledger.set");
+    assert(str(doc["name"]) == "status");
+    assert(doc["data"].is<JsonObjectConst>());
+    assert(doc["data"]["temp"].as<int>() == 21);
+    assert(doc["data"]["ok"].as<bool>());
+    assert(str(doc["set_mode"]) == "merge");
+    assert(str(doc["request_id"]) == "l2");
+  }
+  {
+    JsonDocument doc;
+    assert(!deserializeJson(doc, buildLedgerSetFrame("status", "{}", "")));
+    assert(str(doc["set_mode"]) == "replace");
+    assert(doc["request_id"].isNull());
+  }
+  // ledger.set data must be an object.
+  assert(buildLedgerSetFrame("status", "[1,2]", "replace").empty());
+  assert(buildLedgerSetFrame("status", "not json", "replace").empty());
+  pass("testBuildRequestFrames");
+}
+
+void testHelpers() {
+  // Base64 (RFC 4648 vectors).
+  const auto enc = [](const std::string& s) {
+    return base64Encode(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+  };
+  assert(enc("") == "");
+  assert(enc("f") == "Zg==");
+  assert(enc("fo") == "Zm8=");
+  assert(enc("foo") == "Zm9v");
+  assert(enc("foobar") == "Zm9vYmFy");
+  std::string out;
+  assert(base64Decode("Zm9vYmFy", out) && out == "foobar");
+  assert(base64Decode("Zm8=", out) && out == "fo");
+  assert(base64Decode("AP8Q", out) && out == std::string("\x00\xff\x10", 3));
+  assert(!base64Decode("Zm9v!", out));
+  assert(!base64Decode("Zg==Zg", out));
+
+  assert(std::string(contentTypeMime(ContentType::TEXT)) == "text/plain");
+  assert(std::string(contentTypeMime(ContentType::JSON)) == "application/json");
+  assert(std::string(contentTypeMime(ContentType::BINARY)) == "application/octet-stream");
+  assert(std::string(contentTypeMime(ContentType::JPEG)) == "image/jpeg");
+  assert(std::string(contentTypeMime(ContentType::PNG)) == "image/png");
+  assert(contentTypeFromMime("application/json; charset=utf-8") == ContentType::JSON);
+  assert(contentTypeFromMime("IMAGE/PNG") == ContentType::PNG);
+  assert(contentTypeFromMime("text/plain; charset=utf-8") == ContentType::TEXT);
+  assert(contentTypeFromMime("") == ContentType::TEXT);
+  assert(static_cast<int>(ContentType::BINARY) == 42);  // Particle's value
+  assert(contentTypeIsBinary(ContentType::JPEG) && !contentTypeIsBinary(ContentType::JSON));
+  assert(publishDataSize(3, ContentType::BINARY) == 4);
+  assert(publishDataSize(4, ContentType::BINARY) == 8);
+  assert(publishDataSize(4, ContentType::TEXT) == 4);
+  // 12288 raw bytes is exactly 16384 after base64: the largest binary event.
+  assert(publishDataSize(12288, ContentType::BINARY) == 16384);
+  assert(publishDataSize(12289, ContentType::BINARY) > 16384);
+
+  assert(std::string(variableTypeName(ValueType::Bool)) == "bool");
+  assert(std::string(variableTypeName(ValueType::Int)) == "int");
+  assert(std::string(variableTypeName(ValueType::Double)) == "double");
+  assert(std::string(variableTypeName(ValueType::String)) == "string");
+  assert(std::string(variableTypeName(ValueType::Null)).empty());
+  assert(jsonValueSize(DeviceValue("abc")) == 5);
+  assert(jsonValueSize(DeviceValue(1234)) == 4);
+  assert(jsonValueSize(DeviceValue(std::string(1022, 'x'))) == 1024);
+
+  {
+    JsonDocument doc;
+    assert(!deserializeJson(doc, mergeJsonObjects(R"({"a":1,"b":{"c":2}})", R"({"b":3,"d":"x"})")));
+    assert(doc["a"].as<int>() == 1 && doc["b"].as<int>() == 3 && str(doc["d"]) == "x");
+  }
+  assert(mergeJsonObjects("", R"({"a":1})") == R"({"a":1})");
+  assert(mergeJsonObjects("[]", R"({"a":1})").empty());
+  assert(mergeJsonObjects("{}", "5").empty());
+  size_t size = 0;
+  assert(jsonObjectSize(R"({ "a" : 1 })", size) && size == 7);
+  assert(!jsonObjectSize("[1]", size));
+
+  assert(wifiSignalStrength(-62) == 76);
+  assert(wifiSignalQuality(-62) == 80);
+  assert(wifiSignalStrength(-40) == 100 && wifiSignalQuality(-40) == 100);
+  assert(wifiSignalStrength(-110) == 0 && wifiSignalQuality(-110) == 0);
+  pass("testHelpers");
+}
+
+void testTokenBucket() {
+  TokenBucket bucket;
+  bucket.reset(4, 1, 1000);
+  // A burst of 4, then refusals until a second has passed.
+  assert(bucket.take(1000));
+  assert(bucket.take(1000));
+  assert(bucket.take(1000));
+  assert(bucket.take(1000));
+  assert(!bucket.take(1000));
+  assert(!bucket.take(1999));
+  assert(bucket.take(2000));
+  assert(!bucket.take(2500));
+  // A long idle period refills to the burst, not beyond.
+  const uint32_t later = 60000;
+  for (int i = 0; i < 4; ++i) assert(bucket.take(later));
+  assert(!bucket.take(later));
+  // millis() wraparound.
+  TokenBucket wrap;
+  wrap.reset(1, 1, 0xFFFFFF00u);
+  assert(wrap.take(0xFFFFFF00u));
+  assert(!wrap.take(0xFFFFFFFFu));
+  assert(wrap.take(0x00000400u));
+  pass("testTokenBucket");
+}
+
 void testMatchEventPrefix() {
   assert(matchEventPrefix("", "anything/here"));
   assert(matchEventPrefix("*", "anything/here"));
@@ -357,6 +836,15 @@ int main() {
   testBuildOtaStatusFrame();
   testBuildOtaDownloadUrl();
   testMatchEventPrefix();
+  testParseConnectedExtended();
+  testParseNewServerFrames();
+  testBuildHelloExtended();
+  testBuildKeepaliveAndGoodbye();
+  testBuildVitalsFrame();
+  testBuildPublishExtended();
+  testBuildRequestFrames();
+  testHelpers();
+  testTokenBucket();
   std::cout << "All " << testsPassed << " test suites passed!\n";
   return 0;
 }

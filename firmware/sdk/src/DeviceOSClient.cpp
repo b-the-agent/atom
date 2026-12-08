@@ -1,10 +1,14 @@
 #include "DeviceOSClient.h"
 
 #include <algorithm>
+#include <cstring>
 
 #ifdef ESP32
+#include <driver/gpio.h>
+#include <esp_idf_version.h>
+#include <esp_sleep.h>
 #include <esp_system.h>
-#include <esp_timer.h>
+#include <soc/soc_caps.h>
 #endif
 #ifdef ESP8266
 #include <Ticker.h>
@@ -15,6 +19,15 @@ namespace deviceos {
 namespace {
 
 constexpr size_t kMaxWatches = 16;
+constexpr size_t kMaxPendingAcks = 8;
+constexpr uint32_t kPublishAckTimeoutMs = 20000;  // Particle's SEND_EVENT_ACK_TIMEOUT
+constexpr uint32_t kTimeSyncTimeoutMs = 10000;
+constexpr int kMinKeepaliveS = 5;
+constexpr int kMaxKeepaliveS = 3600;
+constexpr int kMaxEventTtlS = 16777215;
+constexpr const char* kReservedEventPrefix = "atom/";
+// Ledger names have no server limit in docs/protocol.md; match the other name limits.
+constexpr int kMaxNameBytes = 64;
 
 uint32_t randomWord() {
 #if defined(ESP32)
@@ -26,48 +39,15 @@ uint32_t randomWord() {
 #endif
 }
 
-String resetReason() {
-#if defined(ESP32)
-  switch (esp_reset_reason()) {
-    case ESP_RST_POWERON:
-      return "power_on";
-    case ESP_RST_EXT:
-      return "external";
-    case ESP_RST_SW:
-      return "software";
-    case ESP_RST_PANIC:
-      return "panic";
-    case ESP_RST_INT_WDT:
-      return "interrupt_watchdog";
-    case ESP_RST_TASK_WDT:
-      return "task_watchdog";
-    case ESP_RST_WDT:
-      return "watchdog";
-    case ESP_RST_DEEPSLEEP:
-      return "deep_sleep";
-    case ESP_RST_BROWNOUT:
-      return "brownout";
-    case ESP_RST_SDIO:
-      return "sdio";
-    default:
-      return "unknown";
-  }
-#elif defined(ESP8266)
-  return ESP.getResetReason();
-#else
-  return "";
-#endif
+#ifdef ESP32
+// Light-sleep GPIO wakeup is level-triggered: RISING/ONHIGH wake on high, FALLING/ONLOW on low,
+// CHANGE on the opposite of the pin's level now.
+bool wakesOnHigh(int pin, int mode) {
+  if (mode == FALLING || mode == ONLOW) return false;
+  if (mode == CHANGE) return digitalRead(pin) == LOW;
+  return true;
 }
-
-uint32_t uptimeSeconds() {
-#if defined(ESP32)
-  return static_cast<uint32_t>(esp_timer_get_time() / 1000000);
-#elif defined(ESP8266)
-  return static_cast<uint32_t>(micros64() / 1000000);
-#else
-  return millis() / 1000;
 #endif
-}
 
 constexpr uint32_t kLedThreadPeriodMs = 10;
 
@@ -99,12 +79,51 @@ void startLedThread(const StatusDisplay& display) {
 
 }  // namespace
 
-DeviceOSClient::DeviceOSClient() = default;
+DeviceOSClient* DeviceOSClient::instance_ = nullptr;
+
+DeviceOSClient::DeviceOSClient() {
+  if (!instance_) {
+    instance_ = this;
+  }
+}
+
+DeviceOSClient::~DeviceOSClient() {
+  if (instance_ == this) {
+    instance_ = nullptr;
+  }
+}
+
+DeviceOSClient& DeviceOSClient::instance() {
+  if (!instance_) {
+    static DeviceOSClient fallback;
+  }
+  return *instance_;
+}
 
 void DeviceOSClient::begin(StatusDisplay& statusDisplay, const DeviceOSOptions& options) {
   options_ = options;
   LEDService::instance().begin(statusDisplay);
   startLedThread(statusDisplay);
+
+  safeMode_ = bootInfo().safeMode;
+  if (safeMode_) {
+    // The application's registrations are its code; safe mode must not run any of it.
+    variables_.clear();
+    directVariables_.clear();
+    functions_.clear();
+    subscriptions_.clear();
+    watches_.clear();
+    systemHandlers_.clear();
+    ledgers_.clear();
+    onConnectedCb_ = nullptr;
+    onDisconnectedCb_ = nullptr;
+    onOtaProgressCb_ = nullptr;
+    onSignalCb_ = nullptr;
+    powerVitalsCb_ = nullptr;
+    scopeEnabled_ = false;
+    updatesEnabled_ = true;
+    resetEnabled_ = true;
+  }
 
   if (wifi_) {
     delete wifi_;
@@ -136,6 +155,19 @@ void DeviceOSClient::begin(StatusDisplay& statusDisplay, const DeviceOSOptions& 
       options_.cliStream);
   trackWiFiTelemetry();
   showStatus();
+
+  if (safeMode_) {
+    if (options_.cliStream) {
+      options_.cliStream->println(
+          F("[DeviceOS] Safe mode: application paused; cloud, OTA and commands only. "
+            "Send the reset command to leave."));
+    }
+    telemetry_.log(LogLevel::Warn, "safe mode");
+    for (;;) {
+      loop();
+      delay(1);
+    }
+  }
 }
 
 void DeviceOSClient::loop() {
@@ -146,6 +178,7 @@ void DeviceOSClient::loop() {
   const uint32_t loopStartMs = millis();
   if (lastLoopMs_ != 0) {
     loopMaxMs_ = std::max(loopMaxMs_, loopStartMs - lastLoopMs_);
+    vitalsLoopMaxMs_ = std::max(vitalsLoopMaxMs_, loopStartMs - lastLoopMs_);
   }
   lastLoopMs_ = loopStartMs;
   showStatus();
@@ -164,15 +197,20 @@ void DeviceOSClient::loop() {
 
   wifi_->loop();
   trackWiFiTelemetry();
+  trackSystemState();
 
   if (otaRebootAtMs_ != 0 && static_cast<int32_t>(millis() - otaRebootAtMs_) >= 0) {
     otaRebootAtMs_ = 0;
-#ifdef ESP32
-    ESP.restart();
-#else
-    wifi_->reboot();
-#endif
-    return;
+    restartWith(particle::RESET_REASON_UPDATE, 0, false, "ota");
+  }
+
+  if (pendingReset_ != PendingReset::None && (resetEnabled_ || safeMode_)) {
+    runPendingReset();
+  }
+
+  if (setupRequested_) {
+    setupRequested_ = false;
+    startSetupPortal();
   }
 
   if (wifi_->isPortalActive() || !wifi_->isWiFiConnected()) {
@@ -182,7 +220,7 @@ void DeviceOSClient::loop() {
     return;
   }
 
-  if (!wsStarted_ && otaRebootAtMs_ == 0) {
+  if (!wsStarted_ && autoConnect_ && otaRebootAtMs_ == 0) {
     startWebSocketIfReady();
   }
 
@@ -205,19 +243,186 @@ void DeviceOSClient::loop() {
     return;
   }
 
+  const uint32_t now = millis();
+  expirePendingAcks(now);
+  if (timeSyncPending_ && now - timeSyncSentMs_ >= kTimeSyncTimeoutMs) {
+    timeSyncPending_ = false;
+  }
+
   if (wsConnected_) {
-    const uint32_t now = millis();
     if (options_.variableSyncIntervalMs > 0 &&
         now - lastVarSyncMs_ >= options_.variableSyncIntervalMs) {
       lastVarSyncMs_ = now;
       syncVariables(false);
     }
-    if (options_.heartbeatIntervalMs > 0 &&
-        now - lastPingMs_ >= options_.heartbeatIntervalMs) {
+    const uint32_t pingMs = pingIntervalMs();
+    if (pingMs > 0 && now - lastPingMs_ >= pingMs) {
       lastPingMs_ = now;
-      sendRawFrame(buildPingFrame());
+      if (sendRawFrame(buildPingFrame())) {
+        awaitingPong_ = true;
+        pingSentMs_ = now;
+      }
+    }
+    if (vitalsPeriodS_ > 0 &&
+        now - lastVitalsMs_ >= static_cast<uint32_t>(vitalsPeriodS_) * 1000) {
+      sendVitals();
     }
   }
+}
+
+void DeviceOSClient::connect() {
+  autoConnect_ = true;
+}
+
+void DeviceOSClient::disconnect(const CloudDisconnectOptions& options) {
+  autoConnect_ = options.reconnect();
+  closeCloud(options.graceful() ? "user" : nullptr, 0, options.graceful() ? options.timeout() : 0);
+}
+
+String DeviceOSClient::deviceID() const {
+  if (!hasDeviceId_) {
+    return "";
+  }
+  return String(std::to_string(deviceId_).c_str());
+}
+
+bool DeviceOSClient::keepAlive(unsigned seconds) {
+  if (seconds < static_cast<unsigned>(kMinKeepaliveS) ||
+      seconds > static_cast<unsigned>(kMaxKeepaliveS)) {
+    return false;
+  }
+  userKeepaliveS_ = static_cast<int>(seconds);
+  if (wsConnected_) {
+    return sendRawFrame(buildKeepaliveFrame(userKeepaliveS_));
+  }
+  return true;
+}
+
+int DeviceOSClient::getKeepAlive() const {
+  return static_cast<int>(pingIntervalMs() / 1000);
+}
+
+uint32_t DeviceOSClient::pingIntervalMs() const {
+  if (userKeepaliveS_ > 0) return static_cast<uint32_t>(userKeepaliveS_) * 1000;
+  if (serverKeepaliveS_ > 0) return static_cast<uint32_t>(serverKeepaliveS_) * 1000;
+  return options_.heartbeatIntervalMs;
+}
+
+int DeviceOSClient::publishVitals(int periodSeconds) {
+  if (periodSeconds >= 0) {
+    vitalsPeriodS_ = periodSeconds;
+  }
+  if (!wsConnected_) {
+    return particle::SYSTEM_ERROR_INVALID_STATE;
+  }
+  sendVitals();
+  return particle::SYSTEM_ERROR_NONE;
+}
+
+bool DeviceOSClient::syncTime() {
+  if (!wsConnected_) {
+    return false;
+  }
+  timeRequestId_ = "t" + std::to_string(++nextId_);
+  if (!sendRawFrame(buildTimeSyncFrame(timeRequestId_))) {
+    return false;
+  }
+  timeSyncPending_ = true;
+  timeSyncSentMs_ = millis();
+  return true;
+}
+
+Ledger DeviceOSClient::ledger(const char* name) {
+  if (!name || !*name || std::strlen(name) > static_cast<size_t>(kMaxNameBytes)) {
+    return Ledger();
+  }
+  const std::string key(name);
+  if (ledgers_.find(key) == ledgers_.end()) {
+    ledgers_[key] = LedgerState();
+    if (wsConnected_) {
+      sendRawFrame(buildLedgerGetFrame(key));
+    }
+  }
+  return Ledger(this, key);
+}
+
+DeviceOSClient::LedgerState* DeviceOSClient::findLedger(const std::string& name) {
+  const auto it = ledgers_.find(name);
+  return it == ledgers_.end() ? nullptr : &it->second;
+}
+
+bool DeviceOSClient::ledgerSet(
+    const std::string& name,
+    const String& json,
+    Ledger::SetMode mode,
+    Ledger::AckCallback onAck) {
+  LedgerState* state = findLedger(name);
+  if (!state) return false;
+  const std::string patch(json.c_str());
+  size_t size = 0;
+  if (!jsonObjectSize(patch, size) || size > static_cast<size_t>(limits_.maxLedgerData)) {
+    return false;
+  }
+  const std::string compact = mergeJsonObjects("", patch);
+  const std::string merged =
+      mode == Ledger::MERGE ? mergeJsonObjects(state->data, compact) : compact;
+  if (merged.empty() || merged.size() > static_cast<size_t>(limits_.maxLedgerData)) {
+    return false;
+  }
+  state->data = merged;
+  if (state->hasPending && mode == Ledger::MERGE) {
+    state->pending = mergeJsonObjects(state->pending, compact);
+  } else {
+    state->pending = compact;
+    state->pendingMode = mode;
+  }
+  state->hasPending = true;
+  state->onAck = std::move(onAck);
+  flushLedger(name, *state);
+  return true;
+}
+
+void DeviceOSClient::flushLedger(const std::string& name, LedgerState& state) {
+  if (!state.hasPending || !wsConnected_) return;
+  state.requestId = "l" + std::to_string(++nextId_);
+  const std::string frame = buildLedgerSetFrame(
+      name, state.pending, state.pendingMode == Ledger::MERGE ? "merge" : "replace",
+      state.requestId);
+  if (!frame.empty() && sendRawFrame(frame)) {
+    state.hasPending = false;
+    state.pending.clear();
+  }
+}
+
+String Ledger::get() const {
+  if (!client_) return "{}";
+  const DeviceOSClient::LedgerState* state = client_->findLedger(name_);
+  return state ? String(state->data.c_str()) : String("{}");
+}
+
+bool Ledger::set(const String& json, SetMode mode, AckCallback onAck) {
+  return client_ && client_->ledgerSet(name_, json, mode, std::move(onAck));
+}
+
+void Ledger::onSync(SyncCallback cb) {
+  if (!client_) return;
+  DeviceOSClient::LedgerState* state = client_->findLedger(name_);
+  if (state) state->onSync = std::move(cb);
+}
+
+int64_t Ledger::lastSynced() const {
+  const DeviceOSClient::LedgerState* state = client_ ? client_->findLedger(name_) : nullptr;
+  return state ? state->lastSyncedMs : 0;
+}
+
+String Ledger::scope() const {
+  const DeviceOSClient::LedgerState* state = client_ ? client_->findLedger(name_) : nullptr;
+  return state ? String(state->scope.c_str()) : String();
+}
+
+String Ledger::updatedAt() const {
+  const DeviceOSClient::LedgerState* state = client_ ? client_->findLedger(name_) : nullptr;
+  return state ? String(state->updatedAt.c_str()) : String();
 }
 
 bool DeviceOSClient::variable(const String& key, int* ptr) {
@@ -246,7 +451,7 @@ bool DeviceOSClient::variable(const String& key, String* ptr) {
 }
 
 bool DeviceOSClient::variable(const String& key, VariableGetter getter) {
-  if (!getter || key.length() == 0) return false;
+  if (!getter || !nameFits(key, limits_.maxVariableName)) return false;
   VariableBinding binding;
   binding.getter = std::move(getter);
   variables_[std::string(key.c_str())] = std::move(binding);
@@ -254,7 +459,10 @@ bool DeviceOSClient::variable(const String& key, VariableGetter getter) {
 }
 
 bool DeviceOSClient::setVariable(const String& key, const DeviceValue& value) {
-  if (key.length() == 0) return false;
+  if (!nameFits(key, limits_.maxVariableName) ||
+      jsonValueSize(value) > static_cast<size_t>(limits_.maxVariableValue)) {
+    return false;
+  }
   const std::string k(key.c_str());
   directVariables_[k] = value;
 
@@ -272,9 +480,13 @@ bool DeviceOSClient::setVariable(const String& key, const DeviceValue& value) {
 }
 
 bool DeviceOSClient::function(const String& name, FunctionHandler handler) {
-  if (!handler || name.length() == 0) return false;
+  if (!handler || !nameFits(name, limits_.maxFunctionName)) return false;
   functions_[std::string(name.c_str())] = std::move(handler);
   return true;
+}
+
+bool DeviceOSClient::nameFits(const String& name, int limit) const {
+  return name.length() > 0 && name.length() <= static_cast<unsigned>(limit);
 }
 
 bool DeviceOSClient::publish(
@@ -282,18 +494,181 @@ bool DeviceOSClient::publish(
     const String& data,
     const String& fleet,
     bool isPrivate) {
-  if (!wsConnected_ || name.length() == 0) {
+  PublishFrame frame;
+  frame.name = name.c_str();
+  frame.data = data.c_str();
+  frame.fleet = fleet.c_str();
+  return publishEvent(frame, isPrivate ? particle::PRIVATE : PublishFlags(), nullptr);
+}
+
+bool DeviceOSClient::publish(const String& name, PublishFlags flags, PublishAckCallback onAck) {
+  PublishFrame frame;
+  frame.name = name.c_str();
+  return publishEvent(frame, flags, std::move(onAck));
+}
+
+bool DeviceOSClient::publish(
+    const String& name,
+    const String& data,
+    PublishFlags flags,
+    PublishAckCallback onAck) {
+  PublishFrame frame;
+  frame.name = name.c_str();
+  frame.data = data.c_str();
+  return publishEvent(frame, flags, std::move(onAck));
+}
+
+bool DeviceOSClient::publish(
+    const String& name,
+    const String& data,
+    int ttl,
+    PublishFlags flags,
+    PublishAckCallback onAck) {
+  if (ttl > kMaxEventTtlS) {
     return false;
   }
-  const std::string effectiveFleet =
-      fleet.length() > 0 ? std::string(fleet.c_str())
-                         : (wifi_ ? std::string(wifi_->config().fleet.c_str()) : std::string());
+  PublishFrame frame;
+  frame.name = name.c_str();
+  frame.data = data.c_str();
+  frame.ttl = ttl;
+  return publishEvent(frame, flags, std::move(onAck));
+}
 
-  return sendRawFrame(buildPublishFrame(
-      std::string(name.c_str()),
-      std::string(data.c_str()),
-      effectiveFleet,
-      isPrivate));
+bool DeviceOSClient::publish(
+    const String& name,
+    const String& data,
+    ContentType type,
+    PublishFlags flags,
+    PublishAckCallback onAck) {
+  PublishFrame frame;
+  frame.name = name.c_str();
+  frame.data = data.c_str();
+  frame.contentType = type;
+  return publishEvent(frame, flags, std::move(onAck));
+}
+
+bool DeviceOSClient::publish(
+    const String& name,
+    const uint8_t* data,
+    size_t size,
+    ContentType type,
+    PublishFlags flags,
+    PublishAckCallback onAck) {
+  if (!data && size > 0) {
+    return false;
+  }
+  PublishFrame frame;
+  frame.name = name.c_str();
+  if (size > 0) {
+    frame.data.assign(reinterpret_cast<const char*>(data), size);
+  }
+  frame.contentType = type;
+  return publishEvent(frame, flags, std::move(onAck));
+}
+
+bool DeviceOSClient::publish(
+    const String& name,
+    const char* data,
+    size_t size,
+    ContentType type,
+    PublishFlags flags,
+    PublishAckCallback onAck) {
+  return publish(name, reinterpret_cast<const uint8_t*>(data), size, type, flags, std::move(onAck));
+}
+
+bool DeviceOSClient::publishEvent(
+    PublishFrame& frame,
+    PublishFlags flags,
+    PublishAckCallback onAck) {
+  if (!wsConnected_ || frame.name.empty() ||
+      frame.name.size() > static_cast<size_t>(limits_.maxEventName) ||
+      frame.name.compare(0, std::strlen(kReservedEventPrefix), kReservedEventPrefix) == 0 ||
+      publishDataSize(frame.data.size(), frame.contentType) >
+          static_cast<size_t>(limits_.maxEventData)) {
+    return false;
+  }
+  const bool withAck = flags.has(particle::WITH_ACK) || onAck;
+  if (withAck && pendingAcks_.size() >= kMaxPendingAcks) {
+    return false;
+  }
+  const uint32_t now = millis();
+  if (!publishBucket_.take(now)) {
+    ++publishesRateLimited_;
+    return false;
+  }
+
+  if (frame.fleet.empty() && wifi_) {
+    frame.fleet = wifi_->config().fleet.c_str();
+  }
+  frame.isPrivate = flags.has(particle::PRIVATE);
+  if (withAck) {
+    frame.ackId = "p" + std::to_string(++nextId_);
+  }
+  if (!sendRawFrame(buildPublishFrame(frame))) {
+    return false;
+  }
+  ++publishesSent_;
+  if (withAck) {
+    pendingAcks_.push_back(PendingAck{frame.ackId, now, std::move(onAck)});
+  }
+  return true;
+}
+
+void DeviceOSClient::handlePublishAck(const AckFrame& ack) {
+  for (auto it = pendingAcks_.begin(); it != pendingAcks_.end(); ++it) {
+    if (it->id == ack.id) {
+      PublishAckCallback cb = std::move(it->callback);
+      pendingAcks_.erase(it);
+      if (cb) cb(ack.ok, String(ack.error.c_str()));
+      return;
+    }
+  }
+}
+
+void DeviceOSClient::expirePendingAcks(uint32_t now) {
+  while (!pendingAcks_.empty() && now - pendingAcks_.front().sentMs >= kPublishAckTimeoutMs) {
+    PublishAckCallback cb = std::move(pendingAcks_.front().callback);
+    pendingAcks_.erase(pendingAcks_.begin());
+    if (cb) cb(false, "timeout");
+  }
+}
+
+void DeviceOSClient::failPendingAcks(const char* error) {
+  std::vector<PendingAck> failed;
+  failed.swap(pendingAcks_);
+  for (PendingAck& ack : failed) {
+    if (ack.callback) ack.callback(false, error);
+  }
+}
+
+bool DeviceOSClient::subscribe(
+    const String& prefix,
+    SimpleEventHandler handler,
+    const String& fleet) {
+  if (!handler) return false;
+  return subscribe(
+      prefix,
+      [handler](const DeviceEvent& ev) { handler(ev.name.c_str(), ev.data.c_str()); },
+      fleet);
+}
+
+bool DeviceOSClient::subscribe(
+    const String& prefix,
+    TypedEventHandler handler,
+    const String& fleet) {
+  if (!handler) return false;
+  return subscribe(
+      prefix,
+      [handler](const DeviceEvent& ev) {
+        const ContentType type = contentTypeFromMime(ev.contentType);
+        std::string decoded;
+        if (contentTypeIsBinary(type) && base64Decode(ev.data, decoded)) {
+          handler(ev.name.c_str(), decoded.c_str(), decoded.size(), type);
+        } else {
+          handler(ev.name.c_str(), ev.data.c_str(), ev.data.size(), type);
+        }
+      },
+      fleet);
 }
 
 bool DeviceOSClient::subscribe(const String& prefix, EventCallback callback, const String& fleet) {
@@ -427,6 +802,8 @@ void DeviceOSClient::startWebSocketIfReady() {
   serverHost_ = parsed.host;
   serverPort_ = parsed.port;
   serverTls_ = parsed.ssl;
+  ++cloudAttempts_;
+  setCloudStatus(particle::cloud_status_connecting);
   startCloudConnectSpan();
 }
 
@@ -435,16 +812,21 @@ void DeviceOSClient::stopWebSocket() {
   ws_.disconnect();
   wsStarted_ = false;
   flushing_ = false;
+  awaitingPong_ = false;
+  timeSyncPending_ = false;
   if (cloudSpan_.active()) {
     cloudSpan_.fail("connection stopped").end();
   }
   if (wsConnected_) {
     wsConnected_ = false;
+    ++cloudDisconnects_;
     telemetry_.log(LogLevel::Warn, "cloud disconnected");
+    failPendingAcks("disconnected");
     if (onDisconnectedCb_) {
       onDisconnectedCb_();
     }
   }
+  setCloudStatus(particle::cloud_status_disconnected);
 }
 
 void DeviceOSClient::handleWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
@@ -453,6 +835,9 @@ void DeviceOSClient::handleWebSocketEvent(WStype_t type, uint8_t* payload, size_
       wsConnected_ = true;
       lastVarSyncMs_ = millis();
       lastPingMs_ = millis();
+      awaitingPong_ = false;
+      limits_ = ServerLimits();
+      publishBucket_.reset(limits_.publishBurst, limits_.publishPerSecond, millis());
       if (options_.cliStream) {
         options_.cliStream->println(F("[DeviceOS] Cloud WebSocket connected."));
       }
@@ -463,6 +848,7 @@ void DeviceOSClient::handleWebSocketEvent(WStype_t type, uint8_t* payload, size_
         pendingOtaStatus_.clear();
       }
       flushing_ = true;
+      setCloudStatus(particle::cloud_status_connected);
       if (onConnectedCb_) {
         onConnectedCb_();
       }
@@ -472,9 +858,16 @@ void DeviceOSClient::handleWebSocketEvent(WStype_t type, uint8_t* payload, size_
       if (wsConnected_) {
         wsConnected_ = false;
         flushing_ = false;
+        awaitingPong_ = false;
+        timeSyncPending_ = false;
+        ++cloudDisconnects_;
+        ++cloudAttempts_;
         telemetry_.log(LogLevel::Warn, "cloud disconnected");
+        failPendingAcks("disconnected");
+        setCloudStatus(particle::cloud_status_disconnected);
         // The WebSocket library reconnects on its own; time that as a new cloud.connect.
         startCloudConnectSpan();
+        setCloudStatus(particle::cloud_status_connecting);
         if (options_.cliStream) {
           options_.cliStream->println(F("[DeviceOS] Cloud WebSocket disconnected."));
         }
@@ -500,9 +893,49 @@ void DeviceOSClient::handleIncomingText(const std::string& text) {
   if (!parseIncomingFrame(text, frame)) {
     return;
   }
+  // While closing, only publish acks matter; anything else could re-enter the close.
+  if (closing_ && frame.type != IncomingFrameType::PublishAck) {
+    return;
+  }
 
   switch (frame.type) {
     case IncomingFrameType::Connected:
+      handleConnectedFrame(frame);
+      break;
+
+    case IncomingFrameType::VariableGet:
+      handleVariableGet(frame.request);
+      break;
+
+    case IncomingFrameType::DeviceSignal:
+      setSignal(frame.signal);
+      break;
+
+    case IncomingFrameType::DeviceCommand:
+      handleCommand(frame.request.requestId, frame.request.key);
+      break;
+
+    case IncomingFrameType::Time:
+      handleTime(frame.request);
+      break;
+
+    case IncomingFrameType::LedgerSync:
+      handleLedgerSync(frame.ledger);
+      break;
+
+    case IncomingFrameType::LedgerAck:
+      handleLedgerAck(frame.ack);
+      break;
+
+    case IncomingFrameType::PublishAck:
+      handlePublishAck(frame.ack);
+      break;
+
+    case IncomingFrameType::Pong:
+      if (awaitingPong_) {
+        awaitingPong_ = false;
+        roundTripMs_ = static_cast<int32_t>(millis() - pingSentMs_);
+      }
       break;
 
     case IncomingFrameType::Event:
@@ -541,20 +974,7 @@ void DeviceOSClient::handleIncomingText(const std::string& text) {
       break;
 
     case IncomingFrameType::OtaUpdate:
-      if (!options_.enableOta) {
-        startOtaSpan(frame.otaUpdate).fail("OTA disabled on device");
-        sendRawFrame(buildOtaStatusFrame(
-            frame.otaUpdate.deploymentId, "failed", 0, "OTA disabled on device"));
-        break;
-      }
-      if (otaInProgress_ || hasPendingOta_ || otaRebootAtMs_ != 0) {
-        startOtaSpan(frame.otaUpdate).fail("OTA already in progress");
-        sendRawFrame(buildOtaStatusFrame(
-            frame.otaUpdate.deploymentId, "failed", 0, "OTA already in progress"));
-        break;
-      }
-      pendingOta_ = frame.otaUpdate;
-      hasPendingOta_ = true;
+      handleOtaUpdate(frame.otaUpdate);
       break;
 
     case IncomingFrameType::InfoRequest:
@@ -562,9 +982,218 @@ void DeviceOSClient::handleIncomingText(const std::string& text) {
       break;
 
     case IncomingFrameType::Presence:
-    case IncomingFrameType::Pong:
     case IncomingFrameType::Unknown:
       break;
+  }
+}
+
+void DeviceOSClient::handleConnectedFrame(const IncomingFrame& frame) {
+  if (frame.hasDeviceId) {
+    hasDeviceId_ = true;
+    deviceId_ = frame.deviceId;
+  }
+  if (frame.hasLimits) {
+    limits_ = frame.limits;
+    publishBucket_.reset(limits_.publishBurst, limits_.publishPerSecond, millis());
+  }
+  if (frame.keepaliveS > 0) {
+    serverKeepaliveS_ = frame.keepaliveS;
+  }
+  // Particle syncs time on every connect; the connected frame carries the server clock.
+  if (frame.serverTimeMs > 0 && setSystemClockMs(frame.serverTimeMs)) {
+    timeSyncedLastMs_ = millis();
+    timeSyncedUnixMs_ = frame.serverTimeMs;
+    fireSystemEvent(particle::time_changed, particle::time_changed_sync);
+  }
+}
+
+void DeviceOSClient::handleVariableGet(const RequestFrame& request) {
+  DeviceValue value;
+  const auto bound = variables_.find(request.key);
+  if (bound != variables_.end()) {
+    value = bound->second.getter();
+  } else {
+    const auto direct = directVariables_.find(request.key);
+    if (direct == directVariables_.end()) {
+      sendRawFrame(buildVariableValueFrame(request.requestId, request.key, value,
+                                           "unknown variable: " + request.key));
+      return;
+    }
+    value = direct->second;
+  }
+  if (jsonValueSize(value) > static_cast<size_t>(limits_.maxVariableValue)) {
+    sendRawFrame(buildVariableValueFrame(request.requestId, request.key, value,
+                                         "value exceeds max_variable_value"));
+    return;
+  }
+  sendRawFrame(buildVariableValueFrame(request.requestId, request.key, value));
+}
+
+void DeviceOSClient::handleOtaUpdate(const OtaUpdate& ota) {
+  if (!options_.enableOta) {
+    startOtaSpan(ota).fail("OTA disabled on device");
+    sendRawFrame(buildOtaStatusFrame(ota.deploymentId, "failed", 0, "OTA disabled on device"));
+    return;
+  }
+  if (otaInProgress_ || hasPendingOta_ || otaRebootAtMs_ != 0) {
+    startOtaSpan(ota).fail("OTA already in progress");
+    sendRawFrame(buildOtaStatusFrame(ota.deploymentId, "failed", 0, "OTA already in progress"));
+    return;
+  }
+  updatesForced_ = ota.force;
+  if (!updatesEnabled_ && !ota.force && !safeMode_) {
+    deferredOta_ = ota;
+    hasDeferredOta_ = true;
+    sendRawFrame(buildOtaStatusFrame(ota.deploymentId, "deferred", 0));
+    fireSystemEvent(particle::firmware_update_pending, 0);
+    return;
+  }
+  hasDeferredOta_ = false;
+  pendingOta_ = ota;
+  hasPendingOta_ = true;
+}
+
+void DeviceOSClient::enableUpdates() {
+  updatesEnabled_ = true;
+  if (hasDeferredOta_ && !otaInProgress_ && !hasPendingOta_) {
+    pendingOta_ = deferredOta_;
+    hasPendingOta_ = true;
+    hasDeferredOta_ = false;
+  }
+}
+
+particle::UpdateStatus DeviceOSClient::updateStatus() const {
+  if (otaInProgress_ || hasPendingOta_ || otaRebootAtMs_ != 0) {
+    return particle::UpdateStatus::IN_PROGRESS;
+  }
+  if (hasDeferredOta_) {
+    return particle::UpdateStatus::PENDING;
+  }
+  return wsConnected_ ? particle::UpdateStatus::NOT_AVAILABLE : particle::UpdateStatus::UNKNOWN;
+}
+
+void DeviceOSClient::handleCommand(const std::string& commandId, const std::string& command) {
+  const auto reply = [&](const char* status, const std::string& error = "") {
+    sendRawFrame(buildCommandResultFrame(commandId, command, status, error));
+  };
+
+  PendingReset kind = PendingReset::None;
+  if (command == "vitals") {
+    sendVitals();
+    reply("done");
+    return;
+  } else if (command == "setup") {
+#ifdef ESP32
+    setupRequested_ = true;
+    reply("done");
+#else
+    // Elsewhere the portal is not implemented; opening it would only take the device offline.
+    reply("unsupported", "the setup portal is not available on this chip");
+#endif
+    return;
+  } else if (command == "reset") {
+    kind = PendingReset::Reset;
+  } else if (command == "safe_mode") {
+    kind = PendingReset::SafeMode;
+  } else if (command == "factory_reset") {
+    kind = PendingReset::FactoryReset;
+  } else {
+    reply("unsupported", "unknown command");
+    return;
+  }
+
+  // A later command replaces an earlier one that is still waiting.
+  if (!pendingResetCommandId_.empty() && pendingResetCommandId_ != commandId) {
+    sendRawFrame(buildCommandResultFrame(
+        pendingResetCommandId_, pendingResetCommand_, "failed", "replaced by a later command"));
+  }
+  pendingResetCommandId_ = commandId;
+  pendingResetCommand_ = command;
+  requestReset(kind);
+  if (!resetEnabled_ && !safeMode_) {
+    reply("deferred", "resets are disabled on the device");
+  }
+}
+
+void DeviceOSClient::requestReset(PendingReset kind) {
+  // A later command replaces an earlier one; the reset itself runs from loop().
+  const bool wasPending = pendingReset_ != PendingReset::None;
+  pendingReset_ = kind;
+  if (!resetEnabled_ && !safeMode_ && !wasPending) {
+    fireSystemEvent(particle::reset_pending, 0);
+  }
+}
+
+void DeviceOSClient::runPendingReset() {
+  const PendingReset kind = pendingReset_;
+  pendingReset_ = PendingReset::None;
+  if (!pendingResetCommandId_.empty()) {
+    // Sent ahead of the goodbye, so it reaches the cloud before the restart.
+    sendRawFrame(buildCommandResultFrame(pendingResetCommandId_, pendingResetCommand_, "done"));
+    pendingResetCommandId_.clear();
+    pendingResetCommand_.clear();
+  }
+  switch (kind) {
+    case PendingReset::Reset:
+      restartWith(particle::RESET_REASON_USER, 0, false, "reset");
+    case PendingReset::SafeMode:
+      enterSafeMode();
+      return;
+    case PendingReset::FactoryReset:
+      factoryReset();
+      return;
+    case PendingReset::OtaReboot:
+      restartWith(particle::RESET_REASON_UPDATE, 0, false, "ota");
+    case PendingReset::None:
+      return;
+  }
+}
+
+void DeviceOSClient::handleTime(const RequestFrame& time) {
+  if (!time.requestId.empty() && time.requestId != timeRequestId_) {
+    return;
+  }
+  // Half the round trip approximates the time the reply spent in flight.
+  const uint32_t now = millis();
+  const int64_t unixMs =
+      time.unixMs + (timeSyncPending_ ? static_cast<int64_t>(now - timeSyncSentMs_) / 2 : 0);
+  timeSyncPending_ = false;
+  if (!setSystemClockMs(unixMs)) {
+    return;
+  }
+  timeSyncedLastMs_ = now;
+  timeSyncedUnixMs_ = unixMs;
+  fireSystemEvent(particle::time_changed, particle::time_changed_sync);
+}
+
+void DeviceOSClient::handleLedgerSync(const LedgerSyncFrame& sync) {
+  LedgerState* state = findLedger(sync.name);
+  if (!state) {
+    return;  // only ledgers the application asked for are kept in RAM
+  }
+  // Unsent local writes are newer than what the cloud has.
+  if (!state->hasPending) {
+    state->data = sync.data;
+  }
+  state->scope = sync.scope;
+  state->updatedAt = sync.updatedAt;
+  state->lastSyncedMs = systemClockMs();
+  if (state->onSync) {
+    Ledger::SyncCallback cb = state->onSync;
+    cb(Ledger(this, sync.name));
+  }
+}
+
+void DeviceOSClient::handleLedgerAck(const AckFrame& ack) {
+  LedgerState* state = findLedger(ack.name);
+  if (!state || state->requestId != ack.id) {
+    return;
+  }
+  state->requestId.clear();
+  if (state->onAck) {
+    Ledger::AckCallback cb = std::move(state->onAck);
+    state->onAck = nullptr;
+    cb(ack.ok, String(ack.error.c_str()));
   }
 }
 
@@ -587,10 +1216,21 @@ void DeviceOSClient::runPendingOta(const OtaUpdate& ota) {
   stopWebSocket();
 #endif
 
+  otaBeginFired_ = false;
   auto progressCb = [this](const OtaProgress& p) {
     const std::string frame = buildOtaStatusFrame(p.deploymentId, p.status, p.progress, p.error);
     if (!sendRawFrame(frame) && p.status == "failed") {
       pendingOtaStatus_ = frame;
+    }
+    if (p.status == "downloading") {
+      fireSystemEvent(
+          particle::firmware_update,
+          otaBeginFired_ ? particle::firmware_update_progress : particle::firmware_update_begin);
+      otaBeginFired_ = true;
+    } else if (p.status == "rebooting") {
+      fireSystemEvent(particle::firmware_update, particle::firmware_update_complete);
+    } else if (p.status == "failed") {
+      fireSystemEvent(particle::firmware_update, particle::firmware_update_failed);
     }
     if (onOtaProgressCb_) {
       onOtaProgressCb_(p);
@@ -614,6 +1254,10 @@ void DeviceOSClient::runPendingOta(const OtaUpdate& ota) {
   span.end();
 
   if (res.ok) {
+    if (!resetEnabled_ && !ota.force && !safeMode_) {
+      requestReset(PendingReset::OtaReboot);
+      return;
+    }
     // Allow loop() to pump WebSocket traffic briefly so the "rebooting" frame flushes
     // over TCP before calling ESP.restart().
     otaRebootAtMs_ = millis() + 500;
@@ -623,35 +1267,55 @@ void DeviceOSClient::runPendingOta(const OtaUpdate& ota) {
 }
 
 void DeviceOSClient::sendHelloAndResubscribe() {
-  std::map<std::string, DeviceValue> snapshot = directVariables_;
+  HelloFrame hello;
+  hello.firmwareVersion = options_.firmwareVersion.c_str();
+  hello.variables = directVariables_;
   for (auto& kv : variables_) {
     const DeviceValue current = kv.second.getter();
     kv.second.lastSent = current;
     kv.second.hasLastSent = true;
-    snapshot[kv.first] = current;
+    hello.variables[kv.first] = current;
   }
 
-  std::vector<std::string> fnNames;
-  fnNames.reserve(functions_.size());
+  hello.functions.reserve(functions_.size());
   for (const auto& kv : functions_) {
-    fnNames.push_back(kv.first);
+    hello.functions.push_back(kv.first);
   }
 
-  sendRawFrame(buildHelloFrame(
-      snapshot,
-      fnNames,
-      std::string(options_.firmwareVersion.c_str()),
-      collectInfo(false)));
+  hello.info = collectInfo(false);
+  hello.system = systemDescription();
+  if (wifi_ && wifi_->config().deviceName.length() > 0) {
+    hello.system["device_name"] = DeviceValue(wifi_->config().deviceName.c_str());
+  }
+  if (!helloSentSinceBoot_) {
+    hello.resetReason = bootInfo().wireReason;
+    hello.resetReasonData = bootInfo().data;
+  }
+  hello.safeMode = safeMode_;
+  if (sendRawFrame(buildHelloFrame(hello))) {
+    helloSentSinceBoot_ = true;
+  }
+
+  if (userKeepaliveS_ > 0) {
+    sendRawFrame(buildKeepaliveFrame(userKeepaliveS_));
+  }
 
   for (const auto& sub : subscriptions_) {
     sendRawFrame(buildSubscribeFrame(sub.prefix, sub.fleet));
   }
+
+  for (auto& kv : ledgers_) {
+    sendRawFrame(buildLedgerGetFrame(kv.first));
+    flushLedger(kv.first, kv.second);
+  }
+
+  sendVitals();
 }
 
 std::map<std::string, DeviceValue> DeviceOSClient::collectInfo(bool withVitals) {
   std::map<std::string, DeviceValue> info;
-  const String reason = resetReason();
-  if (reason.length() > 0) info["reset_reason"] = DeviceValue(reason.c_str());
+  const std::string& reason = bootInfo().wireReason;
+  if (!reason.empty()) info["reset_reason"] = DeviceValue(reason.c_str());
 #if defined(ESP32)
   info["chip"] = DeviceValue(ESP.getChipModel());
   info["chip_revision"] = DeviceValue(static_cast<int>(ESP.getChipRevision()));
@@ -683,7 +1347,7 @@ std::map<std::string, DeviceValue> DeviceOSClient::collectInfo(bool withVitals) 
     if (wifi_ && wifi_->isWiFiConnected()) {
       info["rssi"] = DeviceValue(static_cast<int>(wifi_->rssi()));
     }
-    info["uptime_s"] = DeviceValue(uptimeSeconds());
+    info["uptime_s"] = DeviceValue(systemUptimeSeconds());
   }
   return info;
 }
@@ -696,9 +1360,332 @@ void DeviceOSClient::syncVariables(bool forceAll) {
     if (forceAll || !kv.second.hasLastSent || current != kv.second.lastSent) {
       kv.second.lastSent = current;
       kv.second.hasLastSent = true;
+      // The server rejects oversized values; variable.get reports the error instead.
+      if (current.type == ValueType::String &&
+          jsonValueSize(current) > static_cast<size_t>(limits_.maxVariableValue)) {
+        continue;
+      }
       sendRawFrame(buildVariableSetFrame(kv.first, current));
     }
   }
+}
+
+void DeviceOSClient::sendVitals() {
+  lastVitalsMs_ = millis();
+  if (!wsConnected_) return;
+
+  DeviceVitals v;
+  v.uptime = systemUptimeSeconds();
+  v.memoryFree = systemFreeMemory();
+  const uint32_t total = systemTotalMemory();
+  if (total > 0) {
+    v.memoryTotal = total;
+    v.memoryUsed = total > v.memoryFree ? total - v.memoryFree : 0;
+  }
+  v.resetReason = bootInfo().wireReason;
+  v.loopMaxMs = vitalsLoopMaxMs_;
+  vitalsLoopMaxMs_ = 0;
+
+  const bool wifiUp = wifi_ && wifi_->isWiFiConnected();
+  v.networkStatus = wifiUp ? "connected" : "disconnected";
+  v.networkAttempts = wifi_ ? wifi_->connectAttempts() : 0;
+  v.networkDisconnects = wifiDisconnects_;
+#ifdef DEVICEOS_HAS_WIFI
+  if (wifiUp) {
+    v.hasSignal = true;
+    v.rssi = WiFi.RSSI();
+    v.signalStrength = wifiSignalStrength(v.rssi);
+    v.signalQuality = wifiSignalQuality(v.rssi);
+    v.ip = WiFi.localIP().toString().c_str();
+    v.gateway = WiFi.gatewayIP().toString().c_str();
+    v.ssid = WiFi.SSID().c_str();
+  }
+#endif
+
+  v.cloudStatus = "connected";
+  v.cloudAttempts = cloudAttempts_;
+  v.cloudDisconnects = cloudDisconnects_;
+  v.roundTripMs = roundTripMs_;
+  v.publishesSent = publishesSent_;
+  v.publishesRateLimited = publishesRateLimited_;
+  if (powerVitalsCb_) {
+    powerVitalsCb_(v.power);
+  }
+  sendRawFrame(buildVitalsFrame(v));
+}
+
+// Particle's device.signal: the status LED cycles through the rainbow over everything else.
+class RainbowStatus : public LEDStatus {
+ public:
+  RainbowStatus() : LEDStatus(LED_PATTERN_CUSTOM, LED_PRIORITY_CRITICAL) {}
+
+ protected:
+  void update(uint32_t ticks) override {
+    hue_ = (hue_ + ticks) % kCycleMs;
+    const uint32_t sector = hue_ * 6 / kCycleMs;
+    const uint8_t rise = static_cast<uint8_t>((hue_ * 6 % kCycleMs) * 255 / kCycleMs);
+    const uint8_t fall = 255 - rise;
+    static const uint8_t kRgb[6][3] = {{2, 1, 0}, {3, 2, 0}, {0, 2, 1}, {0, 3, 2}, {1, 0, 2}, {2, 0, 3}};
+    // 0 = off, 1 = rising, 2 = full, 3 = falling
+    uint8_t out[3];
+    for (int i = 0; i < 3; i++) {
+      const uint8_t k = kRgb[sector][i];
+      out[i] = k == 0 ? 0 : k == 1 ? rise : k == 2 ? 255 : fall;
+    }
+    setColor((uint32_t(out[0]) << 16) | (uint32_t(out[1]) << 8) | out[2]);
+  }
+
+ private:
+  static constexpr uint32_t kCycleMs = 1500;
+  uint32_t hue_ = 0;
+};
+
+void DeviceOSClient::setSignal(bool on) {
+  if (on == signaling_) return;
+  signaling_ = on;
+  static RainbowStatus rainbow;
+  rainbow.setActive(on);
+  if (onSignalCb_) onSignalCb_(on);
+  fireSystemEvent(particle::signal_status, on ? 1 : 0);
+}
+
+void DeviceOSClient::on(system_event_t events, SystemEventHandler handler) {
+  if (!handler || events == 0) return;
+  systemHandlers_.push_back(SystemHandler{events, std::move(handler)});
+}
+
+void DeviceOSClient::on(system_event_t events, std::function<void()> handler) {
+  if (!handler) return;
+  on(events, [handler](system_event_t, int) { handler(); });
+}
+
+void DeviceOSClient::off(system_event_t events) {
+  for (SystemHandler& h : systemHandlers_) {
+    h.events &= ~events;
+  }
+  systemHandlers_.erase(
+      std::remove_if(
+          systemHandlers_.begin(),
+          systemHandlers_.end(),
+          [](const SystemHandler& h) { return h.events == 0; }),
+      systemHandlers_.end());
+}
+
+void DeviceOSClient::fireSystemEvent(system_event_t event, int param) {
+  // Index loop: a handler may register another handler.
+  for (size_t i = 0; i < systemHandlers_.size(); ++i) {
+    if (systemHandlers_[i].events & event) {
+      SystemEventHandler handler = systemHandlers_[i].handler;
+      handler(event, param);
+    }
+  }
+}
+
+void DeviceOSClient::setCloudStatus(int status) {
+  if (status == cloudStatus_) return;
+  cloudStatus_ = status;
+  fireSystemEvent(particle::cloud_status, status);
+}
+
+void DeviceOSClient::trackSystemState() {
+  const bool portal = wifi_->isPortalActive();
+  if (portal != portalWasActive_) {
+    portalWasActive_ = portal;
+    fireSystemEvent(portal ? particle::setup_begin : particle::setup_end, 0);
+  }
+
+  const bool up = wifi_->isWiFiConnected();
+  const uint32_t attempts = wifi_->connectAttempts();
+  int status = networkStatus_;
+  if (up) {
+    status = particle::network_status_connected;
+  } else if (attempts != seenWifiAttempts_) {
+    status = particle::network_status_connecting;
+  } else if (networkStatus_ == particle::network_status_connected || networkStatus_ < 0) {
+    status = particle::network_status_disconnected;
+  }
+  seenWifiAttempts_ = attempts;
+  if (status != networkStatus_) {
+    if (networkStatus_ == particle::network_status_connected) {
+      ++wifiDisconnects_;
+    }
+    networkStatus_ = status;
+    fireSystemEvent(particle::network_status, status);
+  }
+}
+
+void DeviceOSClient::closeCloud(const char* reason, uint32_t sleepSeconds, uint32_t ackWaitMs) {
+  if (!wsStarted_) return;
+  if (wsConnected_) {
+    closing_ = true;
+    setCloudStatus(particle::cloud_status_disconnecting);
+    const uint32_t start = millis();
+    while (wsConnected_ && !pendingAcks_.empty() && millis() - start < ackWaitMs) {
+      ws_.loop();
+      delay(1);
+    }
+    if (reason) {
+      sendRawFrame(buildGoodbyeFrame(reason, sleepSeconds));
+    }
+    closing_ = false;
+  }
+  stopWebSocket();
+  // Give the TCP stack a moment to put the goodbye and the close frame on the air.
+  delay(50);
+}
+
+void DeviceOSClient::restartWith(int reason, uint32_t data, bool safeMode, const char* goodbye) {
+  fireSystemEvent(particle::reset, 0);
+  closeCloud(goodbye, 0, disconnectOptions_.timeout());
+  retainForNextBoot(reason, data, safeMode);
+  if (options_.cliStream) {
+    options_.cliStream->println(F("[DeviceOS] Restarting..."));
+    options_.cliStream->flush();
+  }
+  delay(100);
+#if defined(ESP32) || defined(ESP8266)
+  ESP.restart();
+#endif
+  for (;;) {
+    delay(1000);
+  }
+}
+
+void DeviceOSClient::reset(uint32_t data) {
+  restartWith(particle::RESET_REASON_USER, data, false, "reset");
+}
+
+void DeviceOSClient::enterSafeMode() {
+  restartWith(particle::RESET_REASON_SAFE_MODE, 0, true, "safe_mode");
+}
+
+void DeviceOSClient::factoryReset() {
+  closeCloud("reset", 0, disconnectOptions_.timeout());
+  if (wifi_) {
+    wifi_->clearCredentials();
+  }
+  restartWith(particle::RESET_REASON_FACTORY_RESET, 0, false, nullptr);
+}
+
+SystemSleepResult DeviceOSClient::sleep(const SystemSleepConfiguration& config) {
+  using particle::SystemSleepMode;
+  using particle::SystemSleepWakeupReason;
+  if (!config.valid()) {
+    return SystemSleepResult(
+        SystemSleepWakeupReason::UNKNOWN, -1, particle::SYSTEM_ERROR_INVALID_ARGUMENT);
+  }
+  const uint32_t durationMs = config.sleepDuration();
+  const uint32_t sleepSeconds = (durationMs + 999) / 1000;
+  const bool deep = config.sleepMode() == SystemSleepMode::HIBERNATE;
+
+#if defined(ESP32)
+  uint64_t wakeMask = 0;
+  int wakeHighCount = 0;
+  bool wakeHigh[SystemSleepConfiguration::kMaxGpios] = {};
+  for (uint8_t i = 0; i < config.gpioCount(); ++i) {
+    const int pin = config.gpioPin(i);
+    if (pin < 0 || pin >= 64 || !esp_sleep_is_valid_wakeup_gpio(static_cast<gpio_num_t>(pin))) {
+      return SystemSleepResult(
+          SystemSleepWakeupReason::UNKNOWN, -1, particle::SYSTEM_ERROR_INVALID_ARGUMENT);
+    }
+    wakeMask |= 1ULL << pin;
+    wakeHigh[i] = wakesOnHigh(pin, config.gpioMode(i));
+    if (wakeHigh[i]) ++wakeHighCount;
+  }
+  // Deep sleep wakes on one level for all pins.
+  if (deep && wakeHighCount != 0 && wakeHighCount != config.gpioCount()) {
+    return SystemSleepResult(
+        SystemSleepWakeupReason::UNKNOWN, -1, particle::SYSTEM_ERROR_INVALID_ARGUMENT);
+  }
+#if !(defined(SOC_PM_SUPPORT_EXT1_WAKEUP) && SOC_PM_SUPPORT_EXT1_WAKEUP) && \
+    !(defined(SOC_GPIO_SUPPORT_DEEPSLEEP_WAKEUP) && SOC_GPIO_SUPPORT_DEEPSLEEP_WAKEUP)
+  if (deep && wakeMask != 0) {
+    return SystemSleepResult(
+        SystemSleepWakeupReason::UNKNOWN, -1, particle::SYSTEM_ERROR_NOT_SUPPORTED);
+  }
+#endif
+
+  closeCloud("sleep", sleepSeconds, disconnectOptions_.timeout());
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  if (options_.cliStream) options_.cliStream->flush();
+
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  if (durationMs > 0) {
+    esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(durationMs) * 1000ULL);
+  }
+
+  if (deep) {
+    if (wakeMask != 0) {
+      const bool high = wakeHighCount > 0;
+#if defined(SOC_PM_SUPPORT_EXT1_WAKEUP) && SOC_PM_SUPPORT_EXT1_WAKEUP
+      // 0 is ALL_LOW on the ESP32 and ANY_LOW on later chips; the same for one pin.
+      esp_sleep_enable_ext1_wakeup(
+          wakeMask, high ? ESP_EXT1_WAKEUP_ANY_HIGH : static_cast<esp_sleep_ext1_wakeup_mode_t>(0));
+#elif defined(SOC_GPIO_SUPPORT_DEEPSLEEP_WAKEUP) && SOC_GPIO_SUPPORT_DEEPSLEEP_WAKEUP
+      esp_deep_sleep_enable_gpio_wakeup(
+          wakeMask, high ? ESP_GPIO_WAKEUP_GPIO_HIGH : ESP_GPIO_WAKEUP_GPIO_LOW);
+#endif
+    }
+    esp_deep_sleep_start();
+  }
+
+  for (uint8_t i = 0; i < config.gpioCount(); ++i) {
+    gpio_wakeup_enable(
+        static_cast<gpio_num_t>(config.gpioPin(i)),
+        wakeHigh[i] ? GPIO_INTR_HIGH_LEVEL : GPIO_INTR_LOW_LEVEL);
+  }
+  if (config.gpioCount() > 0) {
+    esp_sleep_enable_gpio_wakeup();
+  }
+  const esp_err_t err = esp_light_sleep_start();
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+  const uint32_t causes = esp_sleep_get_wakeup_causes();
+  const bool byTimer = causes & (1u << ESP_SLEEP_WAKEUP_TIMER);
+  const bool byGpio = causes & (1u << ESP_SLEEP_WAKEUP_GPIO);
+#else
+  const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+  const bool byTimer = cause == ESP_SLEEP_WAKEUP_TIMER;
+  const bool byGpio = cause == ESP_SLEEP_WAKEUP_GPIO;
+#endif
+  int wakePin = -1;
+  for (uint8_t i = 0; i < config.gpioCount(); ++i) {
+    const gpio_num_t pin = static_cast<gpio_num_t>(config.gpioPin(i));
+    if (byGpio && wakePin < 0 &&
+        (gpio_get_level(pin) != 0) == wakeHigh[i]) {
+      wakePin = config.gpioPin(i);
+    }
+    gpio_wakeup_disable(pin);
+  }
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  // Wi-Fi and the cloud reconnect from loop().
+
+  if (err != ESP_OK) {
+    return SystemSleepResult(
+        SystemSleepWakeupReason::UNKNOWN, -1, particle::SYSTEM_ERROR_INVALID_STATE);
+  }
+  if (byGpio) {
+    return SystemSleepResult(SystemSleepWakeupReason::BY_GPIO, wakePin, particle::SYSTEM_ERROR_NONE);
+  }
+  if (byTimer) {
+    return SystemSleepResult(SystemSleepWakeupReason::BY_RTC, -1, particle::SYSTEM_ERROR_NONE);
+  }
+  return SystemSleepResult(SystemSleepWakeupReason::UNKNOWN, -1, particle::SYSTEM_ERROR_NONE);
+#elif defined(ESP8266)
+  if (!deep || config.gpioCount() > 0 || durationMs == 0) {
+    return SystemSleepResult(
+        SystemSleepWakeupReason::UNKNOWN, -1, particle::SYSTEM_ERROR_NOT_SUPPORTED);
+  }
+  closeCloud("sleep", sleepSeconds, disconnectOptions_.timeout());
+  if (options_.cliStream) options_.cliStream->flush();
+  ESP.deepSleep(static_cast<uint64_t>(durationMs) * 1000ULL);
+  return SystemSleepResult(SystemSleepWakeupReason::UNKNOWN, -1, particle::SYSTEM_ERROR_NONE);
+#else
+  (void)sleepSeconds;
+  (void)deep;
+  return SystemSleepResult(
+      SystemSleepWakeupReason::UNKNOWN, -1, particle::SYSTEM_ERROR_NOT_SUPPORTED);
+#endif
 }
 
 bool DeviceOSClient::sendRawFrame(const std::string& json) {
@@ -719,7 +1706,7 @@ void DeviceOSClient::beginTelemetry() {
   limits.records = options_.telemetryRecordCapacity;
   telemetry_.begin(limits, []() { return static_cast<uint32_t>(millis()); }, randomWord);
 
-  const String reason = resetReason();
+  const String reason = bootInfo().wireReason.c_str();
   String body = "boot firmware " + options_.firmwareVersion;
   TelemetryAttrs attrs;
   attrs.emplace_back("firmware.version", DeviceValue(options_.firmwareVersion.c_str()));
@@ -798,7 +1785,7 @@ void DeviceOSClient::sampleTelemetry() {
     if (wifi_ && wifi_->isWiFiConnected()) {
       sys.set("rssi", wifi_->rssi());
     }
-    sys.set("uptime_s", uptimeSeconds());
+    sys.set("uptime_s", systemUptimeSeconds());
     sys.set("loop_max_ms", loopMaxMs_);
     loopMaxMs_ = 0;
     for (const Watch& w : watches_) {

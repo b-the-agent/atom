@@ -71,6 +71,19 @@ void writeDeviceValue(TProxy dst, const DeviceValue& value) {
   }
 }
 
+// IDs are strings on the wire; accept numbers too so a server change cannot silently drop replies.
+std::string idString(JsonVariantConst v) {
+  if (v.is<const char*>()) {
+    return v.as<const char*>();
+  }
+  if (v.isNull()) {
+    return "";
+  }
+  std::string out;
+  serializeJson(v, out);
+  return out;
+}
+
 }  // namespace
 
 bool DeviceValue::operator==(const DeviceValue& other) const {
@@ -265,28 +278,57 @@ std::string buildHelloFrame(
     const std::vector<std::string>& functions,
     const std::string& firmwareVersion,
     const std::map<std::string, DeviceValue>& info) {
+  HelloFrame hello;
+  hello.variables = variables;
+  hello.functions = functions;
+  hello.firmwareVersion = firmwareVersion;
+  hello.info = info;
+  return buildHelloFrame(hello);
+}
+
+std::string buildHelloFrame(const HelloFrame& hello) {
   JsonDocument doc;
   doc["type"] = "device.hello";
 
-  if (!firmwareVersion.empty()) {
-    doc["firmware_version"] = firmwareVersion;
+  if (!hello.firmwareVersion.empty()) {
+    doc["firmware_version"] = hello.firmwareVersion;
   }
 
   JsonObject varsObj = doc["variables"].to<JsonObject>();
-  for (const auto& kv : variables) {
+  JsonObject typesObj = doc["variable_types"].to<JsonObject>();
+  for (const auto& kv : hello.variables) {
     writeDeviceValue(varsObj[kv.first], kv.second);
+    const char* typeName = variableTypeName(kv.second.type);
+    if (*typeName) {
+      typesObj[kv.first] = typeName;
+    }
   }
 
   JsonArray funcsArr = doc["functions"].to<JsonArray>();
-  for (const auto& fn : functions) {
+  for (const auto& fn : hello.functions) {
     funcsArr.add(fn);
   }
 
-  if (!info.empty()) {
+  if (!hello.info.empty()) {
     JsonObject infoObj = doc["info"].to<JsonObject>();
-    for (const auto& kv : info) {
+    for (const auto& kv : hello.info) {
       writeDeviceValue(infoObj[kv.first], kv.second);
     }
+  }
+  if (!hello.system.empty()) {
+    JsonObject sys = doc["system"].to<JsonObject>();
+    for (const auto& kv : hello.system) {
+      writeDeviceValue(sys[kv.first], kv.second);
+    }
+  }
+  if (!hello.resetReason.empty()) {
+    doc["reset_reason"] = hello.resetReason;
+    if (hello.resetReasonData != 0) {
+      doc["reset_reason_data"] = hello.resetReasonData;
+    }
+  }
+  if (hello.safeMode) {
+    doc["safe_mode"] = true;
   }
 
   std::string out;
@@ -304,6 +346,367 @@ std::string buildDeviceInfoFrame(const std::map<std::string, DeviceValue>& info)
   std::string out;
   serializeJson(doc, out);
   return out;
+}
+
+std::string buildKeepaliveFrame(int seconds) {
+  JsonDocument doc;
+  doc["type"] = "keepalive";
+  doc["seconds"] = seconds;
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+std::string buildVitalsFrame(const DeviceVitals& v) {
+  JsonDocument doc;
+  doc["type"] = "device.vitals";
+  JsonObject vitals = doc["vitals"].to<JsonObject>();
+
+  auto setInt = [](JsonObject obj, const char* key, int64_t value) {
+    if (value >= 0) obj[key] = value;
+  };
+  auto setStr = [](JsonObject obj, const char* key, const std::string& value) {
+    if (!value.empty()) obj[key] = value;
+  };
+  auto pruneEmpty = [](JsonObject parent, const char* key) {
+    if (parent[key].size() == 0) parent.remove(key);
+  };
+
+  JsonObject system = vitals["system"].to<JsonObject>();
+  setInt(system, "uptime", v.uptime);
+  JsonObject memory = system["memory"].to<JsonObject>();
+  setInt(memory, "total", v.memoryTotal);
+  setInt(memory, "used", v.memoryUsed);
+  setInt(memory, "free", v.memoryFree);
+  pruneEmpty(system, "memory");
+  setStr(system, "reset_reason", v.resetReason);
+  setInt(system, "loop_max_ms", v.loopMaxMs);
+  pruneEmpty(vitals, "system");
+
+  JsonObject network = vitals["network"].to<JsonObject>();
+  if (v.hasSignal) {
+    JsonObject signal = network["signal"].to<JsonObject>();
+    signal["at"] = "Wi-Fi";
+    signal["rssi"] = v.rssi;
+    signal["strength"] = v.signalStrength;
+    signal["quality"] = v.signalQuality;
+  }
+  JsonObject netConn = network["connection"].to<JsonObject>();
+  setStr(netConn, "status", v.networkStatus);
+  setInt(netConn, "attempts", v.networkAttempts);
+  setInt(netConn, "disconnects", v.networkDisconnects);
+  pruneEmpty(network, "connection");
+  JsonObject ip = network["ip"].to<JsonObject>();
+  setStr(ip, "address", v.ip);
+  setStr(ip, "gateway", v.gateway);
+  pruneEmpty(network, "ip");
+  setStr(network, "ssid", v.ssid);
+  pruneEmpty(vitals, "network");
+
+  JsonObject cloud = vitals["cloud"].to<JsonObject>();
+  JsonObject cloudConn = cloud["connection"].to<JsonObject>();
+  setStr(cloudConn, "status", v.cloudStatus);
+  setInt(cloudConn, "attempts", v.cloudAttempts);
+  setInt(cloudConn, "disconnects", v.cloudDisconnects);
+  pruneEmpty(cloud, "connection");
+  if (v.roundTripMs >= 0) {
+    cloud["coap"]["round_trip"] = v.roundTripMs;
+  }
+  JsonObject publishes = cloud["publishes"].to<JsonObject>();
+  setInt(publishes, "sent", v.publishesSent);
+  setInt(publishes, "rate_limited", v.publishesRateLimited);
+  pruneEmpty(cloud, "publishes");
+  pruneEmpty(vitals, "cloud");
+
+  if (!v.power.source.empty() || v.power.hasBattery) {
+    JsonObject power = vitals["power"].to<JsonObject>();
+    setStr(power, "source", v.power.source);
+    if (v.power.hasBattery) {
+      JsonObject battery = power["battery"].to<JsonObject>();
+      battery["charge"] = v.power.batteryCharge;
+      setStr(battery, "state", v.power.batteryState);
+    }
+  }
+
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+std::string buildGoodbyeFrame(const std::string& reason, uint32_t sleepSeconds) {
+  JsonDocument doc;
+  doc["type"] = "device.goodbye";
+  doc["reason"] = reason;
+  if (sleepSeconds > 0) {
+    doc["sleep_seconds"] = sleepSeconds;
+  }
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+std::string buildPublishFrame(const PublishFrame& p) {
+  JsonDocument doc;
+  doc["type"] = "publish";
+  doc["name"] = p.name;
+  if (contentTypeIsBinary(p.contentType)) {
+    doc["data"] = base64Encode(reinterpret_cast<const uint8_t*>(p.data.data()), p.data.size());
+  } else {
+    doc["data"] = p.data;
+  }
+  doc["content_type"] = contentTypeMime(p.contentType);
+  if (p.ttl > 0) {
+    doc["ttl"] = p.ttl;
+  }
+  if (!p.fleet.empty()) {
+    doc["fleet"] = p.fleet;
+  }
+  if (p.isPrivate) {
+    doc["private"] = true;
+  }
+  if (!p.ackId.empty()) {
+    doc["ack_id"] = p.ackId;
+  }
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+std::string buildCommandResultFrame(
+    const std::string& commandId,
+    const std::string& command,
+    const std::string& status,
+    const std::string& error) {
+  JsonDocument doc;
+  doc["type"] = "device.command.result";
+  doc["command_id"] = commandId;
+  doc["command"] = command;
+  doc["status"] = status;
+  if (!error.empty()) {
+    doc["error"] = error;
+  }
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+std::string buildVariableValueFrame(
+    const std::string& requestId,
+    const std::string& key,
+    const DeviceValue& value,
+    const std::string& error) {
+  JsonDocument doc;
+  doc["type"] = "variable.value";
+  doc["request_id"] = requestId;
+  doc["key"] = key;
+  if (error.empty()) {
+    writeDeviceValue(doc["value"], value);
+  } else {
+    doc["error"] = error;
+  }
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+std::string buildTimeSyncFrame(const std::string& requestId) {
+  JsonDocument doc;
+  doc["type"] = "time.sync";
+  doc["request_id"] = requestId;
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+std::string buildLedgerGetFrame(const std::string& name) {
+  JsonDocument doc;
+  doc["type"] = "ledger.get";
+  doc["name"] = name;
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+std::string buildLedgerSetFrame(
+    const std::string& name,
+    const std::string& dataJson,
+    const std::string& setMode,
+    const std::string& requestId) {
+  JsonDocument doc;
+  doc["type"] = "ledger.set";
+  doc["name"] = name;
+  JsonDocument data;
+  if (deserializeJson(data, dataJson) || !data.is<JsonObject>()) {
+    return "";
+  }
+  doc["data"] = data;
+  doc["set_mode"] = setMode.empty() ? "replace" : setMode;
+  if (!requestId.empty()) {
+    doc["request_id"] = requestId;
+  }
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+const char* contentTypeMime(ContentType type) {
+  switch (type) {
+    case ContentType::JSON:
+      return "application/json";
+    case ContentType::BINARY:
+      return "application/octet-stream";
+    case ContentType::JPEG:
+      return "image/jpeg";
+    case ContentType::PNG:
+      return "image/png";
+    case ContentType::TEXT:
+      break;
+  }
+  return "text/plain";
+}
+
+ContentType contentTypeFromMime(const std::string& mime) {
+  // Ignore parameters such as "; charset=utf-8".
+  const std::string base = toLowerAscii(trimWhitespace(mime.substr(0, mime.find(';'))));
+  if (base == "application/json") return ContentType::JSON;
+  if (base == "application/octet-stream") return ContentType::BINARY;
+  if (base == "image/jpeg") return ContentType::JPEG;
+  if (base == "image/png") return ContentType::PNG;
+  return ContentType::TEXT;
+}
+
+bool contentTypeIsBinary(ContentType type) {
+  return type == ContentType::BINARY || type == ContentType::JPEG || type == ContentType::PNG;
+}
+
+size_t publishDataSize(size_t rawSize, ContentType type) {
+  return contentTypeIsBinary(type) ? ((rawSize + 2) / 3) * 4 : rawSize;
+}
+
+const char* variableTypeName(ValueType type) {
+  switch (type) {
+    case ValueType::Bool:
+      return "bool";
+    case ValueType::Int:
+      return "int";
+    case ValueType::Double:
+      return "double";
+    case ValueType::String:
+      return "string";
+    case ValueType::Null:
+      break;
+  }
+  return "";
+}
+
+size_t jsonValueSize(const DeviceValue& value) {
+  JsonDocument doc;
+  writeDeviceValue(doc["v"], value);
+  return measureJson(doc["v"]);
+}
+
+std::string base64Encode(const uint8_t* data, size_t size) {
+  static constexpr char kAlphabet[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve(((size + 2) / 3) * 4);
+  for (size_t i = 0; i < size; i += 3) {
+    const uint32_t b0 = data[i];
+    const uint32_t b1 = i + 1 < size ? data[i + 1] : 0;
+    const uint32_t b2 = i + 2 < size ? data[i + 2] : 0;
+    const uint32_t triple = (b0 << 16) | (b1 << 8) | b2;
+    out.push_back(kAlphabet[(triple >> 18) & 0x3F]);
+    out.push_back(kAlphabet[(triple >> 12) & 0x3F]);
+    out.push_back(i + 1 < size ? kAlphabet[(triple >> 6) & 0x3F] : '=');
+    out.push_back(i + 2 < size ? kAlphabet[triple & 0x3F] : '=');
+  }
+  return out;
+}
+
+bool base64Decode(const std::string& in, std::string& out) {
+  out.clear();
+  out.reserve((in.size() / 4) * 3);
+  uint32_t buffer = 0;
+  int bits = 0;
+  size_t padding = 0;
+  for (char c : in) {
+    int value;
+    if (c >= 'A' && c <= 'Z') value = c - 'A';
+    else if (c >= 'a' && c <= 'z') value = c - 'a' + 26;
+    else if (c >= '0' && c <= '9') value = c - '0' + 52;
+    else if (c == '+' || c == '-') value = 62;
+    else if (c == '/' || c == '_') value = 63;
+    else if (c == '=') {
+      ++padding;
+      continue;
+    } else if (c == '\r' || c == '\n') continue;
+    else return false;
+    if (padding > 0) return false;
+    buffer = (buffer << 6) | static_cast<uint32_t>(value);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push_back(static_cast<char>((buffer >> bits) & 0xFF));
+    }
+  }
+  return padding <= 2 && bits < 6;
+}
+
+std::string mergeJsonObjects(const std::string& base, const std::string& patch) {
+  JsonDocument baseDoc;
+  JsonDocument patchDoc;
+  if (base.empty()) {
+    baseDoc.to<JsonObject>();
+  } else if (deserializeJson(baseDoc, base) || !baseDoc.is<JsonObject>()) {
+    return "";
+  }
+  if (deserializeJson(patchDoc, patch) || !patchDoc.is<JsonObject>()) {
+    return "";
+  }
+  for (JsonPair kv : patchDoc.as<JsonObject>()) {
+    baseDoc[kv.key()] = kv.value();
+  }
+  std::string out;
+  serializeJson(baseDoc, out);
+  return out;
+}
+
+bool jsonObjectSize(const std::string& json, size_t& size) {
+  JsonDocument doc;
+  if (deserializeJson(doc, json) || !doc.is<JsonObject>()) {
+    return false;
+  }
+  size = measureJson(doc);
+  return true;
+}
+
+int wifiSignalStrength(int rssi) {
+  return std::max(0, std::min(100, 2 * (rssi + 100)));
+}
+
+int wifiSignalQuality(int rssi) {
+  constexpr int kNoiseFloorDbm = -94;
+  constexpr int kFullQualitySnrDb = 40;
+  return std::max(0, std::min(100, (rssi - kNoiseFloorDbm) * 100 / kFullQualitySnrDb));
+}
+
+void TokenBucket::reset(int burst, int perSecond, uint32_t nowMs) {
+  capacityMilli_ = static_cast<int64_t>(std::max(1, burst)) * 1000;
+  refillPerSecond_ = std::max(1, perSecond);
+  tokensMilli_ = capacityMilli_;
+  lastMs_ = nowMs;
+}
+
+bool TokenBucket::take(uint32_t nowMs) {
+  const uint32_t elapsed = nowMs - lastMs_;
+  lastMs_ = nowMs;
+  tokensMilli_ = std::min(
+      capacityMilli_, tokensMilli_ + static_cast<int64_t>(elapsed) * refillPerSecond_);
+  if (tokensMilli_ < 1000) {
+    return false;
+  }
+  tokensMilli_ -= 1000;
+  return true;
 }
 
 std::string buildSubscribeFrame(const std::string& prefix, const std::string& fleet) {
@@ -332,19 +735,12 @@ std::string buildPublishFrame(
     const std::string& data,
     const std::string& fleet,
     bool isPrivate) {
-  JsonDocument doc;
-  doc["type"] = "publish";
-  doc["name"] = name;
-  doc["data"] = data;
-  if (!fleet.empty()) {
-    doc["fleet"] = fleet;
-  }
-  if (isPrivate) {
-    doc["private"] = true;
-  }
-  std::string out;
-  serializeJson(doc, out);
-  return out;
+  PublishFrame p;
+  p.name = name;
+  p.data = data;
+  p.fleet = fleet;
+  p.isPrivate = isPrivate;
+  return buildPublishFrame(p);
 }
 
 std::string buildVariableSetFrame(const std::string& key, const DeviceValue& value) {
@@ -449,6 +845,73 @@ bool parseIncomingFrame(const std::string& json, IncomingFrame& out) {
       out.hasDeviceId = true;
       out.deviceId = doc["device_id"].as<int64_t>();
     }
+    out.serverTimeMs = doc["server_time_ms"] | static_cast<int64_t>(0);
+    out.keepaliveS = doc["keepalive_s"] | 0;
+    JsonObjectConst limits = doc["limits"];
+    if (!limits.isNull()) {
+      out.hasLimits = true;
+      ServerLimits& l = out.limits;
+      l.maxEventName = limits["max_event_name"] | l.maxEventName;
+      l.maxEventData = limits["max_event_data"] | l.maxEventData;
+      l.maxVariableName = limits["max_variable_name"] | l.maxVariableName;
+      l.maxVariableValue = limits["max_variable_value"] | l.maxVariableValue;
+      l.maxFunctionName = limits["max_function_name"] | l.maxFunctionName;
+      l.maxFunctionArg = limits["max_function_arg"] | l.maxFunctionArg;
+      l.maxLedgerData = limits["max_ledger_data"] | l.maxLedgerData;
+      l.publishBurst = limits["publish_burst"] | l.publishBurst;
+      l.publishPerSecond = limits["publish_per_second"] | l.publishPerSecond;
+    }
+    return true;
+  }
+
+  if (type == "variable.get") {
+    out.type = IncomingFrameType::VariableGet;
+    out.request.requestId = idString(doc["request_id"]);
+    out.request.key = doc["key"] | "";
+    return true;
+  }
+
+  if (type == "device.signal") {
+    out.type = IncomingFrameType::DeviceSignal;
+    out.signal = doc["signal"] | false;
+    return true;
+  }
+
+  if (type == "device.command") {
+    out.type = IncomingFrameType::DeviceCommand;
+    out.request.key = doc["command"] | "";
+    out.request.requestId = idString(doc["command_id"]);
+    return true;
+  }
+
+  if (type == "time") {
+    out.type = IncomingFrameType::Time;
+    out.request.unixMs = doc["unix_ms"] | static_cast<int64_t>(0);
+    out.request.requestId = idString(doc["request_id"]);
+    return true;
+  }
+
+  if (type == "ledger.sync") {
+    out.type = IncomingFrameType::LedgerSync;
+    out.ledger.name = doc["name"] | "";
+    out.ledger.scope = doc["scope"] | "";
+    out.ledger.updatedAt = idString(doc["updated_at"]);
+    if (doc["data"].is<JsonObjectConst>()) {
+      serializeJson(doc["data"], out.ledger.data);
+    } else {
+      out.ledger.data = "{}";
+    }
+    return true;
+  }
+
+  if (type == "ledger.ack" || type == "publish.ack") {
+    const bool isLedger = type == "ledger.ack";
+    out.type = isLedger ? IncomingFrameType::LedgerAck : IncomingFrameType::PublishAck;
+    out.ack.id = idString(doc[isLedger ? "request_id" : "ack_id"]);
+    out.ack.name = doc["name"] | "";
+    out.ack.ok = doc["ok"] | false;
+    out.ack.error = doc["error"] | "";
+    out.ack.eventId = idString(doc["event_id"]);
     return true;
   }
 
@@ -469,6 +932,7 @@ bool parseIncomingFrame(const std::string& json, IncomingFrame& out) {
         out.event.hasSourceDeviceId = true;
         out.event.sourceDeviceId = ev["source_device_id"].as<int64_t>();
       }
+      out.event.contentType = ev["content_type"] | "text/plain";
       out.event.sourceName = ev["source_name"] | "";
       out.event.fleet = ev["fleet"] | "";
       out.event.ttlSeconds = ev["ttl_seconds"] | 0;
@@ -519,6 +983,7 @@ bool parseIncomingFrame(const std::string& json, IncomingFrame& out) {
     out.otaUpdate.url = doc["url"] | "";
     out.otaUpdate.sha256 = doc["sha256"] | "";
     out.otaUpdate.sizeBytes = doc["size_bytes"] | static_cast<int64_t>(0);
+    out.otaUpdate.force = doc["force"] | false;
     parseTraceparent(doc["traceparent"] | "", out.otaUpdate.traceparent);
     return true;
   }
