@@ -1,0 +1,24 @@
+package models
+
+import "time"
+
+const (
+	TokenScopeAdmin  = "admin"
+	TokenScopeFleet  = "fleet"
+	TokenScopeDevice = "device"
+)
+
+type APIToken struct {
+	ID         int64      `json:"id"`
+	Name       string     `json:"name"`
+	TokenHash  string     `json:"-"`
+	Scope      string     `json:"scope" db:",default"`
+	DeviceID   *int64     `json:"device_id"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+func (APIToken) TableName() string {
+	return "api_tokens"
+}
