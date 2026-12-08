@@ -15,3 +15,4 @@
 /examples/*/.env
 .pio/
 /database/*.sqlite
+/.amp/portals/*

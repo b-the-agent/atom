@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Prepares a fresh Amp orb: Go toolchain, Go and Bun dependencies, .env, and the SQLite database.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+step() {
+	local name="$1"
+	shift
+	local start=$SECONDS
+	echo "==> $name"
+	"$@"
+	echo "<== $name ($((SECONDS - start))s)"
+}
+
+go_minor="$(awk '$1 == "go" { print $2; exit }' go.mod | cut -d. -f1,2)"
+
+install_go() {
+	if [ -x /usr/local/go/bin/go ] && /usr/local/go/bin/go version | grep -Eq "go${go_minor//./\\.}(\.| )"; then
+		/usr/local/go/bin/go version
+		return
+	fi
+	local version
+	version="$(curl -fsSL --compressed 'https://go.dev/dl/?mode=json' |
+		jq -r --arg m "go${go_minor}" '[.[].version | select(. == $m or startswith($m + "."))][0]')"
+	if [ -z "$version" ] || [ "$version" = null ]; then
+		echo "No stable Go release found for go${go_minor}" >&2
+		return 1
+	fi
+	curl -fsSL --compressed "https://go.dev/dl/${version}.linux-amd64.tar.gz" -o /tmp/go.tar.gz
+	sudo rm -rf /usr/local/go
+	sudo tar -C /usr/local -xzf /tmp/go.tar.gz
+	rm -f /tmp/go.tar.gz
+	/usr/local/go/bin/go version
+}
+
+persist_path() {
+	local line='export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"'
+	grep -Fqx "$line" "$HOME/.bash_profile" 2>/dev/null || echo "$line" >>"$HOME/.bash_profile"
+}
+
+install_go_deps() {
+	go mod download
+	# Prefetch the air version used by `bun run dev:server` and `dev:queue`.
+	go install github.com/air-verse/air@v1.67.4
+	go build ./...
+}
+
+install_js_deps() {
+	bun install --frozen-lockfile
+	(cd packages/sdk && bun install --frozen-lockfile)
+	(cd packages/cli && bun install --frozen-lockfile)
+}
+
+prepare_app() {
+	if [ ! -f .env ]; then
+		cp -- .env.example .env
+	fi
+	if grep -qx 'APP_KEY=' .env; then
+		go run . key:generate
+	fi
+	go run . migrate --force
+}
+
+step "Go toolchain" install_go
+export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"
+step "Persist PATH" persist_path
+step "Go dependencies" install_go_deps
+step "Bun dependencies" install_js_deps
+step "App .env and database" prepare_app
