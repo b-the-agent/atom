@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"testing"
+	"time"
 
 	"go.laravel.com/db"
 	"go.laravel.com/model"
@@ -48,8 +49,8 @@ func TestDashboardsOnlyReachTheTeamsOwnDevices(t *testing.T) {
 	spec := dashboardSpec(map[string]any{
 		"light": map[string]any{"type": "DeviceControl", "props": map[string]any{"device": lamp.ID, "component": "light"}, "children": []any{}},
 	})
-	created := authed.PostJSON("/api/v1/dashboards", map[string]any{"name": "Living room", "spec": spec}).
 	spec["theme"] = map[string]any{"preset": "midnight", "colors": map[string]any{"accent": "oklch(0.8 0.15 250)"}, "radius": 12}
+	created := authed.PostJSON("/api/v1/dashboards", map[string]any{"name": "Living room", "spec": spec}).
 		AssertCreated().JSON[dashboardResp]().Dashboard
 	if created.Name != "Living room" || created.Version != 1 || created.Public {
 		t.Fatalf("unexpected dashboard: %+v", created)
@@ -71,12 +72,12 @@ func TestDashboardsOnlyReachTheTeamsOwnDevices(t *testing.T) {
 			"root":  map[string]any{"type": "Grid", "props": map[string]any{}, "children": []any{}},
 			"stray": map[string]any{"type": "DeviceValue", "props": map[string]any{"device": lamp.ID, "variable": "temp"}, "children": []any{"stray"}},
 		}},
-		"a device action in watch": dashboardSpec(map[string]any{
 		"a theme that loads a URL": func() map[string]any {
 			s := dashboardSpec(map[string]any{})
 			s["theme"] = map[string]any{"colors": map[string]any{"canvas": "url(https://evil.test/x.png)"}}
 			return s
 		}(),
+		"a device action in watch": dashboardSpec(map[string]any{
 			"x": map[string]any{"type": "Text", "props": map[string]any{"text": "hi"}, "children": []any{}, "watch": map[string]any{
 				"/devices/1/online": map[string]any{"action": "atom.callFunction", "params": map[string]any{"device": lamp.ID, "function": "reboot"}},
 			}},
@@ -250,6 +251,15 @@ func TestVariableHistoryChartsNumbersAndSwitches(t *testing.T) {
 	}
 	if mode := history("history_mode"); len(mode.Points) != 0 {
 		t.Fatalf("text variables have no history: %+v", mode)
+	}
+
+	// A value set before the window still holds at its start.
+	old := models.VariableSample{DeviceID: device.ID, Key: "history_old", Value: 7, SampledAt: time.Now().Add(-10 * time.Hour)}
+	if err := model.Create(ctx, &old); err != nil {
+		t.Fatal(err)
+	}
+	if h := history("history_old"); len(h.Points) != 1 || h.Points[0].T != h.From || h.Points[0].V != 7 {
+		t.Fatalf("the window should open with the earlier value: %+v", h)
 	}
 
 	otherAuthed.GetJSON(fmt.Sprintf("/api/v1/devices/%d/variables/history_power/history", device.ID)).AssertNotFound()

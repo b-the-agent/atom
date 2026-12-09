@@ -83,7 +83,7 @@ func pruneVariableSamples(ctx context.Context, now time.Time) {
 }
 
 // VariableHistory is a variable's chart: the average of each of 60 buckets
-// that had samples, ending at now.
+// that had samples, ending at now, led by the value it held when the window began.
 type VariableHistory struct {
 	Key    string           `json:"key"`
 	From   int64            `json:"from"`
@@ -111,6 +111,19 @@ func ReadVariableHistory(ctx context.Context, deviceID int64, key string, window
 		from.UnixMilli(), step.Milliseconds(), deviceID, key, from)
 	if err != nil {
 		return out, err
+	}
+	// Samples record changes, so the value at the window's start is the last
+	// one before it. It opens the chart unless a sample already fills that bucket.
+	before, err := db.Select[struct{ Value float64 }](ctx, `
+		select value from variable_samples
+		where device_id = ? and key = ? and sampled_at < ?
+		order by sampled_at desc limit 1`,
+		deviceID, key, from)
+	if err != nil {
+		return out, err
+	}
+	if len(before) == 1 && (len(rows) == 0 || rows[0].Bucket > 0) {
+		out.Points = append(out.Points, TelemetryPoint{T: from.UnixMilli(), V: before[0].Value})
 	}
 	for _, b := range rows {
 		i := min(telemetryBuckets-1, max(0, b.Bucket))
