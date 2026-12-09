@@ -829,4 +829,14 @@ func TestOTAImageChunksOverTheSocket(t *testing.T) {
 	if reply := chunk(depID, int64(len(image))+1, 1024); reply["error"] == nil {
 		t.Fatalf("offset past the end: expected an error, got %+v", reply)
 	}
+
+	// A frame the server cannot read is answered, and the download carries on.
+	bad := `{"type":"telemetry","records":[{"time":1,"channel":"sys","fields":{"heap_free":"lots"}}]}`
+	if err := conn.Write(ctx, websocket.MessageText, []byte(bad)); err != nil {
+		t.Fatal(err)
+	}
+	readFrameOfType(t, ctx, conn, "error")
+	if reply := chunk(depID, 0, 1024); reply["error"] != nil {
+		t.Fatalf("after an unreadable frame: %+v", reply)
+	}
 }

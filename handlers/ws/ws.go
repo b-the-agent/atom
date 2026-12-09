@@ -198,11 +198,20 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 	go keepAlive(connCtx, conn, device, &lastFrame, cancel)
 
 	for {
-		var frame clientFrame
-		if err := wsjson.Read(connCtx, conn, &frame); err != nil {
+		_, data, err := conn.Read(connCtx)
+		if err != nil {
 			return
 		}
 		lastFrame.Store(time.Now().UnixNano())
+		// One frame the server cannot read is the device's bug, not a reason
+		// to drop its connection and everything queued behind it.
+		var frame clientFrame
+		if err := json.Unmarshal(data, &frame); err != nil {
+			slog.WarnContext(appCtx, "dropped a WebSocket frame that does not parse",
+				"device.uid", deviceUID, "error", err, "frame.start", string(data[:min(len(data), 200)]))
+			c.send(errorFrame("invalid frame: " + err.Error()))
+			continue
+		}
 
 		switch frame.Type {
 		case "node.attach", "node.detach", "node.frame":
