@@ -33,7 +33,7 @@ export default defineConfig({
             origin: process.env.PUBLIC_URL,
             hmr: { clientPort: 443, path: '/@vite/hmr' },
             proxy: {
-                '^/(?!@vite/|@id/|@fs/|resources/|node_modules/)': {
+                '^/(?!@vite/|@id/|@fs/|resources/|node_modules/|uipreview/)': {
                     target: process.env.DEV_BACKEND_URL,
                     ws: true,
                     xfwd: true,

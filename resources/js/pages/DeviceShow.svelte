@@ -22,6 +22,7 @@
     import CopyButton from '@/components/CopyButton.svelte';
     import DeviceControls from '@/components/DeviceControls.svelte';
     import DeviceInfo from '@/components/DeviceInfo.svelte';
+    import DeviceScreenPanel from '@/components/DeviceScreenPanel.svelte';
     import DeviceTelemetry from '@/components/DeviceTelemetry.svelte';
     import EventStream from '@/components/EventStream.svelte';
     import PageHeader from '@/components/PageHeader.svelte';
@@ -34,6 +35,7 @@
         deleteDevice,
         invokeDeviceFunction,
         listDeviceCommands,
+        listDeviceScreens,
         listDeviceVitals,
         readDeviceVariable,
         requestDeviceVitals,
@@ -56,6 +58,7 @@
     import { fleetHref } from '@/lib/fleets';
     import { applyOtaFrame, isOtaActive, otaLabel } from '@/lib/ota';
     import { firmwareMain } from '@/lib/snippets';
+    import type { DeviceScreen } from '@/lib/screen';
     import { TelemetrySocket } from '@/lib/ws';
     import type {
         ConnectionState,
@@ -107,6 +110,8 @@
     let deciding = $state(false);
     let forceFlash = $state(false);
 
+    let screens = $state<DeviceScreen[]>([]);
+
     let commands = $state<DeviceCommandRecord[]>([]);
     let vitals = $state<DeviceVital[]>([]);
     let vitalsLoading = $state(true);
@@ -142,6 +147,20 @@
     let invocations = $state<Invocation[]>([]);
 
     const confirm = createConfirm<ConfirmRequest>();
+
+    $effect(() => {
+        const id = device.id;
+        listDeviceScreens(id)
+            .then((result) => {
+                if (id === device.id) screens = result.screens;
+            })
+            .catch(() => {});
+    });
+
+    function applyScreen(screen: DeviceScreen) {
+        const i = screens.findIndex((s) => s.display === screen.display);
+        screens = i < 0 ? [...screens, screen] : screens.with(i, screen);
+    }
 
     $effect(() => {
         liveDevice = { ...device };
@@ -224,6 +243,9 @@
                 }
                 if (frame.variables) {
                     liveVariables = { ...liveVariables, ...frame.variables };
+                }
+                if (frame.screen) {
+                    applyScreen(frame.screen);
                 }
                 if (frame.functions || frame.components) {
                     liveDevice = {
@@ -1051,6 +1073,9 @@ atom.subscribe('', (event) => {
         <Tabs defaultValue="events" class="min-w-0">
             <TabsList aria-label="Device views">
                 <TabsTab value="events">Events</TabsTab>
+                {#if screens.length > 0}
+                    <TabsTab value="screen">{screens.length > 1 ? 'Screens' : 'Screen'}</TabsTab>
+                {/if}
                 <TabsTab value="telemetry">Telemetry</TabsTab>
                 <TabsTab value="firmware">Firmware</TabsTab>
                 <TabsTab value="connect">Connect</TabsTab>
@@ -1070,6 +1095,20 @@ atom.subscribe('', (event) => {
                     onPublished={prependEvent}
                 />
             </TabsPanel>
+
+            {#if screens.length > 0}
+                <TabsPanel value="screen" class="flex flex-col gap-4 pt-4">
+                    {#each screens as screen (screen.display)}
+                        <DeviceScreenPanel
+                            deviceId={liveDevice.id}
+                            {screen}
+                            variables={liveVariables}
+                            online={liveDevice.online}
+                            onSaved={applyScreen}
+                        />
+                    {/each}
+                </TabsPanel>
+            {/if}
 
             <TabsPanel value="telemetry" class="pt-4">
                 <DeviceTelemetry deviceId={liveDevice.id} />

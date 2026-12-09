@@ -32,6 +32,7 @@ import type {
     UpdateDeviceInput,
     UploadFirmwareReleaseInput,
 } from '@/types/atom';
+import type { DeviceScreen } from '@/lib/screen';
 import { currentTeamId, xsrfToken } from '@/lib/session';
 import type { DashboardDevice, VariableHistory } from '@/dashboards/types';
 
@@ -465,4 +466,23 @@ export async function runPublishedDashboardAction(
     input: { action: string; device: number; function?: string; arg?: string; variable?: string; value?: unknown },
 ): Promise<{ return_value?: unknown; error?: string; value?: unknown }> {
     return requestJson(`/d/${encodeURIComponent(slug)}/actions`, { method: 'POST', body: JSON.stringify(input) });
+}
+
+export async function listDeviceScreens(deviceId: number): Promise<{ screens: DeviceScreen[]; online: boolean }> {
+    return requestJson(`/api/v1/devices/${deviceId}/screens`);
+}
+
+export async function saveDeviceScreen(
+    deviceId: number,
+    display: string,
+    input: { spec: unknown; pin: boolean },
+): Promise<{ screen: DeviceScreen; warnings: string[] | null; delivered: boolean; device_error?: string }> {
+    return requestJson(`/api/v1/devices/${deviceId}/screens/${encodeURIComponent(display)}`, {
+        method: 'PUT',
+        body: JSON.stringify(input),
+    });
+}
+
+export async function resetDeviceScreen(deviceId: number, display: string): Promise<void> {
+    await requestJson<void>(`/api/v1/devices/${deviceId}/screens/${encodeURIComponent(display)}`, { method: 'DELETE' });
 }

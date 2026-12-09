@@ -5,6 +5,7 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY vite.config.ts tsconfig.json ./
 COPY resources/ ./resources/
+COPY uipreview/atom-ui.wasm ./uipreview/
 COPY public/ ./public/
 RUN bun run build
 

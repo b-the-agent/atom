@@ -1,3 +1,5 @@
+import type { DeviceScreen } from '@/lib/screen';
+
 export type DeviceApproval = 'approved' | 'quarantined' | 'denied';
 
 export type Device = {
@@ -180,6 +182,7 @@ export type DeviceUpdateFrame = {
     variables?: Record<string, unknown>;
     functions?: string[];
     components?: DeviceComponent[];
+    screen?: DeviceScreen;
 };
 
 export type ServerFrame =
