@@ -1,0 +1,22 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect Atom",
+        "description": "Home Assistant registers itself with your Atom server, then opens Atom to sign in. Pick the fleet Home Assistant may see there; devices you add to it later show up here on their own.",
+        "data": { "url": "Atom server" }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to Atom again",
+        "description": "Atom no longer accepts this sign-in, for example because its token was revoked in Atom's settings."
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach Atom at that address, or it did not accept Home Assistant's registration."
+    },
+    "abort": {
+      "my_required": "Atom needs the My Home Assistant integration for its sign-in redirect. Add `my:` (or `default_config:`) to configuration.yaml and restart.",
+      "reauth_successful": "Signed in to Atom again."
+    }
+  }
+}

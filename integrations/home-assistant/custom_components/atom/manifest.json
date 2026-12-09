@@ -1,0 +1,14 @@
+{
+  "domain": "atom",
+  "name": "Atom",
+  "codeowners": ["@lordbagel42"],
+  "config_flow": true,
+  "dependencies": ["http"],
+  "after_dependencies": ["my"],
+  "documentation": "https://github.com/lordbagel42/atom/tree/main/integrations/home-assistant",
+  "integration_type": "hub",
+  "iot_class": "cloud_push",
+  "issue_tracker": "https://github.com/lordbagel42/atom/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}
