@@ -356,6 +356,115 @@ export type LedgersProps = {
     canManage: boolean;
 };
 
+export type ConnectorAuthType = 'bearer' | 'header' | 'query' | 'basic' | 'none';
+
+/** An outside service the team stores a credential for. The API never returns the secret, only its hint. */
+export type Connector = {
+    id: number;
+    name: string;
+    base_url: string;
+    auth_type: ConnectorAuthType;
+    auth_name: string;
+    secret_hint: string;
+    created_at: string;
+    updated_at: string;
+};
+
+export type CreateConnectorInput = {
+    name: string;
+    base_url: string;
+    auth_type: ConnectorAuthType;
+    auth_name: string;
+    secret: string;
+};
+
+export type ConnectorMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+export type ConnectorOperation = {
+    id: number;
+    connector_id: number;
+    name: string;
+    description: string;
+    method: ConnectorMethod;
+    path: string;
+    query: Record<string, string>;
+    body: string;
+    result_path: string;
+    max_bytes: number;
+    created_at: string;
+    updated_at: string;
+};
+
+export type CreateConnectorOperationInput = {
+    connector: string;
+    name: string;
+    description: string;
+    method: ConnectorMethod;
+    path: string;
+    query: Record<string, string>;
+    body: string;
+    result_path: string;
+    max_bytes: number;
+};
+
+export type ConnectorGrant = {
+    id: number;
+    connector_id: number;
+    operation_id: number | null;
+    fleet: string | null;
+    tag: string | null;
+    device_id: number | null;
+    api_token_id: number | null;
+    allow_proxy: boolean;
+    per_minute: number;
+    per_month: number;
+    created_at: string;
+};
+
+export type CreateConnectorGrantInput = {
+    connector: string;
+    operation?: string;
+    fleet?: string;
+    tag?: string;
+    device?: number;
+    api_token?: number;
+    allow_proxy: boolean;
+    per_minute: number;
+    per_month: number;
+};
+
+export type ConnectorRequest = {
+    id: number;
+    connector_id: number;
+    operation_id: number | null;
+    grant_id: number | null;
+    device_id: number | null;
+    caller: string;
+    method: string;
+    path: string;
+    status: number;
+    error: string;
+    duration_ms: number;
+    bytes_in: number;
+    bytes_out: number;
+    created_at: string;
+};
+
+export type ConnectorGrantDevice = Pick<Device, 'id' | 'uid' | 'name'>;
+
+export type ConnectorGrantToken = { id: number; name: string; scope: string };
+
+export type ConnectorsProps = {
+    connectors: Connector[];
+    operations: ConnectorOperation[];
+    grants: ConnectorGrant[];
+    devices: ConnectorGrantDevice[];
+    fleets: string[];
+    tags: string[];
+    apiTokens: ConnectorGrantToken[];
+    canManage: boolean;
+};
+
 export type DashboardProps = {
     devices: Device[];
     recentEvents: DeviceEvent[];
@@ -461,6 +570,9 @@ export type ApiToken = {
     fleet_id: number | null;
     last_used_at: string | null;
     created_at: string;
+    /** Set on an app's OAuth token that asked for narrower access than its member's role. */
+    permissions?: string[] | null;
+    oauth_client_id?: number | null;
     device?: { id: number; name: string };
     fleet?: { id: number; name: string };
 };

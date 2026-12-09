@@ -13,6 +13,7 @@
     import CpuIcon from '@lucide/svelte/icons/cpu';
     import LayoutDashboardIcon from '@lucide/svelte/icons/layout-dashboard';
     import PackageIcon from '@lucide/svelte/icons/package';
+    import PlugIcon from '@lucide/svelte/icons/plug';
     import RocketIcon from '@lucide/svelte/icons/rocket';
     import SettingsIcon from '@lucide/svelte/icons/settings';
     import { toast, Toast, ToastClose, ToastDescription, ToastRegion, ToastTitle } from '@ui-sdk/svelte/toast';
@@ -36,8 +37,8 @@
 
     let { active, crumbs, connectionState, samePage = false, scope, children }: Props = $props();
 
-    // Dashboards, fleets, ledgers and rollouts are their own pages; the other sections are parts of the devices page.
-    type NavId = Section | 'dashboards' | 'fleets' | 'ledgers' | 'rollouts';
+    // Dashboards, fleets, ledgers, rollouts and connectors are their own pages; the other sections are parts of the devices page.
+    type NavId = Section | 'dashboards' | 'fleets' | 'ledgers' | 'rollouts' | 'connectors';
 
     const sections: { id: NavId; label: string; icon: Component; page?: string }[] = [
         { id: 'devices', label: 'Devices', icon: CpuIcon },
@@ -47,6 +48,7 @@
         { id: 'firmware', label: 'Firmware', icon: PackageIcon },
         { id: 'ledgers', label: 'Ledgers', icon: BookOpenTextIcon, page: '/ledgers' },
         { id: 'rollouts', label: 'Rollouts', icon: RocketIcon, page: '/rollouts' },
+        { id: 'connectors', label: 'Connectors', icon: PlugIcon, page: '/connectors' },
     ];
 
     const signedIn = $derived(Boolean((page.props.auth as Auth | undefined)?.user));
@@ -170,7 +172,7 @@
             {/if}
         </div>
 
-        <nav aria-label="Sections" class="flex gap-5 border-t border-line px-4 md:hidden">
+        <nav aria-label="Sections" class="scroll-thin relative flex gap-5 overflow-x-auto border-t border-line px-4 whitespace-nowrap md:hidden">
             {#each sections as item (item.id)}
                 <a
                     href={sectionHref(item.id)}

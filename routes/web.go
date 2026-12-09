@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/handlers/cliauthorizations"
+	"app/handlers/connectorpages"
 	"app/handlers/currentteam"
 	"app/handlers/dashboard"
 	"app/handlers/dashboardpages"
@@ -64,6 +65,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 			team.Get("/fleets", fleetpages.Index).Name("fleets")
 			team.Get("/fleets/{fleet}", fleetpages.Show).Name("fleets.show")
 			team.Get("/ledgers", ledgerpages.Index).Name("ledgers")
+			team.Get("/connectors", connectorpages.Index).Name("connectors")
 			team.Get("/rollouts", rolloutpages.Index).Name("rollouts")
 			team.Get("/rollouts/{rollout}", rolloutpages.Show).Name("rollouts.show")
 			team.Get("/settings", settings.Show).Name("settings")
