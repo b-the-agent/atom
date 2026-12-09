@@ -42,7 +42,7 @@ func Store(r *web.Request) *web.Response {
 		"client_id_issued_at":        client.CreatedAt.Unix(),
 		"client_name":                client.Name,
 		"redirect_uris":              client.RedirectURIs(),
-		"grant_types":                []string{"authorization_code"},
+		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
 		"token_endpoint_auth_method": "none",
 	})

@@ -33,13 +33,17 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	props["tokens"], err = middleware.Scoped[models.APIToken](r).
+	tokens, err := middleware.Scoped[models.APIToken](r).
 		With("device", "fleet").
 		OrderByDesc("id").
 		Get(r)
 	if err != nil {
 		return web.Fail(err)
 	}
+	for i := range tokens {
+		tokens[i].Hydrate()
+	}
+	props["tokens"] = tokens
 
 	props["fleets"], err = middleware.Scoped[models.Fleet](r).OrderBy("name").Get(r)
 	if err != nil {

@@ -57,16 +57,19 @@ func IsLoopback(u *url.URL) bool {
 // OAuthCode is an authorization code a member approved, which the client
 // trades once for an API token.
 type OAuthCode struct {
-	ID            int64     `json:"id"`
-	CodeHash      string    `json:"-"`
-	OAuthClientID int64     `json:"oauth_client_id" db:"oauth_client_id"`
-	TeamID        int64     `json:"team_id"`
-	UserID        int64     `json:"user_id"`
-	RedirectURI   string    `json:"redirect_uri" db:"redirect_uri"`
-	CodeChallenge string    `json:"-"`
-	ExpiresAt     time.Time `json:"expires_at"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID            int64  `json:"id"`
+	CodeHash      string `json:"-"`
+	OAuthClientID int64  `json:"oauth_client_id" db:"oauth_client_id"`
+	TeamID        int64  `json:"team_id"`
+	UserID        int64  `json:"user_id"`
+	RedirectURI   string `json:"redirect_uri" db:"redirect_uri"`
+	CodeChallenge string `json:"-"`
+	// PermissionsJSON and FleetID carry what the member approved to the token.
+	PermissionsJSON string    `json:"-" db:"permissions_json,default"`
+	FleetID         *int64    `json:"fleet_id"`
+	ExpiresAt       time.Time `json:"expires_at"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 func (OAuthCode) TableName() string {

@@ -128,7 +128,7 @@ func rejectStalePage(r *web.Request, next web.Next) *web.Response {
 
 func viaToken(r *web.Request, raw string, next web.Next) *web.Response {
 	caller, err := TokenCaller(r, raw)
-	if db.IsNotFound(err) {
+	if db.IsNotFound(err) || errors.Is(err, ErrTokenExpired) {
 		return web.Abort(http.StatusUnauthorized)
 	}
 	if errors.Is(err, ErrNotApproved) {
@@ -173,6 +173,10 @@ func TokenCaller(ctx context.Context, raw string) (Caller, error) {
 	return caller, nil
 }
 
+// ErrTokenExpired refuses an OAuth access token past its expiry; the app
+// gets a new one with its refresh token.
+var ErrTokenExpired = errors.New("token expired")
+
 func findToken(ctx context.Context, raw string) (models.APIToken, error) {
 	token, err := model.Query[models.APIToken]().
 		WhereEq("token_hash", actions.HashToken(raw)).
@@ -180,8 +184,12 @@ func findToken(ctx context.Context, raw string) (models.APIToken, error) {
 	if err != nil {
 		return models.APIToken{}, err
 	}
+	token.Hydrate()
 
 	now := date.Now(ctx)
+	if token.Expired(now) {
+		return models.APIToken{}, ErrTokenExpired
+	}
 	_ = model.Update(ctx, &token, db.Values{"last_used_at": &now})
 	token.LastUsedAt = &now
 

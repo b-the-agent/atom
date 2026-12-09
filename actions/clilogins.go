@@ -136,17 +136,21 @@ func createMemberToken(ctx context.Context, userID, teamID int64, name string) (
 		return "", models.Team{}, err
 	}
 
-	scope := models.TokenScopeFleet
-	if member.CanManageTeam() {
-		scope = models.TokenScopeAdmin
-	}
-
-	_, plaintext, err := CreateToken(ctx, member.TeamID, name, scope, nil, &userID)
+	_, plaintext, err := CreateToken(ctx, member.TeamID, name, memberTokenScope(member), nil, &userID)
 	if err != nil {
 		return "", models.Team{}, err
 	}
 
 	return plaintext, *member.Team, nil
+}
+
+// memberTokenScope is how far a member's own token reaches: as far as their role.
+func memberTokenScope(member models.TeamMember) string {
+	if member.CanManageTeam() {
+		return models.TokenScopeAdmin
+	}
+
+	return models.TokenScopeFleet
 }
 
 func cliLoginCode() (string, error) {

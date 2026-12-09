@@ -82,6 +82,7 @@ The cloud publishes these itself. They replace Particle's `spark/*` events under
 | `atom/device/diagnostics/update` | `spark/device/diagnostics/update` | JSON vitals, see below |
 | `atom/flash/status` | `spark/flash/status` | `started`, `success` or `failed` |
 | `atom/device/command` | none | JSON of the command record, sent whenever a command's status changes |
+| `atom/device/added`, `atom/device/updated`, `atom/device/removed` | none | JSON `{"id","uid","name","fleet","approval"}`. Sent to the device's fleet when a device is registered, provisioned, or moved in (`added`); renamed, retagged, approved, denied, or reports new `components` (`updated`); and moved out or deleted (`removed`, sent to the fleet it left). An app bound to a fleet keeps its device list in sync from these. Moving a device closes its connection, so it reconnects in its new fleet. |
 
 Atom does not publish any `spark/*` event, and a subscription to `spark/` receives nothing from the cloud. Particle's other `spark/*` events have no Atom event: the data they carried is on the device record instead (`info`, `last_reset_reason`, `safe_mode`) or comes from the REST API.
 
@@ -120,7 +121,7 @@ A connector holds a team's credential for an outside service, such as an AI gate
 
 An operation's path, query values, and JSON body hold `{{argument}}` placeholders. A body string that is only a placeholder becomes the argument's JSON value, so `{"limit":"{{n}}"}` sends a number. `result_path` (such as `data.markdown` or `choices.0.message.content`) picks part of a JSON answer when the call succeeds; a failed call returns the provider's body as it came. `data` is JSON when it fits in `max_bytes` (default 1024, at most 16384 and the operation's own `max_bytes`), and otherwise text cut to that many bytes on a character boundary, with `truncated: true`. A socket runs at most 4 invocations at once.
 
-A grant lets callers use a connector, or one of its operations: every device in the team (no subject), a `fleet`, a device `tag`, one `device`, or one `api_token`, such as an app's. It caps calls per minute (`per_minute`, default 60) and per calendar month (`per_month`, 0 for no cap). Team admins need no grant. Calls go out only to public addresses, follow no redirects, and time out after 30 seconds. Each one is recorded for a week, without the credential.
+A grant lets callers use a connector, or one of its operations: every device in the team (no subject), a `fleet`, a device `tag`, one `device`, or one `api_token`, such as an app's. It caps calls per minute (`per_minute`, default 60) and per calendar month (`per_month`, 0 for no cap). Team admins need no grant, except through an app token or a fleet-bound token. Calls go out only to public addresses, follow no redirects, and time out after 30 seconds. Each call is recorded before it goes out, so calls in flight count toward the limits, and kept for 35 days without the credential. An answer that echoes the credential has it replaced with `[redacted]`.
 
 ## REST
 
@@ -151,9 +152,25 @@ All under `/api/v1`, team-scoped. `{device}` is the numeric device ID.
 | `GET /connectors`, `POST /connectors`, `GET`/`PATCH`/`DELETE /connectors/{name}` | Manage | `name`, `base_url` (https), `auth_type` (`bearer`, `header`, `query`, `basic` with `user:password`, `none`), `auth_name` (the header or query parameter), `secret`. Responses carry `secret_hint`, never the secret. |
 | `GET /operations`, `POST /operations`, `GET`/`PATCH`/`DELETE /operations/{name}` | Manage | `connector`, `name`, `description`, `method`, `path`, `query{}`, `body` (a JSON template), `result_path`, `max_bytes`. |
 | `GET /connector-grants`, `POST /connector-grants`, `DELETE /connector-grants/{id}` | Manage | `connector`, `operation`, one of `fleet`, `tag`, `device`, `api_token`, plus `allow_proxy`, `per_minute`, `per_month`. |
-| `GET /connector-requests` | Manage | Calls from the last week, newest first (`?connector=`, `?limit=` up to 200). |
+| `GET /connector-requests` | Manage | Calls from the last 35 days, newest first (`?connector=`, `?limit=` up to 200). |
 | `POST /operations/{name}/invocations` | Connect | Body `{"args": {...}, "max_bytes": 1024}`; answers like `connector.result`. 403 without a grant, 429 over a grant's limits, 422 for a missing argument. |
-| `GET`/`POST`/`PUT`/`PATCH`/`DELETE /connectors/{name}/proxy/{path}` | Connect | Forwards the request (query and up to 1 MB of body) to the connector's base URL plus `path` with the credential added, and returns the provider's answer as it came. Needs a grant for the whole connector with `allow_proxy`. |
+| `GET`/`POST`/`PUT`/`PATCH`/`DELETE /connectors/{name}/proxy/{path}` | Connect | Forwards the request (query and up to 1 MB of body) to the connector's base URL plus `path` with the credential added, and returns the provider's answer as it came. Needs a grant for the whole connector with `allow_proxy`, and a bearer token: the browser session can't use it. Path segments `.` and `..` are refused; answers come back sandboxed (`Content-Security-Policy: sandbox`) as attachments. |
 | `POST /provisions` | provision key | Body `{"hardware_id": "…", "name", "platform", "firmware_version"}`. Creates the device in the key's fleet, or replaces the token of the device with that hardware ID, and returns `device`, `token` and `approval` (`quarantined`, or `approved` when the fleet sets `auto_approve`). 403 for a denied device, 409 when the hardware ID belongs to a device in another fleet. |
+
+## Apps
+
+Apps such as Home Assistant sign in with OAuth 2.1 and PKCE: register at `POST /oauth/register`, send the member to `/oauth/authorize` with `scope`, and trade the code at `POST /oauth/token`. `scope` lists the permissions the app needs:
+
+| Permission | Reaches |
+| --- | --- |
+| `devices:read` | Reading devices, variables, components, telemetry, commands, vitals, fleets, ledgers, firmware, rollouts, and events; `GET /ws` and `GET /events/stream` |
+| `devices:control` | Setting variables, calling functions, sending commands, signal and info requests, writing ledger instances, publishing events |
+| `devices:manage` | Registering, editing, moving, approving, and deleting devices; creating and editing fleets |
+| `firmware:manage` | Releases, OTA updates, firmware locks, rollouts |
+| `dashboards:manage` | Creating, editing, and deleting dashboards; publishing one also needs `devices:read`, and an interactive one `devices:control` |
+| `connectors:invoke` | Operation invocations and the proxy, where a grant allows them |
+| `team:manage` | Members, invitations, API tokens, ledgers, connectors, operations, and grants |
+
+The token reaches only those routes, and never more than the member's role. The member can also confine it to one fleet on the consent page, which limits it to what a fleet token reaches whatever the member's role. Apps can't create API tokens. Without `scope`, the token reaches what the member's role does. Access tokens last an hour; `expires_in` says so, and `POST /oauth/token` with `grant_type=refresh_token` returns a new access and refresh token. Each refresh token works once and lasts 90 days. Refreshing keeps the token's ID, so connector grants made for it stay, and revoking it in settings (`DELETE /tokens/{id}`) ends its refresh token too.
 
 A fleet token created with `fleet_id` (`POST /tokens`) reaches only that fleet: its devices, releases, deployments, rollouts, ledger instances and events, live streams included. It can't create, rename or delete fleets or move devices out. A `provision` token always has a `fleet_id` and reaches only `POST /provisions`.

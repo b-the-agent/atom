@@ -703,9 +703,17 @@ func (c *connection) handle(ctx context.Context, frame clientFrame) {
 		c.bus.Unsubscribe(c.sub, frame.Prefix)
 
 	case "publish":
+		if !c.caller.Allows(models.PermissionDevicesControl) {
+			c.send(errorFrame("publish requires the devices:control permission"))
+			return
+		}
 		c.publish(ctx, frame)
 
 	case "connector.invoke":
+		if !c.caller.Allows(models.PermissionConnectorsInvoke) {
+			c.send(map[string]any{"type": "connector.result", "request_id": frame.RequestID, "ok": false, "error": "connector.invoke requires the connectors:invoke permission"})
+			return
+		}
 		c.invoke(ctx, frame)
 
 	case "device.hello":
@@ -1007,16 +1015,21 @@ func (c *connection) invoke(ctx context.Context, frame clientFrame) {
 		return
 	}
 
-	var device *models.Device
-	if c.device != nil {
-		snapshot := *c.device
-		device = &snapshot
-	}
-	who := c.caller.ConnectorCaller(device)
 	go func() {
 		defer func() { <-c.invoking }()
 
-		result, err := actions.InvokeOperation(ctx, who, frame.Operation, frame.Args, frame.MaxBytes)
+		// Grants match the device's fleet and tags as they are now, not as they were at connect.
+		var device *models.Device
+		if c.device != nil {
+			current, err := middleware.Scoped[models.Device](ctx).Find(ctx, c.device.ID)
+			if err != nil {
+				reply(actions.InvokeResult{Error: "device not found"})
+				return
+			}
+			device = &current
+		}
+
+		result, err := actions.InvokeOperation(ctx, c.caller.ConnectorCaller(device), frame.Operation, frame.Args, frame.MaxBytes)
 		if db.IsNotFound(err) {
 			err = errors.New("no operation has this name")
 		}

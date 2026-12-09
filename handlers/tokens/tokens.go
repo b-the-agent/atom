@@ -1,6 +1,8 @@
 package tokens
 
 import (
+	"net/http"
+
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
@@ -27,6 +29,9 @@ func (f *StoreToken) Rules() validation.Rules {
 
 func Index(r *web.Request) *web.Response {
 	items, err := middleware.Scoped[models.APIToken](r).With("fleet").OrderByDesc("id").Get(r)
+	for i := range items {
+		items[i].Hydrate()
+	}
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -35,6 +40,10 @@ func Index(r *web.Request) *web.Response {
 }
 
 func Store(r *web.Request) *web.Response {
+	// A token made here has no permissions, so an app would reach past its own.
+	if middleware.CallerFrom(r).Narrowed() {
+		return web.Abortf(http.StatusForbidden, "apps can't create API tokens")
+	}
 	form, err := r.Validate[StoreToken]()
 	if err != nil {
 		return web.Fail(err)

@@ -77,6 +77,9 @@ func Store(r *web.Request) *web.Response {
 	if (form.Public || form.Interactive) && !middleware.CallerFrom(r).Can(middleware.Manage) {
 		return web.Abortf(http.StatusForbidden, "only owners and admins can publish dashboards")
 	}
+	if denied := publishDenied(r, form.Public, form.Interactive); denied != nil {
+		return denied
+	}
 	spec := cleanSpec(form.Spec)
 	form.Slug = noBlank(form.Slug)
 	if invalid := check(r, 0, spec, form.Slug, form.Public); invalid != nil {
@@ -126,6 +129,13 @@ func Update(r *web.Request) *web.Response {
 		(dashboard.Public && (form.Spec.Present || form.Patch.Present || form.Slug.Present))
 	if publishing && !middleware.CallerFrom(r).Can(middleware.Manage) {
 		return web.Abortf(http.StatusForbidden, "only owners and admins can publish dashboards or change published ones")
+	}
+	if publishing {
+		public := dashboard.Public || (form.Public.Present && form.Public.Value)
+		interactive := dashboard.Interactive || (form.Interactive.Present && form.Interactive.Value)
+		if denied := publishDenied(r, public, interactive); denied != nil {
+			return denied
+		}
 	}
 
 	spec := dashboard.Spec.V
@@ -257,4 +267,19 @@ func check(r *web.Request, id int64, spec map[string]any, slug *string, public b
 		return nil
 	}
 	return invalid
+}
+
+// publishDenied stops an app from opening devices to visitors beyond what its
+// own token may do: a public page shows device values, and an interactive one
+// controls devices.
+func publishDenied(r *web.Request, public, interactive bool) *web.Response {
+	caller := middleware.CallerFrom(r)
+	if public && !caller.Allows(models.PermissionDevicesRead) {
+		return web.Abortf(http.StatusForbidden, "publishing a dashboard needs the devices:read permission")
+	}
+	if interactive && !caller.Allows(models.PermissionDevicesControl) {
+		return web.Abortf(http.StatusForbidden, "an interactive dashboard needs the devices:control permission")
+	}
+
+	return nil
 }

@@ -494,11 +494,16 @@
                                         <td class="font-medium text-fg">{token.name}</td>
                                         <td class="text-fg-muted">
                                             {scopeLabel[token.scope]}{#if token.device}
-                                                <span> · {token.device.name}</span>
+                                                <span>{' · '}{token.device.name}</span>
                                             {:else if token.fleet}
-                                                <span> · {token.fleet.name}</span>
+                                                <span>{' · '}{token.fleet.name}</span>
                                             {:else if token.scope === 'fleet'}
-                                                <span> · all fleets</span>
+                                                <span>{' · all fleets'}</span>
+                                            {/if}
+                                            {#if token.permissions?.length}
+                                                <span class="mt-0.5 block font-mono text-xs">
+                                                    {token.permissions.join(' ')}
+                                                </span>
                                             {/if}
                                         </td>
                                         <td class="text-fg-muted">

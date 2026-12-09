@@ -141,7 +141,7 @@ func callTool(r *web.Request, name string, args map[string]any) (map[string]any,
 	if !ok {
 		return nil, &rpcError{Code: codeInvalidParams, Message: "Atom has no tool named " + name + "."}
 	}
-	if !middleware.CallerFrom(r).Can(t.Ability) {
+	if !t.allows(middleware.CallerFrom(r)) {
 		return toolResult(http.StatusForbidden, []byte(`{"message":"This token's scope does not allow `+name+`."}`)), nil
 	}
 	if args == nil {
