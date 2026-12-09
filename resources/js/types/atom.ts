@@ -566,3 +566,49 @@ export type RolloutsProps = {
 export type RolloutShowProps = {
     rollout: Rollout;
 };
+
+export type Dashboard = {
+    id: number;
+    team_id: number;
+    name: string;
+    spec: import('@json-render/core').Spec | Record<string, never>;
+    version: number;
+    slug: string | null;
+    public: boolean;
+    interactive: boolean;
+    created_at: string;
+    updated_at: string;
+};
+
+export type DashboardInput = {
+    name: string;
+    spec?: Dashboard['spec'];
+    slug?: string | null;
+    public?: boolean;
+    interactive?: boolean;
+};
+
+export type DashboardPatchOp = {
+    op: 'add' | 'remove' | 'replace' | 'move' | 'copy' | 'test';
+    path: string;
+    from?: string;
+    value?: unknown;
+};
+
+export type DashboardUpdate = Partial<DashboardInput> & { version?: number; patch?: DashboardPatchOp[] };
+
+export type DashboardsProps = {
+    dashboards: Dashboard[];
+    canManage: boolean;
+};
+
+export type DashboardShowProps = {
+    dashboard: Dashboard;
+    devices: Device[];
+    canManage: boolean;
+};
+
+export type DashboardPublicProps = {
+    dashboard: { name: string; slug: string; spec: Dashboard['spec']; interactive: boolean };
+    devices: import('@/dashboards/types').DashboardDevice[];
+};

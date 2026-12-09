@@ -1,5 +1,8 @@
 import type {
     CreateDeviceInput,
+    Dashboard,
+    DashboardInput,
+    DashboardUpdate,
     CreateLedgerInput,
     DeviceCommand,
     DeviceCommandRecord,
@@ -30,6 +33,7 @@ import type {
     UploadFirmwareReleaseInput,
 } from '@/types/atom';
 import { currentTeamId, xsrfToken } from '@/lib/session';
+import type { DashboardDevice, VariableHistory } from '@/dashboards/types';
 
 export class ApiError extends Error {
     status: number;
@@ -408,4 +412,57 @@ export async function abortRollout(rolloutId: number, note: string): Promise<{ r
 
 export async function applyOtaDeployment(deploymentId: number): Promise<{ sent: boolean }> {
     return requestJson<{ sent: boolean }>(`/api/v1/ota/${deploymentId}/apply`, { method: 'POST' });
+}
+
+export async function listDashboards(): Promise<Dashboard[]> {
+    const res = await requestJson<{ dashboards: Dashboard[] }>('/api/v1/dashboards');
+    return res.dashboards;
+}
+
+export async function createDashboard(input: DashboardInput): Promise<Dashboard> {
+    const res = await requestJson<{ dashboard: Dashboard }>('/api/v1/dashboards', {
+        method: 'POST',
+        body: JSON.stringify(input),
+    });
+    return res.dashboard;
+}
+
+export async function updateDashboard(id: number, input: DashboardUpdate): Promise<Dashboard> {
+    const res = await requestJson<{ dashboard: Dashboard }>(`/api/v1/dashboards/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+    });
+    return res.dashboard;
+}
+
+export async function deleteDashboard(id: number): Promise<void> {
+    await requestJson<void>(`/api/v1/dashboards/${id}`, { method: 'DELETE' });
+}
+
+export async function getVariableHistory(deviceId: number, key: string, hours: number): Promise<VariableHistory> {
+    return requestJson<VariableHistory>(
+        `/api/v1/devices/${deviceId}/variables/${encodeURIComponent(key)}/history?hours=${hours}`,
+    );
+}
+
+export async function getPublishedDashboardState(slug: string): Promise<{ devices: DashboardDevice[] }> {
+    return requestJson<{ devices: DashboardDevice[] }>(`/d/${encodeURIComponent(slug)}/state`);
+}
+
+export async function getPublishedVariableHistory(
+    slug: string,
+    deviceId: number,
+    key: string,
+    hours: number,
+): Promise<VariableHistory> {
+    return requestJson<VariableHistory>(
+        `/d/${encodeURIComponent(slug)}/devices/${deviceId}/variables/${encodeURIComponent(key)}/history?hours=${hours}`,
+    );
+}
+
+export async function runPublishedDashboardAction(
+    slug: string,
+    input: { action: string; device: number; function?: string; arg?: string; variable?: string; value?: unknown },
+): Promise<{ return_value?: unknown; error?: string; value?: unknown }> {
+    return requestJson(`/d/${encodeURIComponent(slug)}/actions`, { method: 'POST', body: JSON.stringify(input) });
 }

@@ -26,9 +26,11 @@
         variables: Record<string, unknown>;
         online: boolean;
         onCall: (name: string, arg: string) => Promise<string | undefined>;
+        /** Just the controls, without the panel and heading, for a dashboard widget. */
+        bare?: boolean;
     }
 
-    let { components, variables, online, onCall }: Props = $props();
+    let { components, variables, online, onCall, bare = false }: Props = $props();
 
     const colorPresets = ['#ffffff', '#ffb46b', '#ff0000', '#ff8800', '#ffff00', '#00ff00', '#00ffff', '#0000ff', '#ff00ff'];
     const binaryWords: Record<string, [string, string]> = {
@@ -261,16 +263,10 @@
     </form>
 {/snippet}
 
-<section aria-labelledby="controls-heading" class="panel">
-    <div class="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
-        <h2 id="controls-heading" class="panel-title">Controls</h2>
-        {#if !online}
-            <span class="text-xs text-fg-muted">Offline, read only</span>
-        {/if}
-    </div>
+{#snippet list()}
     <ul>
         {#each sorted as c (`${c.type}:${c.name}`)}
-            <li class="flex flex-col gap-3 border-b border-line px-4 py-3 last:border-b-0" data-component={c.type}>
+            <li class={['flex flex-col gap-3', !bare && 'border-b border-line px-4 py-3 last:border-b-0']} data-component={c.type}>
                 {#if c.type === 'switch'}
                     <div class="flex items-center justify-between gap-4">
                         <span>{label(c.name)}</span>
@@ -504,4 +500,18 @@
             </li>
         {/each}
     </ul>
-</section>
+{/snippet}
+
+{#if bare}
+    {@render list()}
+{:else}
+    <section aria-labelledby="controls-heading" class="panel">
+        <div class="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
+            <h2 id="controls-heading" class="panel-title">Controls</h2>
+            {#if !online}
+                <span class="text-xs text-fg-muted">Offline, read only</span>
+            {/if}
+        </div>
+        {@render list()}
+    </section>
+{/if}

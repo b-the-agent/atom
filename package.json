@@ -11,13 +11,16 @@
         "ssr": "node bootstrap/ssr/app.js",
         "types:check": "svelte-check --tsconfig ./tsconfig.json",
         "check": "vp check",
-        "check:fix": "vp check --fix"
+        "check:fix": "vp check --fix",
+        "dashboards:catalog": "bun resources/js/dashboards/catalog.gen.ts"
     },
     "dependencies": {
         "@fontsource-variable/geist": "^5.3.1",
         "@fontsource-variable/geist-mono": "^5.3.1",
         "@inertiajs/svelte": "^3.11.0",
         "@inertiajs/vite": "^3.8.0",
+        "@json-render/core": "^0.23.2",
+        "@json-render/svelte": "^0.23.2",
         "@lucide/svelte": "^1.88.0",
         "@sveltejs/vite-plugin-svelte": "^7.3.3",
         "@tailwindcss/vite": "^4.3.3",
@@ -26,7 +29,8 @@
         "svelte": "^5.60.2",
         "tailwindcss": "^4.3.3",
         "typescript": "^5.9.3",
-        "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
+        "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
+        "zod": "^4.6.7"
     },
     "devDependencies": {
         "@types/node": "^22.13.5",

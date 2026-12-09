@@ -11,6 +11,7 @@
     import BoxesIcon from '@lucide/svelte/icons/boxes';
     import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
     import CpuIcon from '@lucide/svelte/icons/cpu';
+    import LayoutDashboardIcon from '@lucide/svelte/icons/layout-dashboard';
     import PackageIcon from '@lucide/svelte/icons/package';
     import RocketIcon from '@lucide/svelte/icons/rocket';
     import SettingsIcon from '@lucide/svelte/icons/settings';
@@ -35,11 +36,12 @@
 
     let { active, crumbs, connectionState, samePage = false, scope, children }: Props = $props();
 
-    // Fleets, ledgers and rollouts are their own pages; the other sections are parts of the dashboard.
-    type NavId = Section | 'fleets' | 'ledgers' | 'rollouts';
+    // Dashboards, fleets, ledgers and rollouts are their own pages; the other sections are parts of the devices page.
+    type NavId = Section | 'dashboards' | 'fleets' | 'ledgers' | 'rollouts';
 
     const sections: { id: NavId; label: string; icon: Component; page?: string }[] = [
         { id: 'devices', label: 'Devices', icon: CpuIcon },
+        { id: 'dashboards', label: 'Dashboards', icon: LayoutDashboardIcon, page: '/dashboards' },
         { id: 'fleets', label: 'Fleets', icon: BoxesIcon, page: '/fleets' },
         { id: 'events', label: 'Events', icon: ActivityIcon },
         { id: 'firmware', label: 'Firmware', icon: PackageIcon },
