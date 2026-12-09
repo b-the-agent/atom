@@ -3,6 +3,7 @@
  * routes there (Wi-Fi on the Argon). Reconnects with backoff.
  */
 
+#include <algorithm>
 #include <string>
 
 #include <zephyr/kernel.h>
@@ -11,6 +12,8 @@
 #include <zephyr/net/socket.h>
 #include <zephyr/net/tls_credentials.h>
 #include <zephyr/net/websocket.h>
+#include <zephyr/random/random.h>
+#include <zephyr/sys/byteorder.h>
 
 #include "link.h"
 #include "ca_certs.h"
@@ -22,16 +25,66 @@ namespace {
 class WsUplink : public atom::link::Uplink {
 public:
 	int ws = -1;
+	int sock = -1; /* the TCP or TLS socket under ws */
 	struct k_mutex tx_lock;
+
+	/* Frames are written here rather than with websocket_send_msg(): that
+	 * sends header and payload as two buffers, and when TLS takes the
+	 * header but not yet the payload, Zephyr's TLS sendmsg reports only
+	 * EAGAIN and the retry writes the header again, which corrupts the
+	 * stream. One buffer per fragment and a blocking send() count every
+	 * byte. Fragments fit one 2 KB TLS record. */
+	static constexpr size_t kFragment = 1536;
+	uint8_t tx[kFragment + 8];
 
 	bool send(const std::string &frame) override
 	{
 		k_mutex_lock(&tx_lock, K_FOREVER);
-		int rc = ws < 0 ? -ENOTCONN
-				: websocket_send_msg(ws, (const uint8_t *)frame.data(), frame.size(),
-						     WEBSOCKET_OPCODE_DATA_TEXT, true, true, 5000);
+		bool ok = sock >= 0;
+		for (size_t off = 0; ok && (off == 0 || off < frame.size()); off += kFragment) {
+			const size_t n = std::min(kFragment, frame.size() - off);
+			const bool final = off + n == frame.size();
+			ok = send_fragment(off == 0 ? 0x1 : 0x0, final,
+					   (const uint8_t *)frame.data() + off, n);
+		}
 		k_mutex_unlock(&tx_lock);
-		return rc >= 0;
+		return ok;
+	}
+
+	/* RFC 6455 client frame: FIN and opcode, masked length, key, payload. */
+	bool send_fragment(uint8_t opcode, bool final, const uint8_t *payload, size_t n)
+	{
+		size_t len = 0;
+		tx[len++] = (final ? 0x80 : 0) | opcode;
+		if (n < 126) {
+			tx[len++] = 0x80 | n;
+		} else {
+			tx[len++] = 0x80 | 126;
+			tx[len++] = n >> 8;
+			tx[len++] = n & 0xff;
+		}
+		const uint32_t key = sys_rand32_get();
+		const uint8_t *k = tx + len;
+		sys_put_be32(key, tx + len);
+		len += 4;
+		for (size_t i = 0; i < n; i++) {
+			tx[len + i] = payload[i] ^ k[i % 4];
+		}
+		len += n;
+		for (size_t off = 0; off < len;) {
+			ssize_t sent = zsock_send(sock, tx + off, len - off, 0);
+			if (sent <= 0) {
+				/* Part of a frame may be out, or held by TLS: nothing
+				 * after it would arrive intact. The receive loop ends
+				 * the session. */
+				LOG_WRN("WebSocket send failed (%d), reconnecting", errno);
+				sock = -1;
+				atomic_set(&tx_failed, 1);
+				return false;
+			}
+			off += sent;
+		}
+		return true;
 	}
 
 	const char *name() const override { return "websocket"; }
@@ -39,6 +92,7 @@ public:
 	void restart() override { atomic_set(&restart_requested, 1); }
 
 	atomic_t restart_requested = ATOMIC_INIT(0);
+	atomic_t tx_failed = ATOMIC_INIT(0);
 };
 
 WsUplink uplink;
@@ -124,8 +178,18 @@ void run_once(const atom::ParsedServerURL &url)
 		return;
 	}
 
+	/* A send that stalls this long gives up the connection rather than the
+	 * sketch's loop. */
+	struct zsock_timeval send_timeout = {.tv_sec = 5};
+	if (zsock_setsockopt(sock, ZSOCK_SOL_SOCKET, ZSOCK_SO_SNDTIMEO, &send_timeout,
+			     sizeof(send_timeout)) < 0) {
+		LOG_WRN("cannot set a send timeout (%d)", errno);
+	}
+
 	k_mutex_lock(&uplink.tx_lock, K_FOREVER);
 	uplink.ws = ws;
+	uplink.sock = sock;
+	atomic_clear(&uplink.tx_failed);
 	k_mutex_unlock(&uplink.tx_lock);
 	atom::link::uplink_up(&uplink);
 
@@ -136,6 +200,9 @@ void run_once(const atom::ParsedServerURL &url)
 		int n = websocket_recv_msg(ws, rx_buf, sizeof(rx_buf), &type, &remaining, 1000);
 		if (atomic_get(&uplink.restart_requested)) {
 			LOG_INF("reconnecting with the new settings");
+			break;
+		}
+		if (atomic_get(&uplink.tx_failed)) {
 			break;
 		}
 		if (n == -EAGAIN) {
@@ -158,6 +225,7 @@ void run_once(const atom::ParsedServerURL &url)
 	atom::link::uplink_down(&uplink);
 	k_mutex_lock(&uplink.tx_lock, K_FOREVER);
 	uplink.ws = -1;
+	uplink.sock = -1;
 	k_mutex_unlock(&uplink.tx_lock);
 	/* websocket_disconnect() frees only the WebSocket; the TCP or TLS
 	 * socket under it stays allocated until closed here. Closing it first
