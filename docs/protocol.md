@@ -41,6 +41,7 @@ Event names starting with `atom/` are reserved for events the cloud synthesizes;
 | `ledger.ack` | `request_id`, `name`, `ok`, `error` | Reply to `ledger.set` when it carried a `request_id`. |
 | `publish.ack` | `ack_id`, `ok`, `error`, `event_id` | Reply to `publish` when it carried an `ack_id` (Particle's `WITH_ACK`). |
 | `ui.render`, `ui.patch`, `ui.reset`, `ui.view`, `ui.asset` | `display`, … | Change what a screen shows, or answer its requests; see [ui.md](ui.md#frames). |
+| `connector.result` | `request_id`, `ok`, `status`, `data`, `truncated`, `error` | Answer to `connector.invoke`. `status` is the provider's HTTP status, or 0 when the call never reached it. |
 
 ## Device to server
 
@@ -65,6 +66,7 @@ Event names starting with `atom/` are reserved for events the cloud synthesizes;
 | `ledger.set` | `name`, `data{}`, `set_mode`, `request_id` | Write this device's instance of a device-to-cloud, device-scoped ledger. `set_mode` is `replace` (default) or `merge`. |
 | `telemetry` | | Spans, logs and records; see `telemetry/`. |
 | `ui.hello`, `ui.ack`, `ui.event`, `ui.state`, `ui.view.get`, `ui.asset.get` | `display`, … | A screen reports itself, answers Atom, reports taps in generative regions, and asks for views and images; see [ui.md](ui.md#frames). |
+| `connector.invoke` | `request_id`, `operation`, `args{}`, `max_bytes` | Run a connector operation; see Connectors. Any token may send it; grants decide whether it runs. |
 
 ## Events
 
@@ -107,6 +109,19 @@ A device sends `device.vitals` on connect, on the `vitals` command, and every `p
 
 The server stores `{"device": vitals, "service": {"cloud": {"uptime": <seconds connected>, "publish": {"sent": <events this connection>}}}}` as a vitals row and publishes it as `atom/device/diagnostics/update`.
 
+## Connectors
+
+A connector holds a team's credential for an outside service, such as an AI gateway or Firecrawl. Devices never see it: they ask for an operation by name, and the cloud makes the call, adds the credential, and sends back the part of the answer the operation picks, cut to fit.
+
+```json
+{"type":"connector.invoke","request_id":"r1","operation":"web.scrape","args":{"url":"https://example.com"},"max_bytes":1024}
+{"type":"connector.result","request_id":"r1","ok":true,"status":200,"data":"# Example Domain…","truncated":true,"error":""}
+```
+
+An operation's path, query values, and JSON body hold `{{argument}}` placeholders. A body string that is only a placeholder becomes the argument's JSON value, so `{"limit":"{{n}}"}` sends a number. `result_path` (such as `data.markdown` or `choices.0.message.content`) picks part of a JSON answer when the call succeeds; a failed call returns the provider's body as it came. `data` is JSON when it fits in `max_bytes` (default 1024, at most 16384 and the operation's own `max_bytes`), and otherwise text cut to that many bytes on a character boundary, with `truncated: true`. A socket runs at most 4 invocations at once.
+
+A grant lets callers use a connector, or one of its operations: every device in the team (no subject), a `fleet`, a device `tag`, one `device`, or one `api_token`, such as an app's. It caps calls per minute (`per_minute`, default 60) and per calendar month (`per_month`, 0 for no cap). Team admins need no grant. Calls go out only to public addresses, follow no redirects, and time out after 30 seconds. Each one is recorded for a week, without the credential.
+
 ## REST
 
 All under `/api/v1`, team-scoped. `{device}` is the numeric device ID.
@@ -133,6 +148,12 @@ All under `/api/v1`, team-scoped. `{device}` is the numeric device ID.
 | `POST /fleets/{fleet}/devices` | Operate | Body `{"device_ids": [...]}`; moves devices into the fleet and clears their firmware locks. |
 | `PUT /devices/{device}/firmware-lock`, `DELETE /devices/{device}/firmware-lock` | Operate | Lock a device to a release (`release_id`) whatever its fleet releases or rolls out, or unlock it. Returns `device` and the `deployment` started, if any. `POST /devices/{device}/ota` returns 422 for a device locked to another release. |
 | `PUT /devices/{device}/approval` | Operate | Body `{"approval": "approved"}` or `"denied"`. A quarantined or denied device's token is refused with 403. |
+| `GET /connectors`, `POST /connectors`, `GET`/`PATCH`/`DELETE /connectors/{name}` | Manage | `name`, `base_url` (https), `auth_type` (`bearer`, `header`, `query`, `basic` with `user:password`, `none`), `auth_name` (the header or query parameter), `secret`. Responses carry `secret_hint`, never the secret. |
+| `GET /operations`, `POST /operations`, `GET`/`PATCH`/`DELETE /operations/{name}` | Manage | `connector`, `name`, `description`, `method`, `path`, `query{}`, `body` (a JSON template), `result_path`, `max_bytes`. |
+| `GET /connector-grants`, `POST /connector-grants`, `DELETE /connector-grants/{id}` | Manage | `connector`, `operation`, one of `fleet`, `tag`, `device`, `api_token`, plus `allow_proxy`, `per_minute`, `per_month`. |
+| `GET /connector-requests` | Manage | Calls from the last week, newest first (`?connector=`, `?limit=` up to 200). |
+| `POST /operations/{name}/invocations` | Connect | Body `{"args": {...}, "max_bytes": 1024}`; answers like `connector.result`. 403 without a grant, 429 over a grant's limits, 422 for a missing argument. |
+| `GET`/`POST`/`PUT`/`PATCH`/`DELETE /connectors/{name}/proxy/{path}` | Connect | Forwards the request (query and up to 1 MB of body) to the connector's base URL plus `path` with the credential added, and returns the provider's answer as it came. Needs a grant for the whole connector with `allow_proxy`. |
 | `POST /provisions` | provision key | Body `{"hardware_id": "…", "name", "platform", "firmware_version"}`. Creates the device in the key's fleet, or replaces the token of the device with that hardware ID, and returns `device`, `token` and `approval` (`quarantined`, or `approved` when the fleet sets `auto_approve`). 403 for a denied device, 409 when the hardware ID belongs to a device in another fleet. |
 
 A fleet token created with `fleet_id` (`POST /tokens`) reaches only that fleet: its devices, releases, deployments, rollouts, ledger instances and events, live streams included. It can't create, rename or delete fleets or move devices out. A `provision` token always has a `fleet_id` and reaches only `POST /provisions`.

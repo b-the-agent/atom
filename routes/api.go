@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"net/http"
 	"time"
 
 	laravel "go.laravel.com"
@@ -11,6 +12,11 @@ import (
 
 	"app/handlers/clilogins"
 	"app/handlers/clilogintokens"
+	"app/handlers/connectorgrants"
+	"app/handlers/connectoroperations"
+	"app/handlers/connectorproxies"
+	"app/handlers/connectorrequests"
+	"app/handlers/connectors"
 	"app/handlers/dashboardcatalog"
 	"app/handlers/dashboards"
 	"app/handlers/deviceapprovals"
@@ -33,6 +39,7 @@ import (
 	"app/handlers/fleets"
 	"app/handlers/ledgerinstances"
 	"app/handlers/ledgers"
+	"app/handlers/operationinvocations"
 	"app/handlers/otaapplications"
 	"app/handlers/otadeployments"
 	"app/handlers/provisions"
@@ -78,6 +85,20 @@ func API(route *routing.Router, cfg *config.Config) {
 		manage.Post("/ledgers", ledgers.Store)
 		manage.Patch("/ledgers/{ledger}", ledgers.Update)
 		manage.Delete("/ledgers/{ledger}", ledgers.Destroy)
+		manage.Get("/connectors", connectors.Index)
+		manage.Post("/connectors", connectors.Store)
+		manage.Get("/connectors/{connector}", connectors.Show)
+		manage.Patch("/connectors/{connector}", connectors.Update)
+		manage.Delete("/connectors/{connector}", connectors.Destroy)
+		manage.Get("/operations", connectoroperations.Index)
+		manage.Post("/operations", connectoroperations.Store)
+		manage.Get("/operations/{operation}", connectoroperations.Show)
+		manage.Patch("/operations/{operation}", connectoroperations.Update)
+		manage.Delete("/operations/{operation}", connectoroperations.Destroy)
+		manage.Get("/connector-grants", connectorgrants.Index)
+		manage.Post("/connector-grants", connectorgrants.Store)
+		manage.Delete("/connector-grants/{grant}", connectorgrants.Destroy)
+		manage.Get("/connector-requests", connectorrequests.Index)
 
 		operate := v1.Middleware(middleware.Require{Ability: middleware.Operate})
 		operate.Get("/team", teams.Show)
@@ -168,6 +189,12 @@ func API(route *routing.Router, cfg *config.Config) {
 		connect.Post("/events", deviceevents.Store)
 		connect.Get("/events/stream", eventstream.Show)
 		connect.Handle("GET /ws", ws.Handler())
+		// Connector grants decide who may call out; the secret never leaves.
+		connect.Post("/operations/{operation}/invocations", operationinvocations.Store).Timeout(time.Minute)
+		connect.Match(
+			[]string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete},
+			"/connectors/{connector}/proxy/{path...}", connectorproxies.Handle,
+		).Timeout(time.Minute)
 
 		// ...and provisioning keys only this one.
 		v1.Post("/provisions", provisions.Store).

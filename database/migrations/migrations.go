@@ -30,4 +30,5 @@ var All = []db.Migration{
 	{Name: "2026_12_08_000020_create_dashboards_tables", Run: createDashboardsTables},
 	{Name: "2026_12_09_000021_add_specs_to_dashboards_table", Run: addSpecsToDashboardsTable},
 	{Name: "2026_12_09_000022_create_screen_tables", Run: createScreenTables},
+	{Name: "2026_12_09_000023_create_connectors_tables", Run: createConnectorsTables},
 }

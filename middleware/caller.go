@@ -8,6 +8,7 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/models"
 	"app/services"
 )
@@ -80,6 +81,25 @@ func (c Caller) Name() string {
 	return c.User.Name
 }
 
+// ConnectorCaller describes the caller to connector grants. device is the
+// device a device token acts as, or nil.
+func (c Caller) ConnectorCaller(device *models.Device) actions.ConnectorCaller {
+	who := actions.ConnectorCaller{
+		TeamID:       c.Team.ID,
+		Name:         c.Name(),
+		Device:       device,
+		Unrestricted: c.Can(Manage),
+	}
+	if c.Token != nil {
+		who.TokenID = &c.Token.ID
+	}
+	if device != nil {
+		who.Name = device.Name
+	}
+
+	return who
+}
+
 // Grantor is the member answerable for what the caller creates: the user, or
 // whoever issued the token being used.
 func (c Caller) Grantor() *int64 {
@@ -148,7 +168,8 @@ func Scoped[T any](ctx context.Context) *model.Builder[T] {
 		return q.WhereIn("device_id", db.Table("devices").Select("id").
 			WhereEq("team_id", caller.Team.ID).
 			WhereEq("fleet", caller.Fleet))
-	case models.Ledger, models.LedgerInstance:
+	case models.Ledger, models.LedgerInstance,
+		models.Connector, models.ConnectorOperation, models.ConnectorGrant, models.ConnectorRequest:
 		return q
 	default:
 		// Members, invitations, and tokens belong to the whole team.

@@ -25,6 +25,8 @@ type rig struct {
 	srv   *httptest.Server
 	team  models.Team
 	admin string
+	// app is a context for calling the application's actions directly.
+	app context.Context
 }
 
 func newRig(t *testing.T, env ...string) *rig {
@@ -35,7 +37,7 @@ func newRig(t *testing.T, env ...string) *rig {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
 
-	return &rig{t: t, ctx: ctx, srv: srv, team: team, admin: newToken(t, appCtx, team, models.TokenScopeAdmin)}
+	return &rig{t: t, ctx: ctx, srv: srv, team: team, admin: newToken(t, appCtx, team, models.TokenScopeAdmin), app: appCtx}
 }
 
 func (r *rig) api(method, path string, body any) (int, map[string]any) {

@@ -28,16 +28,26 @@ type Services struct {
 	SocketIdle time.Duration
 
 	SignedOut *SignedOut
+
+	// Egress makes connector calls. It refuses private addresses unless
+	// CONNECTORS_ALLOW_PRIVATE_EGRESS is set, as tests and local development do.
+	Egress *http.Client
+	// EgressAllowsPrivate also lets connectors use plain http.
+	EgressAllowsPrivate bool
 }
 
 func New(env *config.Env, app *laravel.App) Services {
+	allowPrivate := env.Bool("CONNECTORS_ALLOW_PRIVATE_EGRESS", false)
+
 	return Services{
-		App:           app,
-		Bus:           eventbus.New(),
-		Telemetry:     telemetry.NewExporter(config.FromEnv(env).Tracing),
-		StreamRecheck: env.Value("STREAM_RECHECK_INTERVAL", 30*time.Second, time.ParseDuration),
-		SocketIdle:    env.Value("SOCKET_IDLE_TIMEOUT", 30*time.Second, time.ParseDuration),
-		SignedOut:     &SignedOut{at: make(map[string]time.Time)},
+		Egress:              newEgressClient(allowPrivate),
+		EgressAllowsPrivate: allowPrivate,
+		App:                 app,
+		Bus:                 eventbus.New(),
+		Telemetry:           telemetry.NewExporter(config.FromEnv(env).Tracing),
+		StreamRecheck:       env.Value("STREAM_RECHECK_INTERVAL", 30*time.Second, time.ParseDuration),
+		SocketIdle:          env.Value("SOCKET_IDLE_TIMEOUT", 30*time.Second, time.ParseDuration),
+		SignedOut:           &SignedOut{at: make(map[string]time.Time)},
 	}
 }
 

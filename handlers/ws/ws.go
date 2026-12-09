@@ -64,6 +64,9 @@ type clientFrame struct {
 	Reason          string                   `json:"reason,omitempty"`
 	SleepSeconds    int                      `json:"sleep_seconds,omitempty"`
 	SetMode         string                   `json:"set_mode,omitempty"`
+	Operation       string                   `json:"operation,omitempty"`
+	Args            map[string]any           `json:"args,omitempty"`
+	MaxBytes        int                      `json:"max_bytes,omitempty"`
 
 	// telemetry frames
 	Now     int64                    `json:"now,omitempty"`
@@ -109,7 +112,13 @@ type connection struct {
 	connectedAt time.Time
 	published   int
 	limiter     publishLimiter
+	// invoking holds a slot for each connector call in flight.
+	invoking chan struct{}
 }
+
+// maxInvocationsPerConnection bounds the connector calls one socket (or one
+// relayed node) can have waiting on providers at once.
+const maxInvocationsPerConnection = 4
 
 func Handler() http.Handler {
 	return http.HandlerFunc(serveWS)
@@ -176,6 +185,7 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 		},
 		connectedAt: date.Now(ctx),
 		limiter:     newPublishLimiter(date.Now(ctx)),
+		invoking:    make(chan struct{}, maxInvocationsPerConnection),
 	}
 
 	connected := map[string]any{
@@ -509,6 +519,7 @@ func (g *gateway) attach(connCtx, appCtx context.Context, bus *eventbus.Hub, fra
 		send:        n.send,
 		connectedAt: date.Now(connCtx),
 		limiter:     newPublishLimiter(date.Now(connCtx)),
+		invoking:    make(chan struct{}, maxInvocationsPerConnection),
 	}
 	markDeviceOnline(appCtx, bus, n.device, true)
 	g.mu.Lock()
@@ -691,6 +702,9 @@ func (c *connection) handle(ctx context.Context, frame clientFrame) {
 
 	case "publish":
 		c.publish(ctx, frame)
+
+	case "connector.invoke":
+		c.invoke(ctx, frame)
 
 	case "device.hello":
 		// The Particle-style system object and the console's device info are one
@@ -963,6 +977,52 @@ func (c *connection) screenFrame(ctx context.Context, frame clientFrame) {
 			c.send(f)
 		}
 	}
+}
+
+// invoke runs a connector operation without holding up the read loop, and
+// answers with connector.result once the provider replies.
+func (c *connection) invoke(ctx context.Context, frame clientFrame) {
+	reply := func(result actions.InvokeResult) {
+		c.send(map[string]any{
+			"type":       "connector.result",
+			"request_id": frame.RequestID,
+			"ok":         result.OK,
+			"status":     result.Status,
+			"data":       result.Data,
+			"truncated":  result.Truncated,
+			"error":      result.Error,
+		})
+	}
+	if frame.Operation == "" {
+		reply(actions.InvokeResult{Error: "operation is required"})
+		return
+	}
+
+	select {
+	case c.invoking <- struct{}{}:
+	default:
+		reply(actions.InvokeResult{Error: "too many connector calls in flight"})
+		return
+	}
+
+	var device *models.Device
+	if c.device != nil {
+		snapshot := *c.device
+		device = &snapshot
+	}
+	who := c.caller.ConnectorCaller(device)
+	go func() {
+		defer func() { <-c.invoking }()
+
+		result, err := actions.InvokeOperation(ctx, who, frame.Operation, frame.Args, frame.MaxBytes)
+		if db.IsNotFound(err) {
+			err = errors.New("no operation has this name")
+		}
+		if err != nil {
+			result = actions.InvokeResult{Error: err.Error()}
+		}
+		reply(result)
+	}()
 }
 
 func (c *connection) ledgerGet(ctx context.Context, frame clientFrame) {
