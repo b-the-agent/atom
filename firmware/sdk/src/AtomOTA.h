@@ -10,6 +10,11 @@
 
 #include "AtomProtocol.h"
 
+// Platforms that download into a spare slot while the app runs, then install, confirm and roll back.
+#if defined(ESP32) || defined(__ZEPHYR__)
+#define ATOM_OTA_STAGED 1
+#endif
+
 namespace atom {
 
 struct OtaProgress {
@@ -22,7 +27,7 @@ struct OtaProgress {
 
 using OtaProgressCallback = std::function<void(const OtaProgress&)>;
 
-// A downloaded, verified update waiting to install (ESP32).
+// A downloaded, verified update waiting to install (ESP32 and nRF52).
 struct UpdateOffer {
   int64_t deploymentId = 0;
   std::string version;
@@ -107,8 +112,9 @@ class AtomOTA {
       OtaProgressCallback onProgress = nullptr,
       Stream* logStream = nullptr);
 
-  // ESP32: streams the image into the spare OTA partition a few chunks per step() so loop() keeps
-  // running, verifies its SHA-256 and the image header, and leaves the boot partition alone.
+  // Streams the image into the spare slot a few chunks per step() so loop() keeps running, verifies
+  // its SHA-256 and the image header, and leaves the running image alone. ESP32 fetches it over
+  // HTTP; nRF52 boards fetch it in chunks over the Atom socket (atom-nrf/src/ota).
   class Download {
    public:
     enum class State { Idle, Running, Done, Failed };
@@ -133,7 +139,7 @@ class AtomOTA {
     std::unique_ptr<Impl> impl_;
   };
 
-  // Staged updates, persisted in NVS (ESP32; elsewhere these do nothing and return false).
+  // Staged updates, persisted in NVS (ATOM_OTA_STAGED; elsewhere these do nothing and return false).
   static bool loadStaged(StagedUpdate& out);
   static void saveStaged(const StagedUpdate& staged);
   static void clearStaged();

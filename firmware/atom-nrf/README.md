@@ -73,7 +73,13 @@ To pick the key yourself, run `atom mesh join <key>` on the Argon too. OpenThrea
 
 Treat the key like a password. Anyone who has it can answer gateway discovery and collect the device tokens that nodes send in `node.hello`, which travel unencrypted over the Thread link; Thread's own link encryption is the only protection.
 
+## Over-the-air updates
+
+Deploy a release for platform `argon` or `xenon` as for any board. The board downloads the image over its Atom connection into external flash at 0x289000, where Device OS stages its own updates, and keeps the image it is replacing at 0x33D000. To install, it writes slot 1 of the Particle bootloader's update table, which lives in `/sys/dct.bin` on Device OS's LittleFS v1 filesystem in the first 2 MB of external flash, and restarts. The bootloader checks the image's platform, address and CRC before it erases anything, then copies it to 0x30000. The [SDK README](../sdk/README.md#ota-updates) covers update policies, confirmation and fallback.
+
+The filesystem code (`src/ota/littlefs1`, Particle's LittleFS fork) only writes inside that one update, and refuses to touch a filesystem that does not look like the one the bootloader mounts. `atom ota` on the serial console shows the bootloader slots and the staged, running and saved images without writing anything. If a copy is interrupted by a power cut, the board stays in DFU mode, and `dfu-util` recovers it as in [Flash](#flash).
+
 ## Limits
 
 - `https://` and `wss://` servers must chain to ISRG Root X2 (Let's Encrypt's ECDSA root, `src/atom/ca_certs.h`). Certificate dates are not checked, since the board has no clock.
-- Over-the-air updates, fleet provisioning keys and `System.sleep()` are not implemented for these boards yet; the SDK reports them unsupported.
+- Fleet provisioning keys and `System.sleep()` are not implemented for these boards yet; the SDK reports them unsupported.

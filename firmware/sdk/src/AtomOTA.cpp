@@ -917,7 +917,8 @@ int64_t AtomOTA::lastRolledBack() {
   return id;
 }
 
-#else  // !ESP32: no spare partition to stage into, so the client installs with performUpdate().
+#elif !defined(__ZEPHYR__)  // atom-nrf/src/ota implements staging for Zephyr.
+// No spare partition to stage into, so the client installs with performUpdate().
 
 struct AtomOTA::Download::Impl {
   std::string error = "staged updates need an ESP32";
@@ -973,6 +974,6 @@ int64_t AtomOTA::lastRolledBack() {
   return 0;
 }
 
-#endif  // ESP32
+#endif
 
 }  // namespace atom

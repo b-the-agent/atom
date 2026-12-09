@@ -94,7 +94,7 @@ struct AtomOptions {
   uint16_t telemetryMaxFrameBytes = ATOM_TELEMETRY_FRAME_BYTES;
   uint32_t scopeTickMs = 100;  // scope() sampling period
 
-  // ESP32: a new image from Atom must reach Atom within otaConfirmTimeoutMs of boot, and within
+  // ESP32, Argon and Xenon: a new image from Atom must reach Atom within otaConfirmTimeoutMs of boot, and within
   // otaMaxUnconfirmedBoots boots, or the device falls back to the previous image.
   uint8_t otaMaxUnconfirmedBoots = 3;
   uint32_t otaConfirmTimeoutMs = 5UL * 60UL * 1000UL;
@@ -448,7 +448,7 @@ class AtomClient : public ComponentHost {
   int resetReason() const { return bootInfo().reason; }
   uint32_t resetReasonData() const { return bootInfo().data; }
   // While updates are disabled, an ota.update without `force` is answered `deferred` and
-  // installed once enableUpdates() is called; a staged update (ESP32) is reported `deferred` and
+  // installed once enableUpdates() is called; a staged update (ESP32, Argon, Xenon) is reported `deferred` and
   // waits the same way.
   void enableUpdates();
   void disableUpdates() { updatesEnabled_ = false; }
@@ -456,7 +456,7 @@ class AtomClient : public ComponentHost {
   bool updatesPending() const { return hasDeferredOta_ || (hasStaged_ && !updatesEnabled_); }
   bool updatesForced() const { return updatesForced_; }
   particle::UpdateStatus updateStatus() const;
-  // When a downloaded update installs (ESP32; the ESP8266 always installs at once). A forced
+  // When a downloaded update installs (ESP32, Argon, Xenon; the ESP8266 always installs at once). A forced
   // update, and every update in safe mode, installs at once whatever the policy.
   //   device.setUpdatePolicy(UpdatePolicy::whenIdle(5 * 60 * 1000));
   //   device.isIdle([]() { return millis() - lastTouchMs > 1000; });
@@ -688,6 +688,8 @@ class AtomClient : public ComponentHost {
   std::string pendingOtaStatus_;  // an ota.status that failed to send, resent on reconnect
   bool otaInProgress_ = false;
   uint32_t otaRebootAtMs_ = 0;
+  // An installed update owns the spare slot until the reboot, whatever reset is pending meanwhile.
+  bool installAwaitingReboot_ = false;
   AtomOTA::Download otaDownload_;
   TelemetrySpan otaSpan_;
   UpdatePolicy updatePolicy_ = UpdatePolicy::immediate();

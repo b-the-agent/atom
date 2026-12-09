@@ -54,6 +54,10 @@ target_sources(app PRIVATE
   src/board.cpp
   src/shell.c
   src/atom/mesh.cpp
+  src/ota/ota.cpp
+  src/ota/particle_dct.cpp
+  src/ota/littlefs1/lfs.c
+  src/ota/littlefs1/lfs_util.c
   src/particle/module_info.c
   src/particle/bootloader.c
 )
@@ -66,11 +70,15 @@ target_sources_ifdef(CONFIG_ATOM_CONNECT_NODE app PRIVATE src/atom/connect_node.
 if(CONFIG_ATOM_CONNECT_NODE)
   target_compile_definitions(app PRIVATE ATOM_TELEMETRY_FRAME_BYTES=1536)
 endif()
-target_include_directories(app PRIVATE src src/arduino src/particle src/atom ${ATOM_SDK}
+target_include_directories(app PRIVATE src src/arduino src/particle src/atom src/ota ${ATOM_SDK}
   ${arduinojson_SOURCE_DIR}/src ${arduinocoreapi_SOURCE_DIR})
 string(REPLACE "particle_" "" ATOM_PLATFORM ${BOARD})
 target_compile_definitions(app PRIVATE FIRMWARE_VERSION="${CONFIG_ATOM_FIRMWARE_VERSION}"
   ATOM_PLATFORM="${ATOM_PLATFORM}" ARDUINO=10819)
+
+# Particle's LittleFS v1, quiet and without a heap: its buffers are static.
+set_source_files_properties(src/ota/littlefs1/lfs.c src/ota/littlefs1/lfs_util.c PROPERTIES
+  COMPILE_DEFINITIONS "LFS_NO_DEBUG;LFS_NO_WARN;LFS_NO_ERROR;LFS_NO_MALLOC")
 
 zephyr_linker_sources(ROM_START SORT_KEY 0x1particle src/particle/module_info.ld)
 

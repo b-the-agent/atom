@@ -154,6 +154,11 @@ void uplink_frame(const std::string &text)
 			return;
 		}
 	}
+	/* Image chunks go straight to the download, not through the sketch. */
+	if (text.find("\"type\":\"ota.data\"") != std::string::npos) {
+		ota_data(text);
+		return;
+	}
 	Locked l;
 	queue(WStype_TEXT, text);
 }

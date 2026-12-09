@@ -44,6 +44,8 @@ enum {
 #ifdef __cplusplus
 #include <sys/time.h>
 extern "C" int settimeofday(const struct timeval *tv, const struct timezone *tz);
+/* picolibc has it, but only declares it for POSIX builds. */
+extern "C" struct tm *localtime_r(const time_t *t, struct tm *out);
 
 /* The nRF GPIO number (port * 32 + pin) of an Arduino pin. */
 uint32_t atomPinGpio(pin_size_t pin);

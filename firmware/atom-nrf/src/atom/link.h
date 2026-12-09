@@ -30,6 +30,9 @@ public:
 	virtual void restart() = 0;
 };
 
+/* Sends a frame to the server; false when no uplink is up. */
+bool send(const std::string &frame);
+
 /* Called by uplinks, from their own threads. */
 void uplink_up(Uplink *uplink);
 void uplink_down(Uplink *uplink);
@@ -40,6 +43,9 @@ void uplink_frame(const std::string &frame);
 void gateway_frame(const std::string &frame);
 bool gateway_send(const std::string &frame);
 void gateway_uplink_changed(bool up);
+
+/* ota.data frames, the image chunks for a download in progress (src/ota). */
+void ota_data(const std::string &frame);
 
 } // namespace atom::link
 

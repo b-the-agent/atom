@@ -97,6 +97,8 @@ extern "C" void k_sys_fatal_error_handler(unsigned int reason, const struct arch
 	sys_reboot(SYS_REBOOT_COLD);
 }
 
+extern "C" void atom_ota_boot(void);
+
 /* Runs before the sketch's setup(): settings, Wi-Fi events, the banner. */
 extern "C" void atom_board_init(void)
 {
@@ -114,6 +116,7 @@ extern "C" void atom_board_init(void)
 
 	settings_subsys_init();
 	settings_load();
+	atom_ota_boot();
 
 #if defined(CONFIG_WIFI)
 	wifi_events_init();

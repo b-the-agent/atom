@@ -1469,7 +1469,7 @@ void AtomClient::handleOtaUpdate(const OtaUpdate& ota) {
     sendRawFrame(buildOtaStatusFrame(ota.deploymentId, "failed", 0, "OTA disabled on device"));
     return;
   }
-#ifdef ESP32
+#ifdef ATOM_OTA_STAGED
   if (ota.deploymentId != 0 && ota.deploymentId == AtomOTA::lastRolledBack()) {
     const char* error = "rolled back: this deployment already rolled back on this device";
     startOtaSpan(ota).fail(error);
@@ -1477,7 +1477,9 @@ void AtomClient::handleOtaUpdate(const OtaUpdate& ota) {
     return;
   }
 #endif
-  if (otaInProgress_ || hasPendingOta_ || otaRebootAtMs_ != 0) {
+  // An installed update waiting for its reboot owns the spare slot: a new download would
+  // overwrite the image the bootloader is about to boot.
+  if (otaInProgress_ || hasPendingOta_ || otaRebootAtMs_ != 0 || installAwaitingReboot_) {
     startOtaSpan(ota).fail("OTA already in progress");
     sendRawFrame(buildOtaStatusFrame(ota.deploymentId, "failed", 0, "OTA already in progress"));
     return;
@@ -1661,7 +1663,7 @@ void AtomClient::runPendingOta(const OtaUpdate& ota) {
   otaBeginFired_ = false;
   auto progressCb = [this](const OtaProgress& p) { reportOtaProgress(p); };
 
-#ifdef ESP32
+#ifdef ATOM_OTA_STAGED
   // The download overwrites the spare partition, so a staged update gives way to the new offer.
   if (hasStaged_) {
     hasStaged_ = false;
@@ -1707,6 +1709,7 @@ void AtomClient::runPendingOta(const OtaUpdate& ota) {
 
   if (res.ok) {
     if (!resetEnabled_ && !ota.force && !safeMode_) {
+      installAwaitingReboot_ = true;
       requestReset(PendingReset::OtaReboot);
       return;
     }
@@ -1739,7 +1742,7 @@ void AtomClient::reportOtaProgress(const OtaProgress& p) {
   }
 }
 
-#ifdef ESP32
+#ifdef ATOM_OTA_STAGED
 
 void AtomClient::stepOtaDownload() {
   const AtomOTA::Download::State state = otaDownload_.step();
@@ -1838,8 +1841,12 @@ void AtomClient::runUpdatePolicy(uint32_t now) {
   if (!stagedAnnounced_) {
     stagedAnnounced_ = true;
     if (options_.cliStream) {
-      options_.cliStream->printf(
-          "[Atom][OTA] Update v%s ready, %s.\n", staged_.version.c_str(), reason.c_str());
+      Stream* out = options_.cliStream;
+      out->print(F("[Atom][OTA] Update v"));
+      out->print(staged_.version.c_str());
+      out->print(F(" ready, "));
+      out->print(reason.c_str());
+      out->println(F("."));
     }
     if (onUpdateReadyCb_) {
       UpdateOffer offer;
@@ -1928,14 +1935,17 @@ bool AtomClient::applyUpdate() {
   // The LED signal stays on through the reboot.
   LEDService::instance().startSignal(LED_SIGNAL_FIRMWARE_UPDATE);
   if (options_.cliStream) {
-    options_.cliStream->printf(
-        "[Atom][OTA] Installing v%s from %s. Rebooting...\n",
-        staged.version.c_str(),
-        staged.partition.c_str());
+    Stream* out = options_.cliStream;
+    out->print(F("[Atom][OTA] Installing v"));
+    out->print(staged.version.c_str());
+    out->print(F(" from "));
+    out->print(staged.partition.c_str());
+    out->println(F(". Rebooting..."));
   }
   p.status = "rebooting";
   reportOtaProgress(p);
   if (!resetEnabled_ && !staged.force && !safeMode_) {
+    installAwaitingReboot_ = true;
     requestReset(PendingReset::OtaReboot);
     return true;
   }
@@ -1945,7 +1955,7 @@ bool AtomClient::applyUpdate() {
   return true;
 }
 
-#else  // Staged updates, update policies and fallback need the ESP32's spare OTA partition.
+#else  // Staged updates, update policies and fallback need a spare slot to download into.
 
 void AtomClient::stepOtaDownload() {}
 void AtomClient::checkUpdatesAtBoot() {}
@@ -1960,7 +1970,7 @@ bool AtomClient::applyUpdate() {
   return false;
 }
 
-#endif  // ESP32
+#endif  // ATOM_OTA_STAGED
 
 void AtomClient::sendHelloAndResubscribe() {
   HelloFrame hello;
