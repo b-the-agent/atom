@@ -12,10 +12,15 @@ import (
 	"app/handlers/cliauthorizations"
 	"app/handlers/currentteam"
 	"app/handlers/dashboard"
+	"app/handlers/dashboardpages"
 	"app/handlers/fleetpages"
 	"app/handlers/invitationacceptances"
 	"app/handlers/ledgerpages"
 	"app/handlers/oauthauthorizations"
+	"app/handlers/publisheddashboardactions"
+	"app/handlers/publisheddashboardhistory"
+	"app/handlers/publisheddashboards"
+	"app/handlers/publisheddashboardstate"
 	"app/handlers/registrations"
 	"app/handlers/rolloutpages"
 	"app/handlers/sessions"
@@ -27,6 +32,15 @@ import (
 )
 
 func Web(route *routing.Router, cfg *config.Config) {
+	// Public dashboards, for anyone with the link.
+	route.Get("/d/{slug}", publisheddashboards.Show).Name("dashboards.published")
+	route.Get("/d/{slug}/state", publisheddashboardstate.Index).
+		Middleware(laravelmiddleware.ThrottlePerMinute(120).WithBucket("dashboard-state"))
+	route.Get("/d/{slug}/devices/{device}/variables/{key}/history", publisheddashboardhistory.Index).
+		Middleware(laravelmiddleware.ThrottlePerMinute(120).WithBucket("dashboard-history"))
+	route.Post("/d/{slug}/actions", publisheddashboardactions.Store).
+		Middleware(laravelmiddleware.ThrottlePerMinute(30).WithBucket("dashboard-actions"))
+
 	route.Middleware(auth.RedirectIfAuthenticated{}).Group(func(guest *routing.Router) {
 		guest.Get("/login", sessions.Create).Name("login")
 		guest.Post("/login", sessions.Store)
@@ -45,6 +59,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 		user.Middleware(middleware.ResolveTeam{}).Group(func(team *routing.Router) {
 			team.Get("/", dashboard.Index).Name("dashboard")
 			team.Get("/devices/{device}", dashboard.Show).Name("devices.show")
+			team.Get("/dashboards", dashboardpages.Index).Name("dashboards")
+			team.Get("/dashboards/{dashboard}", dashboardpages.Show).Name("dashboards.show")
 			team.Get("/fleets", fleetpages.Index).Name("fleets")
 			team.Get("/fleets/{fleet}", fleetpages.Show).Name("fleets.show")
 			team.Get("/ledgers", ledgerpages.Index).Name("ledgers")

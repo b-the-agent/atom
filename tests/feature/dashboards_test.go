@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"testing"
 
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+
 	"app/actions"
 	"app/models"
 	"app/tests"
@@ -19,7 +22,19 @@ type dashboardListResp struct {
 	Dashboards []models.Dashboard `json:"dashboards"`
 }
 
-func TestDashboardsOnlyShowTheTeamsOwnDevices(t *testing.T) {
+func dashboardSpec(elements map[string]any) map[string]any {
+	children := []string{}
+	for key := range elements {
+		children = append(children, key)
+	}
+	all := map[string]any{"root": map[string]any{"type": "Grid", "props": map[string]any{"columns": 2}, "children": children}}
+	for key, el := range elements {
+		all[key] = el
+	}
+	return map[string]any{"root": "root", "elements": all}
+}
+
+func TestDashboardsOnlyReachTheTeamsOwnDevices(t *testing.T) {
 	client := tests.New(t)
 	ctx := client.Context()
 	team, _ := newTeam(t, ctx)
@@ -30,32 +45,64 @@ func TestDashboardsOnlyShowTheTeamsOwnDevices(t *testing.T) {
 	lamp := authed.PostJSON("/api/v1/devices", map[string]any{"name": "lamp"}).AssertCreated().JSON[deviceResp]().Device
 	theirs := otherAuthed.PostJSON("/api/v1/devices", map[string]any{"name": "theirs"}).AssertCreated().JSON[deviceResp]().Device
 
-	widgets := []map[string]any{
-		{"id": "w1", "kind": "control", "device_id": lamp.ID, "component": "light"},
-		{"id": "w2", "kind": "chart", "device_id": lamp.ID, "component": "light", "role": "power", "hours": 24},
-	}
-	created := authed.PostJSON("/api/v1/dashboards", map[string]any{"name": "Living room", "widgets": widgets}).
+	spec := dashboardSpec(map[string]any{
+		"light": map[string]any{"type": "DeviceControl", "props": map[string]any{"device": lamp.ID, "component": "light"}, "children": []any{}},
+	})
+	created := authed.PostJSON("/api/v1/dashboards", map[string]any{"name": "Living room", "spec": spec}).
 		AssertCreated().JSON[dashboardResp]().Dashboard
-	if created.Name != "Living room" || len(created.Widgets.V) != 2 || created.Widgets.V[1].Hours != 24 {
+	if created.Name != "Living room" || created.Version != 1 || created.Public {
 		t.Fatalf("unexpected dashboard: %+v", created)
 	}
 
-	invalid := [][]map[string]any{
-		{{"id": "w1", "kind": "control", "device_id": theirs.ID, "component": "light"}},
-		{{"id": "w1", "kind": "gauge", "device_id": lamp.ID, "component": "light"}},
-		{{"id": "w1", "kind": "chart", "device_id": lamp.ID, "component": "light", "hours": 0}},
-		{widgets[0], widgets[0]},
+	invalid := map[string]map[string]any{
+		"another team's device": dashboardSpec(map[string]any{
+			"x": map[string]any{"type": "DeviceValue", "props": map[string]any{"device": theirs.ID, "variable": "temp"}, "children": []any{}},
+		}),
+		"another team's device in a state path": dashboardSpec(map[string]any{
+			"x": map[string]any{"type": "Text", "props": map[string]any{"text": map[string]any{"$state": fmt.Sprintf("/devices/%d/variables/temp", theirs.ID)}}, "children": []any{}},
+		}),
+		"a missing child": {"root": "root", "elements": map[string]any{"root": map[string]any{"type": "Grid", "props": map[string]any{}, "children": []any{"ghost"}}}},
+		"a cycle": {"root": "a", "elements": map[string]any{
+			"a": map[string]any{"type": "Stack", "props": map[string]any{}, "children": []any{"b"}},
+			"b": map[string]any{"type": "Stack", "props": map[string]any{}, "children": []any{"a"}},
+		}},
+		"an element not under the root": {"root": "root", "elements": map[string]any{
+			"root":  map[string]any{"type": "Grid", "props": map[string]any{}, "children": []any{}},
+			"stray": map[string]any{"type": "DeviceValue", "props": map[string]any{"device": lamp.ID, "variable": "temp"}, "children": []any{"stray"}},
+		}},
+		"a device action in watch": dashboardSpec(map[string]any{
+			"x": map[string]any{"type": "Text", "props": map[string]any{"text": "hi"}, "children": []any{}, "watch": map[string]any{
+				"/devices/1/online": map[string]any{"action": "atom.callFunction", "params": map[string]any{"device": lamp.ID, "function": "reboot"}},
+			}},
+		}),
+		"a device action with a dynamic device": dashboardSpec(map[string]any{
+			"x": map[string]any{"type": "Button", "props": map[string]any{"label": "Go"}, "children": []any{}, "on": map[string]any{
+				"press": map[string]any{"action": "atom.callFunction", "params": map[string]any{"device": map[string]any{"$state": "/pick"}, "function": "on"}},
+			}},
+		}),
 	}
-	for _, w := range invalid {
-		authed.PostJSON("/api/v1/dashboards", map[string]any{"name": "Bad", "widgets": w}).AssertStatus(http.StatusUnprocessableEntity)
+	for name, bad := range invalid {
+		res := authed.PostJSON("/api/v1/dashboards", map[string]any{"name": "Bad", "spec": bad})
+		if res.Status != http.StatusUnprocessableEntity {
+			t.Errorf("a spec with %s: want 422, got %d: %s", name, res.Status, res.Body)
+		}
 	}
 
 	path := fmt.Sprintf("/api/v1/dashboards/%d", created.ID)
-	renamed := authed.PatchJSON(path, map[string]any{"name": "Den"}).AssertOK().JSON[dashboardResp]().Dashboard
-	if renamed.Name != "Den" || len(renamed.Widgets.V) != 2 {
-		t.Fatalf("renaming changed the widgets: %+v", renamed)
+	patched := authed.PatchJSON(path, map[string]any{
+		"version": 1,
+		"patch": []map[string]any{
+			{"op": "add", "path": "/elements/title", "value": map[string]any{"type": "Heading", "props": map[string]any{"text": "Lights"}, "children": []any{}}},
+			{"op": "add", "path": "/elements/root/children/0", "value": "title"},
+		},
+	}).AssertOK().JSON[dashboardResp]().Dashboard
+	children := patched.Spec.V["elements"].(map[string]any)["root"].(map[string]any)["children"].([]any)
+	if patched.Version != 2 || len(children) != 2 || children[0] != "title" {
+		t.Fatalf("patch was not applied in order: version %d, children %v", patched.Version, children)
 	}
-	authed.PatchJSON(path, map[string]any{"widgets": invalid[0]}).AssertStatus(http.StatusUnprocessableEntity)
+	authed.PatchJSON(path, map[string]any{"version": 1, "name": "Stale"}).AssertStatus(http.StatusConflict)
+	authed.PatchJSON(path, map[string]any{"patch": []map[string]any{{"op": "remove", "path": "/elements/nope"}}}).
+		AssertStatus(http.StatusUnprocessableEntity)
 
 	otherAuthed.GetJSON(path).AssertNotFound()
 	otherAuthed.PatchJSON(path, map[string]any{"name": "Mine"}).AssertNotFound()
@@ -66,6 +113,99 @@ func TestDashboardsOnlyShowTheTeamsOwnDevices(t *testing.T) {
 
 	authed.DeleteJSON(path).AssertNoContent()
 	authed.GetJSON(path).AssertNotFound()
+}
+
+func TestOnlyManagersPublishDashboards(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	team, _ := newTeam(t, ctx)
+	user := newMember(t, ctx, team, models.RoleMember)
+	member := client.ActingAs(&user)
+	admin := client.WithToken(newToken(t, ctx, team, models.TokenScopeAdmin))
+
+	member.PostJSON("/api/v1/dashboards", map[string]any{"name": "Mine", "slug": "mine", "public": true}).AssertForbidden()
+	created := member.PostJSON("/api/v1/dashboards", map[string]any{"name": "Mine"}).AssertCreated().JSON[dashboardResp]().Dashboard
+	path := fmt.Sprintf("/api/v1/dashboards/%d", created.ID)
+	member.PatchJSON(path, map[string]any{"slug": "mine", "public": true}).AssertForbidden()
+
+	admin.PatchJSON(path, map[string]any{"public": true}).AssertStatus(http.StatusUnprocessableEntity)
+	admin.PatchJSON(path, map[string]any{"slug": "mine", "public": true}).AssertOK()
+	admin.PostJSON("/api/v1/dashboards", map[string]any{"name": "Copy", "slug": "mine"}).AssertStatus(http.StatusUnprocessableEntity)
+
+	// Once published, the spec decides what visitors reach, so members can't change it.
+	member.PatchJSON(path, map[string]any{"spec": map[string]any{}}).AssertForbidden()
+	member.PatchJSON(path, map[string]any{"name": "Renamed"}).AssertOK()
+}
+
+func TestPublishedDashboardsExposeOnlyWhatTheirSpecReaches(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	team, _ := newTeam(t, ctx)
+	authed := client.WithToken(newToken(t, ctx, team, models.TokenScopeAdmin))
+
+	porch := authed.PostJSON("/api/v1/devices", map[string]any{"name": "porch"}).AssertCreated().JSON[deviceResp]().Device
+	shed := authed.PostJSON("/api/v1/devices", map[string]any{"name": "shed"}).AssertCreated().JSON[deviceResp]().Device
+	for key, value := range map[string]any{"temp": 21.5, "light_on": true, "wifi_password": "hunter2", "mode": "eco"} {
+		if _, err := actions.UpsertVariable(ctx, porch.ID, key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := model.Update(ctx, &porch, db.Values{"components_json": `[{"name":"light","type":"light","function":"light","states":{"power":"light_on"}}]`}); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := dashboardSpec(map[string]any{
+		"light": map[string]any{"type": "DeviceControl", "props": map[string]any{"device": porch.ID, "component": "light"}, "children": []any{}},
+		"temp":  map[string]any{"type": "DeviceValue", "props": map[string]any{"device": porch.ID, "variable": "temp"}, "children": []any{}},
+		"mode": map[string]any{"type": "Button", "props": map[string]any{"label": "Eco"}, "children": []any{}, "on": map[string]any{
+			"press": map[string]any{"action": "atom.setVariable", "params": map[string]any{"device": porch.ID, "variable": "mode", "value": "eco"}},
+		}},
+		"beep": map[string]any{"type": "Button", "props": map[string]any{"label": "Beep"}, "children": []any{}, "on": map[string]any{
+			"press": map[string]any{"action": "atom.callFunction", "params": map[string]any{"device": porch.ID, "function": "beep", "arg": "short"}},
+		}},
+	})
+	created := authed.PostJSON("/api/v1/dashboards", map[string]any{"name": "Porch", "spec": spec}).AssertCreated().JSON[dashboardResp]().Dashboard
+	path := fmt.Sprintf("/api/v1/dashboards/%d", created.ID)
+
+	visitor := client
+	visitor.GetJSON("/d/porch/state").AssertNotFound()
+
+	authed.PatchJSON(path, map[string]any{"slug": "porch", "public": true}).AssertOK()
+	state := visitor.GetJSON("/d/porch/state").AssertOK().JSON[struct {
+		Devices []actions.PublicDevice `json:"devices"`
+	}]()
+	if len(state.Devices) != 1 || state.Devices[0].ID != porch.ID {
+		t.Fatalf("want only the porch device, got %+v", state.Devices)
+	}
+	vars := state.Devices[0].Variables
+	if vars["temp"] != 21.5 || vars["light_on"] != true || vars["mode"] != "eco" {
+		t.Fatalf("missing a reached variable: %v", vars)
+	}
+	if _, leaked := vars["wifi_password"]; leaked {
+		t.Fatalf("a variable the spec doesn't reach was exposed: %v", vars)
+	}
+	visitor.GetJSON(fmt.Sprintf("/d/porch/devices/%d/variables/temp/history", porch.ID)).AssertOK()
+	visitor.GetJSON(fmt.Sprintf("/d/porch/devices/%d/variables/wifi_password/history", porch.ID)).AssertNotFound()
+	visitor.GetJSON(fmt.Sprintf("/d/porch/devices/%d/variables/temp/history", shed.ID)).AssertNotFound()
+
+	setMode := map[string]any{"action": "atom.setVariable", "device": porch.ID, "variable": "mode", "value": "away"}
+	visitor.PostJSON("/d/porch/actions", setMode).AssertForbidden()
+
+	authed.PatchJSON(path, map[string]any{"interactive": true}).AssertOK()
+	visitor.PostJSON("/d/porch/actions", setMode).AssertOK()
+	visitor.PostJSON("/d/porch/actions", map[string]any{"action": "atom.setVariable", "device": porch.ID, "variable": "wifi_password", "value": "x"}).AssertNotFound()
+	visitor.PostJSON("/d/porch/actions", map[string]any{"action": "atom.callFunction", "device": porch.ID, "function": "reboot"}).AssertNotFound()
+	visitor.PostJSON("/d/porch/actions", map[string]any{"action": "atom.setVariable", "device": shed.ID, "variable": "mode", "value": "x"}).AssertNotFound()
+	// A button's function runs only with the argument the spec gives it.
+	visitor.PostJSON("/d/porch/actions", map[string]any{"action": "atom.callFunction", "device": porch.ID, "function": "beep", "arg": "long"}).AssertNotFound()
+	visitor.PostJSON("/d/porch/actions", map[string]any{"action": "atom.callFunction", "device": porch.ID, "function": "beep", "arg": "short"}).
+		AssertStatus(http.StatusServiceUnavailable)
+	// The light's own function is reachable through its control; the device is offline, so the call fails there.
+	visitor.PostJSON("/d/porch/actions", map[string]any{"action": "atom.callFunction", "device": porch.ID, "function": "light", "arg": "on"}).
+		AssertStatus(http.StatusServiceUnavailable)
+
+	authed.PatchJSON(path, map[string]any{"public": false}).AssertOK()
+	visitor.GetJSON("/d/porch/state").AssertNotFound()
 }
 
 func TestVariableHistoryChartsNumbersAndSwitches(t *testing.T) {

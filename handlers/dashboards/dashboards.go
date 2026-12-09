@@ -2,6 +2,9 @@ package dashboards
 
 import (
 	"fmt"
+	"maps"
+	"net/http"
+	"slices"
 
 	"go.laravel.com/db"
 	"go.laravel.com/model"
@@ -9,31 +12,47 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/middleware"
 	"app/models"
 )
 
-const maxWidgets = 100
+const slugPattern = `^[a-z0-9][a-z0-9-]{1,62}$`
 
 type StoreDashboard struct {
-	Name    string                   `json:"name"`
-	Widgets []models.DashboardWidget `json:"widgets"`
+	Name        string         `json:"name"`
+	Spec        map[string]any `json:"spec"`
+	Slug        *string        `json:"slug"`
+	Public      bool           `json:"public"`
+	Interactive bool           `json:"interactive"`
 }
 
 func (f *StoreDashboard) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Name, rule.Required, rule.Max(100)),
+		rule.Field(&f.Slug, rule.Regex(slugPattern)),
 	)
 }
 
+// UpdateDashboard changes only the fields sent. Patch is an RFC 6902 JSON
+// Patch applied to the stored spec, so an agent can send one small edit
+// instead of the whole spec. Version, when sent, must match the stored one,
+// so the editor, MCP agents and the console's agent can't overwrite each
+// other's edits unseen.
 type UpdateDashboard struct {
-	Name    validation.Sometimes[string]                   `json:"name"`
-	Widgets validation.Sometimes[[]models.DashboardWidget] `json:"widgets"`
+	Name        validation.Sometimes[string]            `json:"name"`
+	Spec        validation.Sometimes[map[string]any]    `json:"spec"`
+	Patch       validation.Sometimes[[]actions.PatchOp] `json:"patch"`
+	Version     validation.Sometimes[int]               `json:"version"`
+	Slug        validation.Sometimes[*string]           `json:"slug"`
+	Public      validation.Sometimes[bool]              `json:"public"`
+	Interactive validation.Sometimes[bool]              `json:"interactive"`
 }
 
 func (f *UpdateDashboard) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Name, rule.Required, rule.Max(100)),
+		rule.Field(&f.Slug, rule.Regex(slugPattern)),
 	)
 }
 
@@ -47,22 +66,31 @@ func Index(r *web.Request) *web.Response {
 }
 
 func Store(r *web.Request) *web.Response {
+	// A fleet token sees only its fleet's devices, and dashboards belong to the whole team.
+	if middleware.CallerFrom(r).Fleet != "" {
+		return web.Abort(http.StatusForbidden)
+	}
 	form, err := r.Validate[StoreDashboard]()
 	if err != nil {
 		return web.Fail(err)
 	}
-	widgets := form.Widgets
-	if widgets == nil {
-		widgets = []models.DashboardWidget{}
+	if (form.Public || form.Interactive) && !middleware.CallerFrom(r).Can(middleware.Manage) {
+		return web.Abortf(http.StatusForbidden, "only owners and admins can publish dashboards")
 	}
-	if invalid := checkWidgets(r, widgets); invalid != nil {
+	spec := cleanSpec(form.Spec)
+	form.Slug = noBlank(form.Slug)
+	if invalid := check(r, 0, spec, form.Slug, form.Public); invalid != nil {
 		return web.InvalidErrors(invalid)
 	}
 
 	dashboard := models.Dashboard{
-		TeamID:  middleware.CallerFrom(r).Team.ID,
-		Name:    form.Name,
-		Widgets: db.NewJSON(widgets),
+		TeamID:      middleware.CallerFrom(r).Team.ID,
+		Name:        form.Name,
+		Spec:        db.NewJSON(spec),
+		Version:     1,
+		Slug:        form.Slug,
+		Public:      form.Public,
+		Interactive: form.Interactive,
 	}
 	if err := model.Create(r, &dashboard); err != nil {
 		return web.Fail(err)
@@ -90,24 +118,74 @@ func Update(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	values := db.Values{}
+	if form.Version.Present && form.Version.Value != dashboard.Version {
+		return web.Abortf(http.StatusConflict, "the dashboard changed since version %d; it is at version %d", form.Version.Value, dashboard.Version)
+	}
+	// A published page's spec decides what visitors reach, so changing it is publishing too.
+	publishing := form.Public.Present || form.Interactive.Present ||
+		(dashboard.Public && (form.Spec.Present || form.Patch.Present || form.Slug.Present))
+	if publishing && !middleware.CallerFrom(r).Can(middleware.Manage) {
+		return web.Abortf(http.StatusForbidden, "only owners and admins can publish dashboards or change published ones")
+	}
+
+	spec := dashboard.Spec.V
+	switch {
+	case form.Spec.Present && form.Patch.Present:
+		var invalid validation.Errors
+		invalid.Add("patch", "Send either spec or patch, not both.")
+		return web.InvalidErrors(invalid)
+	case form.Spec.Present:
+		spec = form.Spec.Value
+	case form.Patch.Present:
+		patched, err := actions.ApplyPatch(spec, form.Patch.Value)
+		if err != nil {
+			var invalid validation.Errors
+			invalid.Add("patch", err.Error())
+			return web.InvalidErrors(invalid)
+		}
+		spec = patched
+	}
+	spec = cleanSpec(spec)
+
+	slug := dashboard.Slug
+	if form.Slug.Present {
+		slug = noBlank(form.Slug.Value)
+	}
+	public := dashboard.Public
+	if form.Public.Present {
+		public = form.Public.Value
+	}
+	if invalid := check(r, dashboard.ID, spec, slug, public); invalid != nil {
+		return web.InvalidErrors(invalid)
+	}
+
+	values := db.Values{
+		"spec_json": db.NewJSON(spec),
+		"slug":      slug,
+		"public":    public,
+		"version":   dashboard.Version + 1,
+	}
 	if form.Name.Present {
 		values["name"] = form.Name.Value
 	}
-	if form.Widgets.Present {
-		widgets := form.Widgets.Value
-		if widgets == nil {
-			widgets = []models.DashboardWidget{}
-		}
-		if invalid := checkWidgets(r, widgets); invalid != nil {
-			return web.InvalidErrors(invalid)
-		}
-		values["widgets_json"] = db.NewJSON(widgets)
+	if form.Interactive.Present {
+		values["interactive"] = form.Interactive.Value
 	}
-	if len(values) > 0 {
-		if err := model.Update(r, &dashboard, values); err != nil {
-			return web.Fail(err)
-		}
+	// The version in the WHERE makes the check and the write one step, so of
+	// two saves from the same version only the first lands.
+	updated, err := model.Query[models.Dashboard]().
+		WhereEq("id", dashboard.ID).
+		WhereEq("version", dashboard.Version).
+		Update(r, values)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if updated == 0 {
+		return web.Abortf(http.StatusConflict, "the dashboard changed while saving; read it again")
+	}
+	dashboard, err = model.Query[models.Dashboard]().Find(r, dashboard.ID)
+	if err != nil {
+		return web.Fail(err)
 	}
 
 	return web.JSON(map[string]any{"dashboard": dashboard})
@@ -125,55 +203,53 @@ func Destroy(r *web.Request) *web.Response {
 	return web.NoContent()
 }
 
-// checkWidgets rejects widgets that name another team's device. Components
-// are not checked against the device, which may not have said hello yet.
-func checkWidgets(r *web.Request, widgets []models.DashboardWidget) validation.Errors {
+// noBlank treats an empty slug as none, so it never collides in the unique index.
+func noBlank(slug *string) *string {
+	if slug == nil || *slug == "" {
+		return nil
+	}
+	return slug
+}
+
+// cleanSpec drops seeded device state, which the page fills from the device
+// itself, so a spec can't show made-up readings.
+func cleanSpec(spec map[string]any) map[string]any {
+	if spec == nil {
+		return map[string]any{}
+	}
+	if state, ok := spec["state"].(map[string]any); ok {
+		delete(state, "devices")
+	}
+	return spec
+}
+
+// check rejects a malformed spec, one that reaches another team's device or
+// binds a device action unsafely, a taken slug, and publishing without one.
+func check(r *web.Request, id int64, spec map[string]any, slug *string, public bool) validation.Errors {
 	var invalid validation.Errors
-	if len(widgets) > maxWidgets {
-		invalid.Add("widgets", fmt.Sprintf("A dashboard holds at most %d widgets.", maxWidgets))
-		return invalid
+	for _, problem := range actions.CheckDashboardSpec(spec) {
+		invalid.Add("spec", problem)
 	}
 
-	ids := map[string]bool{}
-	deviceIDs := []int64{}
-	for i, w := range widgets {
-		field := fmt.Sprintf("widgets.%d", i)
-		switch {
-		case w.ID == "" || len(w.ID) > 64:
-			invalid.Add(field+".id", "Each widget needs an id of 1 to 64 characters.")
-		case ids[w.ID]:
-			invalid.Add(field+".id", "Widget ids must be unique.")
+	refs, problems := actions.DashboardReferences(spec)
+	for _, problem := range problems {
+		invalid.Add("spec", problem)
+	}
+	if len(refs) > 0 {
+		ids := slices.Collect(maps.Keys(refs))
+		owned, err := middleware.Scoped[models.Device](r).WhereIn("id", ids).Count(r)
+		if err != nil || int(owned) != len(ids) {
+			invalid.Add("spec", "The spec names a device that does not exist.")
 		}
-		ids[w.ID] = true
-		if w.Kind != models.WidgetControl && w.Kind != models.WidgetValue && w.Kind != models.WidgetChart {
-			invalid.Add(field+".kind", "The kind must be control, value, or chart.")
-		}
-		if w.Component == "" || len(w.Component) > 64 {
-			invalid.Add(field+".component", "Each widget needs a component name.")
-		}
-		if w.Kind == models.WidgetChart && (w.Hours < 1 || w.Hours > 168) {
-			invalid.Add(field+".hours", "A chart covers 1 to 168 hours.")
-		}
-		if len(w.Title) > 100 || len(w.Role) > 64 {
-			invalid.Add(field, "The title or role is too long.")
-		}
-		deviceIDs = append(deviceIDs, w.DeviceID)
 	}
 
-	if len(deviceIDs) > 0 {
-		devices, err := middleware.Scoped[models.Device](r).WhereIn("id", deviceIDs).Get(r)
-		if err != nil {
-			invalid.Add("widgets", "Could not check the widgets' devices.")
-			return invalid
-		}
-		owned := map[int64]bool{}
-		for _, d := range devices {
-			owned[d.ID] = true
-		}
-		for i, w := range widgets {
-			if !owned[w.DeviceID] {
-				invalid.Add(fmt.Sprintf("widgets.%d.device_id", i), "The device does not exist.")
-			}
+	if public && (slug == nil || *slug == "") {
+		invalid.Add("slug", "Publishing a dashboard needs a slug for its address.")
+	}
+	if slug != nil && *slug != "" {
+		taken, err := model.Query[models.Dashboard]().WhereEq("slug", *slug).WhereNe("id", id).Exists(r)
+		if err != nil || taken {
+			invalid.Add("slug", fmt.Sprintf("The address /d/%s is taken.", *slug))
 		}
 	}
 

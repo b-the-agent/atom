@@ -11,6 +11,7 @@ import (
 
 	"app/handlers/clilogins"
 	"app/handlers/clilogintokens"
+	"app/handlers/dashboardcatalog"
 	"app/handlers/dashboards"
 	"app/handlers/deviceapprovals"
 	"app/handlers/devicecommands"
@@ -123,6 +124,7 @@ func API(route *routing.Router, cfg *config.Config) {
 		operate.Post("/fleets/{fleet}/ota", fleetota.Store)
 		operate.Post("/ota/{deployment}/apply", otaapplications.Store)
 
+		operate.Get("/dashboard-catalog", dashboardcatalog.Show)
 		operate.Get("/dashboards", dashboards.Index)
 		operate.Post("/dashboards", dashboards.Store)
 		operate.Get("/dashboards/{dashboard}", dashboards.Show)

@@ -28,4 +28,5 @@ var All = []db.Migration{
 	{Name: "2026_12_08_000018_add_fleet_to_api_tokens_table", Run: addFleetToAPITokensTable},
 	{Name: "2026_12_08_000019_add_provisioning_to_devices_table", Run: addProvisioningToDevicesTable},
 	{Name: "2026_12_08_000020_create_dashboards_tables", Run: createDashboardsTables},
+	{Name: "2026_12_09_000021_add_specs_to_dashboards_table", Run: addSpecsToDashboardsTable},
 }
