@@ -11,6 +11,7 @@ import (
 
 	"app/handlers/clilogins"
 	"app/handlers/clilogintokens"
+	"app/handlers/dashboards"
 	"app/handlers/deviceapprovals"
 	"app/handlers/devicecommands"
 	"app/handlers/deviceevents"
@@ -42,6 +43,7 @@ import (
 	"app/handlers/teammembers"
 	"app/handlers/teams"
 	"app/handlers/tokens"
+	"app/handlers/variablehistory"
 	"app/handlers/ws"
 	"app/middleware"
 )
@@ -81,6 +83,7 @@ func API(route *routing.Router, cfg *config.Config) {
 		operate.Get("/devices/{device}/variables", devicevariables.Index)
 		operate.Get("/devices/{device}/variables/{key}", devicevariables.Show)
 		operate.Put("/devices/{device}/variables/{key}", devicevariables.Update)
+		operate.Get("/devices/{device}/variables/{key}/history", variablehistory.Index)
 		operate.Post("/devices/{device}/functions/{name}", devicefunctions.Store)
 		operate.Get("/devices/{device}/telemetry", devicetelemetry.Index)
 		operate.Post("/devices/{device}/info", deviceinfo.Store)
@@ -119,6 +122,12 @@ func API(route *routing.Router, cfg *config.Config) {
 		operate.Post("/fleets/{fleet}/devices", fleetdevices.Store)
 		operate.Post("/fleets/{fleet}/ota", fleetota.Store)
 		operate.Post("/ota/{deployment}/apply", otaapplications.Store)
+
+		operate.Get("/dashboards", dashboards.Index)
+		operate.Post("/dashboards", dashboards.Store)
+		operate.Get("/dashboards/{dashboard}", dashboards.Show)
+		operate.Patch("/dashboards/{dashboard}", dashboards.Update)
+		operate.Delete("/dashboards/{dashboard}", dashboards.Destroy)
 
 		operate.Get("/rollouts", rollouts.Index)
 		operate.Post("/rollouts", rollouts.Store)

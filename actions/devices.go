@@ -168,8 +168,12 @@ func UpsertVariable(ctx context.Context, deviceID int64, key string, value any) 
 		WhereEq("key", key).
 		First(ctx)
 	if err == nil {
+		changed := existing.ValueJSON != string(encoded)
 		if err := model.Update(ctx, &existing, db.Values{"value_json": string(encoded)}); err != nil {
 			return nil, fmt.Errorf("update device variable: %w", err)
+		}
+		if changed {
+			recordVariableSample(ctx, deviceID, key, (&models.DeviceVariable{ValueJSON: string(encoded)}).DecodeValue())
 		}
 
 		return existing.DecodeValue(), nil
@@ -188,6 +192,7 @@ func UpsertVariable(ctx context.Context, deviceID int64, key string, value any) 
 	if err := model.Create(ctx, &v); err != nil {
 		return nil, fmt.Errorf("create device variable: %w", err)
 	}
+	recordVariableSample(ctx, deviceID, key, v.DecodeValue())
 
 	return v.DecodeValue(), nil
 }
