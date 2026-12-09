@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
+	"go.laravel.com/storage"
 
 	"app/eventbus"
 	"app/models"
@@ -335,4 +337,43 @@ func rolloutOffers(ctx context.Context, dep models.OTADeployment) bool {
 // regardless of its update policy.
 func ApplyOTADeployment(ctx context.Context, dep models.OTADeployment) bool {
 	return services.From(ctx).Bus.SendOTAApply(dep.DeviceID, dep.ID)
+}
+
+// MaxOTAChunk caps one ota.chunk reply. Devices without a second TLS session
+// for an HTTP download, such as a Xenon behind its Argon gateway, fetch their
+// image this way over the socket they already have.
+const MaxOTAChunk = 4096
+
+// ReadOTAChunk returns up to length bytes of a deployment's firmware image
+// from offset, and the image's total size. The deployment must be the device's own.
+func ReadOTAChunk(ctx context.Context, teamID int64, device models.Device, deploymentID, offset int64, length int) ([]byte, int64, error) {
+	dep, err := model.Query[models.OTADeployment]().WhereEq("team_id", teamID).Find(ctx, deploymentID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("find ota deployment: %w", err)
+	}
+	if dep.DeviceID != device.ID {
+		return nil, 0, ErrDeploymentDeviceDiff
+	}
+	release, err := model.Query[models.FirmwareRelease]().WhereEq("team_id", teamID).Find(ctx, dep.ReleaseID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("find release: %w", err)
+	}
+	if offset < 0 || offset > release.SizeBytes {
+		return nil, release.SizeBytes, errors.New("offset is outside the image")
+	}
+	length = min(max(length, 0), MaxOTAChunk, int(release.SizeBytes-offset))
+
+	file, err := storage.Use("local").ReadStream(ctx, release.StoragePath)
+	if err != nil {
+		return nil, release.SizeBytes, fmt.Errorf("open release: %w", err)
+	}
+	defer file.Close()
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return nil, release.SizeBytes, fmt.Errorf("seek release: %w", err)
+	}
+	chunk := make([]byte, length)
+	if _, err := io.ReadFull(file, chunk); err != nil {
+		return nil, release.SizeBytes, fmt.Errorf("read release: %w", err)
+	}
+	return chunk, release.SizeBytes, nil
 }

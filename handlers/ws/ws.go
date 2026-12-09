@@ -58,6 +58,8 @@ type clientFrame struct {
 	DeploymentID    int64                    `json:"deployment_id,omitempty"`
 	Status          string                   `json:"status,omitempty"`
 	Progress        int                      `json:"progress,omitempty"`
+	Offset          int64                    `json:"offset,omitempty"`
+	Length          int                      `json:"length,omitempty"`
 	Vitals          map[string]any           `json:"vitals,omitempty"`
 	Reason          string                   `json:"reason,omitempty"`
 	SleepSeconds    int                      `json:"sleep_seconds,omitempty"`
@@ -619,6 +621,7 @@ var deviceOnly = map[string]bool{
 	"device.goodbye":        true,
 	"device.command.result": true,
 	"ota.status":            true,
+	"ota.chunk":             true,
 	"variable.set":          true,
 	"variable.value":        true,
 	"telemetry":             true,
@@ -742,6 +745,20 @@ func (c *connection) handle(ctx context.Context, frame clientFrame) {
 		if _, err := actions.UpdateOTADeploymentStatus(ctx, c.caller.Team.ID, frame.DeploymentID, device, frame.Status, frame.Progress, frame.Error); err != nil {
 			c.send(errorFrame("failed to update ota status"))
 		}
+
+	case "ota.chunk":
+		reply := map[string]any{"type": "ota.data", "deployment_id": frame.DeploymentID, "offset": frame.Offset}
+		data, size, err := actions.ReadOTAChunk(ctx, c.caller.Team.ID, *device, frame.DeploymentID, frame.Offset, frame.Length)
+		if err != nil {
+			reply["error"] = "cannot read the firmware image"
+			if errors.Is(err, actions.ErrDeploymentDeviceDiff) {
+				reply["error"] = err.Error()
+			}
+		} else {
+			reply["data"] = data
+		}
+		reply["size"] = size
+		c.send(reply)
 
 	case "variable.set":
 		if _, err := actions.UpsertVariable(ctx, device.ID, frame.Key, frame.Value); err != nil {

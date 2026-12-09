@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -737,5 +738,95 @@ func TestStagedUpdateInstallsWhenAnOperatorAppliesIt(t *testing.T) {
 	frame := readFrameOfType(t, ctx, devConn, "ota.apply")
 	if int64(frame["deployment_id"].(float64)) != dep.ID {
 		t.Fatalf("unexpected ota.apply frame: %+v", frame)
+	}
+}
+
+// A device without its own HTTP path, such as a Thread node behind a gateway,
+// reads its image over the socket in chunks; only its own deployments.
+func TestOTAImageChunksOverTheSocket(t *testing.T) {
+	app, srv := startLiveTestServer(t)
+	appCtx := app.Context(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	deploy := func(team models.Team, image []byte) (string, int64) {
+		t.Helper()
+		admin := newToken(t, appCtx, team, models.TokenScopeAdmin)
+		_, rel := uploadRelease(t, ctx, srv.URL, admin, "file", "fw.bin", image, map[string]string{"version": "0.2.0"})
+		body, _ := json.Marshal(map[string]any{"name": "node", "firmware_version": "0.1.0"})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/v1/devices", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+admin)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dev deviceCreateResp
+		_ = json.NewDecoder(resp.Body).Decode(&dev)
+		resp.Body.Close()
+
+		body, _ = json.Marshal(map[string]any{"release_id": rel.Release.ID})
+		req, _ = http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/api/v1/devices/%d/ota", srv.URL, dev.Device.ID), bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+admin)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err = http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var deployed otaDeployResp
+		_ = json.NewDecoder(resp.Body).Decode(&deployed)
+		resp.Body.Close()
+		if deployed.Deployment.ID == 0 {
+			t.Fatalf("deploy failed: %d", resp.StatusCode)
+		}
+		return dev.Token, deployed.Deployment.ID
+	}
+
+	team, _ := newTeam(t, appCtx)
+	otherTeam, _ := newTeam(t, appCtx)
+	image := bytes.Repeat([]byte("0123456789abcdef"), 400) // 6400 bytes: more than one chunk
+	token, depID := deploy(team, image)
+	_, sameTeamDep := deploy(team, []byte("another device's image"))
+	_, otherTeamDep := deploy(otherTeam, []byte("another team's image"))
+
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/ws?token="+token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	readFrameOfType(t, ctx, conn, "connected")
+
+	chunk := func(dep, offset int64, length int) wsFrame {
+		t.Helper()
+		if err := wsjson.Write(ctx, conn, map[string]any{"type": "ota.chunk", "deployment_id": dep, "offset": offset, "length": length}); err != nil {
+			t.Fatal(err)
+		}
+		return readFrameOfType(t, ctx, conn, "ota.data")
+	}
+
+	var got []byte
+	for offset := int64(0); offset < int64(len(image)); {
+		reply := chunk(depID, offset, 5000)
+		if reply["error"] != nil || int64(reply["size"].(float64)) != int64(len(image)) || int64(reply["offset"].(float64)) != offset {
+			t.Fatalf("chunk at %d: %+v", offset, reply)
+		}
+		data, err := base64.StdEncoding.DecodeString(reply["data"].(string))
+		if err != nil || len(data) == 0 || len(data) > actions.MaxOTAChunk {
+			t.Fatalf("chunk at %d: %d bytes, %v", offset, len(data), err)
+		}
+		got = append(got, data...)
+		offset += int64(len(data))
+	}
+	if !bytes.Equal(got, image) {
+		t.Fatal("reassembled image differs from the release")
+	}
+
+	for name, dep := range map[string]int64{"same team": sameTeamDep, "other team": otherTeamDep} {
+		if reply := chunk(dep, 0, 1024); reply["error"] == nil || reply["data"] != nil {
+			t.Fatalf("%s deployment: expected an error, got %+v", name, reply)
+		}
+	}
+	if reply := chunk(depID, int64(len(image))+1, 1024); reply["error"] == nil {
+		t.Fatalf("offset past the end: expected an error, got %+v", reply)
 	}
 }
