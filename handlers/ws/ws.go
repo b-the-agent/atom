@@ -72,6 +72,20 @@ type clientFrame struct {
 	Records []telemetry.DeviceRecord `json:"records,omitempty"`
 	Dropped telemetry.Dropped        `json:"dropped"`
 
+	// ui.* frames from a device's screens
+	Display    json.RawMessage `json:"display,omitempty"`
+	Spec       json.RawMessage `json:"spec,omitempty"`
+	Revision   int             `json:"revision,omitempty"`
+	Element    string          `json:"element,omitempty"`
+	Event      string          `json:"event,omitempty"`
+	Region     string          `json:"region,omitempty"`
+	Path       string          `json:"path,omitempty"`
+	Width      int             `json:"width,omitempty"`
+	Height     int             `json:"height,omitempty"`
+	Format     string          `json:"format,omitempty"`
+	Fit        string          `json:"fit,omitempty"`
+	Background string          `json:"background,omitempty"`
+
 	// Atom Connect: a gateway relays devices that have no network of their own.
 	Node  string          `json:"node,omitempty"`
 	Token string          `json:"token,omitempty"`
@@ -321,6 +335,9 @@ func writeLoop(
 			}
 			if update.Components != nil {
 				frame["components"] = update.Components
+			}
+			if update.Screen != nil {
+				frame["screen"] = update.Screen
 			}
 			if !writeFrame(frame) {
 				return
@@ -637,6 +654,12 @@ var deviceOnly = map[string]bool{
 	"keepalive":             true,
 	"ledger.get":            true,
 	"ledger.set":            true,
+	"ui.hello":              true,
+	"ui.ack":                true,
+	"ui.event":              true,
+	"ui.state":              true,
+	"ui.view.get":           true,
+	"ui.asset.get":          true,
 }
 
 func (c *connection) handle(ctx context.Context, frame clientFrame) {
@@ -810,6 +833,9 @@ func (c *connection) handle(ctx context.Context, frame clientFrame) {
 		}
 		_ = actions.RecordDeviceInfo(ctx, c.bus, device, latestSys(frame.Records))
 
+	case "ui.hello", "ui.ack", "ui.event", "ui.state", "ui.view.get", "ui.asset.get":
+		c.screenFrame(ctx, frame)
+
 	case "function.result":
 		if frame.CallID == "" {
 			c.send(errorFrame("call_id is required"))
@@ -878,6 +904,64 @@ func (c *connection) publish(ctx context.Context, frame clientFrame) {
 	c.published++
 	if frame.AckID != "" {
 		c.send(map[string]any{"type": "publish.ack", "ack_id": frame.AckID, "ok": true, "event_id": ev.ID})
+	}
+}
+
+// screenFrame handles what a device's screens send. ui.hello carries the
+// display as an object; the other frames name it by id.
+func (c *connection) screenFrame(ctx context.Context, frame clientFrame) {
+	device := *c.device
+	display := "main"
+	var info struct {
+		ID string `json:"id"`
+		models.ScreenInfo
+	}
+	if err := json.Unmarshal(frame.Display, &info); err == nil && info.ID != "" {
+		display = info.ID
+	} else if err := json.Unmarshal(frame.Display, &display); err != nil || display == "" {
+		display = "main"
+	}
+
+	switch frame.Type {
+	case "ui.hello":
+		reply, err := actions.ScreenHello(ctx, device, display, info.ScreenInfo, frame.Spec, frame.Revision)
+		if err != nil {
+			c.send(errorFrame("failed to record the screen: " + err.Error()))
+			return
+		}
+		if reply != nil {
+			c.send(reply)
+		}
+
+	case "ui.ack":
+		if frame.RequestID != "" {
+			c.bus.ResolveRequest(c.sub, frame.RequestID, eventbus.Reply{Value: frame.Revision, Error: frame.Error})
+		}
+
+	case "ui.event":
+		// Taps become events, so they share publish's rate limit.
+		if !c.limiter.allow(date.Now(ctx)) {
+			c.send(errorFrame("ui.event rate limit exceeded"))
+			return
+		}
+		_ = actions.RecordUIEvent(ctx, device, actions.UIEvent{
+			Display: display, Element: frame.Element, Event: frame.Event,
+			Value: frame.Value, Region: frame.Region, Revision: frame.Revision,
+		})
+
+	case "ui.state":
+		_ = actions.RecordScreenState(ctx, device, display, frame.Path, frame.Value)
+
+	case "ui.view.get":
+		c.send(actions.ViewFrame(ctx, device, display, frame.Name))
+
+	case "ui.asset.get":
+		for _, f := range actions.AssetFrames(ctx, device, actions.AssetRequest{
+			Display: display, Name: frame.Name, Width: frame.Width, Height: frame.Height,
+			Format: frame.Format, Fit: frame.Fit, Background: frame.Background,
+		}) {
+			c.send(f)
+		}
 	}
 }
 

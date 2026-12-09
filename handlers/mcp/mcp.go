@@ -172,6 +172,15 @@ func toolResult(status int, body []byte) map[string]any {
 	}
 	var structured map[string]any
 	if json.Unmarshal([]byte(text), &structured) == nil {
+		// A preview's PNG goes to the model as an image, and the rest as text.
+		if img, ok := structured["image"].(map[string]any); ok && img["type"] == "image/png" {
+			data, _ := img["data"].(string)
+			delete(structured, "image")
+			result["content"] = []map[string]any{
+				{"type": "image", "data": data, "mimeType": "image/png"},
+				{"type": "text", "text": string(mustJSON(structured))},
+			}
+		}
 		result["structuredContent"] = structured
 	}
 

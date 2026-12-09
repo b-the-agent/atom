@@ -40,6 +40,8 @@ var (
 	fleetParam     = param{Name: "fleet", Type: "string", Description: "The fleet's name, from list_fleets.", Required: true}
 	dashboardParam = param{Name: "dashboard", Type: "integer", Description: "The dashboard's numeric ID, from list_dashboards.", Required: true}
 	releaseParam   = param{Name: "release", Type: "integer", Description: "The release's numeric ID, from list_releases.", Required: true}
+	screenParam    = param{Name: "screen", Type: "string", Description: "The display's id, usually main.", Required: true}
+	scaleParam     = param{Name: "scale", Type: "integer", Description: "Magnify the PNG 1 to 8 times. Defaults to enough for 320 pixels across."}
 )
 
 var tools = []tool{
@@ -503,6 +505,92 @@ var tools = []tool{
 		Description: "Revoke an invitation so its link stops working.",
 		Params: []param{
 			{Name: "invitation", Type: "integer", Description: "The invitation's numeric ID, from list_invitations.", Required: true},
+		},
+	},
+	{
+		Name: "get_ui_catalog", Title: "Get the screen UI catalog", Ability: middleware.Operate, ReadOnly: true,
+		Method: http.MethodGet, Path: "/ui/catalog",
+		Description: "Read this first when building UI for a device screen (a CYD touchscreen, an OLED, an LED matrix). Returns a guide to screen specs (elements, $state/$bind bindings, actions, design rules for each kind of panel, and the generative-region workflow), every element type with its props and events, the icons, colors and theme keys, and with device, that device's displays (size, color depth, touch or keys).",
+		Params:      []param{{Name: "device", Type: "integer", Description: "A device ID, to include its displays."}},
+	},
+	{
+		Name: "get_device_screen", Title: "Get a device's screen", Ability: middleware.Operate, ReadOnly: true,
+		Method: http.MethodGet, Path: "/devices/{device}/screens/{screen}",
+		Description: "Get the spec a device's screen shows now, its revision, its panel (width, height, depth, touch, keys, kind), whether the spec is pinned, and whether the device is online. A device reports its screens when it connects; list them with call_api GET /devices/{device}/screens.",
+		Params:      []param{deviceParam, screenParam},
+	},
+	{
+		Name: "set_device_screen", Title: "Replace a device's screen", Ability: middleware.Operate,
+		Method: http.MethodPut, Path: "/devices/{device}/screens/{screen}",
+		Description: "Replace the spec a device's screen shows. The device redraws within a moment; the result says whether it applied the spec and lists warnings from drawing it (cut-off text, elements off screen, small tap targets, unknown icons), which you should fix. Preview drafts with preview_ui first. For small changes use patch_device_screen.",
+		Params: []param{deviceParam, screenParam,
+			{Name: "spec", Type: "object", Description: "The whole spec: {root, elements, state?, theme?}; see get_ui_catalog.", Required: true},
+			{Name: "pin", Type: "boolean", Description: "Keep this spec when the device restarts or reconnects. Without a pin the firmware's own spec returns after a restart, and the device must be online."},
+			{Name: "revision", Type: "integer", Description: "Refuse the change if the screen is no longer at this revision."},
+		},
+	},
+	{
+		Name: "patch_device_screen", Title: "Patch a device's screen", Ability: middleware.Operate,
+		Method: http.MethodPatch, Path: "/devices/{device}/screens/{screen}",
+		Description: "Change part of a device's screen in real time with RFC 6902 JSON Patch ops on its spec, such as {\"op\": \"replace\", \"path\": \"/elements/title/props/text\", \"value\": \"Hi\"}, adding elements under /elements/<key> and appending children with /elements/<parent>/children/-. This is how you fill a generative region while the user uses it. Returns the new revision, whether the device applied it, and drawing warnings.",
+		Params: []param{deviceParam, screenParam,
+			{Name: "ops", Type: "array", Description: "JSON Patch operations, applied in order.", Required: true},
+			{Name: "pin", Type: "boolean", Description: "Keep the result across restarts."},
+			{Name: "revision", Type: "integer", Description: "Refuse the change if the screen is no longer at this revision."},
+		},
+	},
+	{
+		Name: "reset_device_screen", Title: "Reset a device's screen", Ability: middleware.Operate, Destructive: true,
+		Method: http.MethodDelete, Path: "/devices/{device}/screens/{screen}",
+		Description: "Drop Atom's spec for a screen and show the spec built into the device's firmware again.",
+		Params:      []param{deviceParam, screenParam},
+	},
+	{
+		Name: "preview_device_screen", Title: "See a device's screen", Ability: middleware.Operate, ReadOnly: true,
+		Method: http.MethodGet, Path: "/devices/{device}/screens/{screen}/preview",
+		Description: "Draw what a device's screen shows now, with its latest variable values, using the firmware's own renderer: returns a PNG, each element's box ([x, y, w, h] in panel pixels) and warnings.",
+		Params:      []param{deviceParam, screenParam, scaleParam},
+	},
+	{
+		Name: "preview_ui", Title: "Preview a screen spec", Ability: middleware.Operate, ReadOnly: true,
+		Method: http.MethodPost, Path: "/ui/previews",
+		Description: "Draw a draft spec exactly as a device would, without sending it: on a device's screen (with its live values) or on a display you describe. Returns a PNG, element boxes and warnings. taps presses points in order and returns what they did (sent: function calls, variable writes, ui.events), to test interactions.",
+		Params: []param{
+			{Name: "spec", Type: "object", Description: "The spec to draw.", Required: true},
+			{Name: "device", Type: "integer", Description: "Draw it on this device's screen."},
+			{Name: "screen", Type: "string", Description: "The device's display id. Defaults to main."},
+			{Name: "display", Type: "object", Description: "Or a display: {width, height, depth (16 color, 1 monochrome), touch, keys, kind (tft, oled, matrix)}. Defaults to a 320x240 color touchscreen."},
+			{Name: "values", Type: "object", Description: "Device variable values to draw with, by name."},
+			{Name: "taps", Type: "array", Description: "Points to tap after drawing, as [[x, y], ...] in panel pixels."},
+			scaleParam,
+		},
+	},
+	{
+		Name: "wait_for_screen_events", Title: "Wait for screen interactions", Ability: middleware.Operate, ReadOnly: true,
+		Method: http.MethodGet, Path: "/devices/{device}/screens/{screen}/events",
+		Description: "Wait for the user to do something on a device's screen: every press or change inside a generative region, and every emit action. Each event names the element, the event (press, change, long_press, or an emit name), its value and the region. Pass the returned cursor as after next time so you never miss one. Answer each event inside a generative region with patch_device_screen: the device shows a spinner there until you do.",
+		Params: []param{deviceParam, screenParam,
+			{Name: "after", Type: "integer", Description: "Return events after this cursor. Omit to wait for new events only."},
+			{Name: "wait", Type: "integer", Description: "Seconds to wait for the first event, up to 25. Defaults to 0."},
+		},
+	},
+	{
+		Name: "set_ui_view", Title: "Set a UI view", Ability: middleware.Operate,
+		Method: http.MethodPut, Path: "/ui/views/{view}",
+		Description: "Create or replace a named UI view: a spec that firmware loads into its slot elements of that name, so that part of a screen is defined in Atom. Online devices using it redraw at once.",
+		Params: []param{
+			{Name: "view", Type: "string", Description: "The view's name, as slot elements name it.", Required: true},
+			{Name: "spec", Type: "object", Description: "{root, elements}; its elements share the screen's state.", Required: true},
+			{Name: "description", Type: "string", Description: "What it shows."},
+		},
+	},
+	{
+		Name: "upload_ui_asset", Title: "Upload a UI image", Ability: middleware.Operate,
+		Method: http.MethodPost, Path: "/ui/assets", Upload: "image_base64",
+		Description: "Upload a PNG, JPEG or GIF (at most 2 MB) for image elements to show by name. Atom resizes and converts it for each panel, dithering it for monochrome ones.",
+		Params: []param{
+			{Name: "name", Type: "string", Description: "Name image elements use as src.", Required: true},
+			{Name: "image_base64", Type: "string", Description: "The image file in standard base64.", Required: true},
 		},
 	},
 	{

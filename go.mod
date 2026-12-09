@@ -6,9 +6,12 @@ ignore ./node_modules
 
 require (
 	github.com/coder/websocket v1.8.16
+	github.com/evanphx/json-patch/v5 v5.9.11
+	github.com/tetratelabs/wazero v1.12.0
 	go.laravel.com v0.2.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
+	golang.org/x/image v0.48.0
 )
 
 require (

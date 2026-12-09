@@ -21,6 +21,7 @@ import (
 	"app/handlers/deviceinfo"
 	"app/handlers/deviceota"
 	"app/handlers/devices"
+	"app/handlers/devicescreens"
 	"app/handlers/devicesignals"
 	"app/handlers/devicetelemetry"
 	"app/handlers/devicevariables"
@@ -40,10 +41,16 @@ import (
 	"app/handlers/rolloutaborts"
 	"app/handlers/rolloutcontinuations"
 	"app/handlers/rollouts"
+	"app/handlers/screenevents"
+	"app/handlers/screenpreviews"
 	"app/handlers/teaminvitations"
 	"app/handlers/teammembers"
 	"app/handlers/teams"
 	"app/handlers/tokens"
+	"app/handlers/uiassets"
+	"app/handlers/uicatalog"
+	"app/handlers/uipreviews"
+	"app/handlers/uiviews"
 	"app/handlers/variablehistory"
 	"app/handlers/ws"
 	"app/middleware"
@@ -93,6 +100,23 @@ func API(route *routing.Router, cfg *config.Config) {
 		operate.Post("/devices/{device}/commands", devicecommands.Store)
 		operate.Get("/devices/{device}/vitals", devicevitals.Index)
 		operate.Post("/devices/{device}/vitals", devicevitals.Store)
+
+		operate.Get("/devices/{device}/screens", devicescreens.Index)
+		operate.Get("/devices/{device}/screens/{screen}", devicescreens.Show)
+		operate.Put("/devices/{device}/screens/{screen}", devicescreens.Update)
+		operate.Patch("/devices/{device}/screens/{screen}", devicescreens.Update)
+		operate.Delete("/devices/{device}/screens/{screen}", devicescreens.Destroy)
+		operate.Get("/devices/{device}/screens/{screen}/preview", screenpreviews.Show)
+		operate.Get("/devices/{device}/screens/{screen}/events", screenevents.Index).Timeout(40 * time.Second)
+		operate.Get("/ui/catalog", uicatalog.Show)
+		operate.Post("/ui/previews", uipreviews.Store)
+		operate.Get("/ui/views", uiviews.Index)
+		operate.Get("/ui/views/{view}", uiviews.Show)
+		operate.Put("/ui/views/{view}", uiviews.Update)
+		operate.Delete("/ui/views/{view}", uiviews.Destroy)
+		operate.Get("/ui/assets", uiassets.Index)
+		operate.Post("/ui/assets", uiassets.Store).Limits(web.Limits{Uploads: 4 << 20})
+		operate.Delete("/ui/assets/{asset}", uiassets.Destroy)
 
 		operate.Get("/ledgers", ledgers.Index)
 		operate.Get("/ledgers/{ledger}", ledgers.Show)

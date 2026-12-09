@@ -40,6 +40,7 @@ Event names starting with `atom/` are reserved for events the cloud synthesizes;
 | `ledger.sync` | `name`, `scope`, `data`, `updated_at` | Current contents of a ledger instance that applies to this device. Sent for every cloud-to-device ledger after `device.hello`, after each cloud-side change, and in reply to `ledger.get`. |
 | `ledger.ack` | `request_id`, `name`, `ok`, `error` | Reply to `ledger.set` when it carried a `request_id`. |
 | `publish.ack` | `ack_id`, `ok`, `error`, `event_id` | Reply to `publish` when it carried an `ack_id` (Particle's `WITH_ACK`). |
+| `ui.render`, `ui.patch`, `ui.reset`, `ui.view`, `ui.asset` | `display`, … | Change what a screen shows, or answer its requests; see [ui.md](ui.md#frames). |
 
 ## Device to server
 
@@ -63,6 +64,7 @@ Event names starting with `atom/` are reserved for events the cloud synthesizes;
 | `ledger.get` | `name` | Ask for a ledger's current contents. |
 | `ledger.set` | `name`, `data{}`, `set_mode`, `request_id` | Write this device's instance of a device-to-cloud, device-scoped ledger. `set_mode` is `replace` (default) or `merge`. |
 | `telemetry` | | Spans, logs and records; see `telemetry/`. |
+| `ui.hello`, `ui.ack`, `ui.event`, `ui.state`, `ui.view.get`, `ui.asset.get` | `display`, … | A screen reports itself, answers Atom, reports taps in generative regions, and asks for views and images; see [ui.md](ui.md#frames). |
 
 ## Events
 

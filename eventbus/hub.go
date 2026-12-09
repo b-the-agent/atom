@@ -91,6 +91,8 @@ type DeviceUpdate struct {
 	Variables  map[string]any           `json:"variables,omitempty"`
 	Functions  []string                 `json:"functions,omitempty"`
 	Components []models.DeviceComponent `json:"components,omitempty"`
+	// Screen is a screen whose spec, revision or panel changed.
+	Screen *models.DeviceScreen `json:"screen,omitempty"`
 }
 
 type Subscriber struct {

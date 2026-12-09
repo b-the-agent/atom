@@ -144,7 +144,7 @@ func Scoped[T any](ctx context.Context) *model.Builder[T] {
 		return q.WhereEq("fleet", caller.Fleet)
 	case models.Fleet:
 		return q.WhereEq("name", caller.Fleet)
-	case models.OTADeployment, models.DeviceCommand, models.DeviceVital:
+	case models.OTADeployment, models.DeviceCommand, models.DeviceVital, models.DeviceScreen:
 		return q.WhereIn("device_id", db.Table("devices").Select("id").
 			WhereEq("team_id", caller.Team.ID).
 			WhereEq("fleet", caller.Fleet))
