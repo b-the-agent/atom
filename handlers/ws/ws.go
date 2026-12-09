@@ -269,6 +269,8 @@ func writeLoop(
 			if !caller.StillAuthorized(ctx) {
 				return false
 			}
+		case <-sub.Disconnect:
+			return false
 		case frame := <-writeCh:
 			if !writeFrame(frame) {
 				return true

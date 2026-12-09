@@ -133,8 +133,8 @@ func nextEvent(t *testing.T, ctx context.Context, conn *websocket.Conn) map[stri
 
 func TestDevicesReportThemselvesLikeParticleDevices(t *testing.T) {
 	r := newRig(t)
-	watcher := r.observer("atom/")
 	dev := r.device("sensor", "lab")
+	watcher := r.observer("atom/")
 
 	connected := r.connect(&dev, map[string]any{
 		"firmware_version":  "1.2.0",

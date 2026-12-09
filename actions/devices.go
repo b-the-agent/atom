@@ -258,6 +258,7 @@ func ApplyDeviceHello(ctx context.Context, device *models.Device, hello DeviceHe
 	}
 	// A hello describes the whole device, so firmware without components clears the list.
 	updates["components_json"] = mustJSON(HelloComponents(hello.Components))
+	componentsChanged := updates["components_json"] != device.ComponentsJSON
 
 	if err := model.Update(ctx, device, updates); err != nil {
 		return fmt.Errorf("update device from hello: %w", err)
@@ -278,6 +279,10 @@ func ApplyDeviceHello(ctx context.Context, device *models.Device, hello DeviceHe
 	}
 	if hello.SafeMode {
 		PublishSystemEvent(ctx, *device, "status/safe-mode", mustJSON(device.DecodeInfo()))
+	}
+	// New firmware can bring new components, which an app shows as new entities.
+	if componentsChanged {
+		PublishDeviceChange(ctx, *device, DeviceUpdated, "")
 	}
 
 	return nil

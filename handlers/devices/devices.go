@@ -161,6 +161,7 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	device.Hydrate(nil)
+	actions.PublishDeviceChange(r, device, actions.DeviceAdded, "")
 
 	return web.Created(map[string]any{
 		"device": device,
@@ -244,6 +245,7 @@ func Update(r *web.Request) *web.Response {
 		updates["metadata_json"] = string(b)
 	}
 
+	left := device.Fleet
 	if err := model.Update(r, &device, updates); err != nil {
 		return web.Fail(err)
 	}
@@ -258,6 +260,12 @@ func Update(r *web.Request) *web.Response {
 	if err := actions.HydrateDevice(r, &updated); err != nil {
 		return web.Fail(err)
 	}
+	if moving {
+		actions.PublishDeviceChange(r, updated, actions.DeviceRemoved, left)
+		actions.PublishDeviceChange(r, updated, actions.DeviceAdded, "")
+	} else {
+		actions.PublishDeviceChange(r, updated, actions.DeviceUpdated, "")
+	}
 
 	return web.JSON(map[string]any{"device": updated})
 }
@@ -271,6 +279,7 @@ func Destroy(r *web.Request) *web.Response {
 	if err := model.Delete(r, &device); err != nil {
 		return web.Fail(err)
 	}
+	actions.PublishDeviceChange(r, device, actions.DeviceRemoved, "")
 
 	return web.NoContent()
 }

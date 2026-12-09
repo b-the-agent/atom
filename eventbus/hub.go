@@ -109,6 +109,8 @@ type Subscriber struct {
 
 	// Frames carries any other server-to-device frame, written as is.
 	Frames chan map[string]any
+	// Disconnect asks a device connection to close; see DisconnectDevice.
+	Disconnect chan struct{}
 
 	teamID    int64
 	deviceID  *int64
@@ -208,6 +210,7 @@ func (h *Hub) Register(teamID int64, fleet string, deviceID *int64, deviceUID st
 		Updates:      make(chan DeviceUpdate, 64),
 		InfoRequests: make(chan struct{}, 1),
 		Frames:       make(chan map[string]any, 32),
+		Disconnect:   make(chan struct{}, 1),
 		teamID:       teamID,
 		fleet:        fleet,
 		deviceID:     deviceID,
@@ -447,6 +450,17 @@ func (h *Hub) deviceTargets(deviceID int64) []*Subscriber {
 	}
 
 	return targets
+}
+
+// DisconnectDevice closes a device's live connections, so it reconnects as
+// what its record now says, such as after moving to another fleet.
+func (h *Hub) DisconnectDevice(deviceID int64) {
+	for _, s := range h.deviceTargets(deviceID) {
+		select {
+		case s.Disconnect <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (h *Hub) IsDeviceOnline(deviceID int64) bool {

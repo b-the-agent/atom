@@ -2,9 +2,11 @@ package feature_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -612,4 +614,74 @@ func TestProvisioningQuarantinesNewDevices(t *testing.T) {
 		t.Fatalf("expected an auto-approved device, got %q", trusted.Approval)
 	}
 	client.WithToken(trusted.Token).Get("/api/v1/events").AssertOK()
+}
+
+// An app bound to one fleet, such as Home Assistant, hears devices join,
+// change, and leave that fleet, and nothing from other fleets.
+func TestAFleetsSubscribersHearDevicesJoinChangeAndLeave(t *testing.T) {
+	r := newRig(t)
+	created := r.mustAPI(http.MethodPost, "/fleets", map[string]any{"name": "home"}, http.StatusCreated)
+	homeID := int64(created["fleet"].(map[string]any)["id"].(float64))
+	r.mustAPI(http.MethodPost, "/fleets", map[string]any{"name": "shop"}, http.StatusCreated)
+
+	_, appToken, err := actions.IssueToken(r.app, models.APIToken{TeamID: r.team.ID, Name: "Home Assistant", Scope: models.TokenScopeFleet, FleetID: &homeID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := r.dial(appToken)
+	readFrameOfType(t, r.ctx, app, "connected")
+	r.write(app, map[string]any{"type": "subscribe", "prefix": "atom/device/"})
+	r.write(app, map[string]any{"type": "ping"})
+	readFrameOfType(t, r.ctx, app, "pong")
+
+	expect := func(name, device, fleet string) {
+		t.Helper()
+		ev := nextEvent(t, r.ctx, app)
+		var data map[string]any
+		if err := json.Unmarshal([]byte(ev["data"].(string)), &data); err != nil {
+			t.Fatalf("event data %v: %v", ev["data"], err)
+		}
+		if ev["name"] != name || data["name"] != device || data["fleet"] != fleet {
+			t.Fatalf("expected %s for %s in %s, got %s %v", name, device, fleet, ev["name"], data)
+		}
+	}
+
+	r.device("lathe", "shop")
+	porch := r.device("porch", "home")
+	expect("atom/device/added", "porch", "home")
+
+	path := "/devices/" + strconv.FormatInt(porch.ID, 10)
+	r.mustAPI(http.MethodPatch, path, map[string]any{"name": "front porch"}, http.StatusOK)
+	expect("atom/device/updated", "front porch", "home")
+
+	r.connect(&porch, map[string]any{"components": []map[string]any{{"name": "Light", "type": "light", "function": "setLight", "states": map[string]string{"power": "on"}}}})
+	expect("atom/device/updated", "front porch", "home")
+
+	r.mustAPI(http.MethodPatch, path, map[string]any{"fleet": "shop"}, http.StatusOK)
+	expect("atom/device/removed", "front porch", "shop")
+	r.connect(&porch, map[string]any{})
+
+	// The move closes the device's socket, which still spoke for the shop...
+	r.mustAPI(http.MethodPost, "/fleets/home/devices", map[string]any{"device_ids": []int64{porch.ID}}, http.StatusOK)
+	expect("atom/device/added", "front porch", "home")
+	closed, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+	defer cancel()
+	for {
+		if _, _, err := porch.Conn.Read(closed); err != nil {
+			if closed.Err() != nil {
+				t.Fatal("expected moving the device to close its connection")
+			}
+			break
+		}
+	}
+
+	// ...so once it reconnects, the home fleet's apps hear its values.
+	r.connect(&porch, map[string]any{})
+	r.write(porch.Conn, map[string]any{"type": "variable.set", "key": "on", "value": true})
+	if update := readFrameOfType(t, r.ctx, app, "device.update"); update["device_id"] != float64(porch.ID) {
+		t.Fatalf("expected the moved device's update, got %v", update)
+	}
+
+	r.mustAPI(http.MethodDelete, path, nil, http.StatusNoContent)
+	expect("atom/device/removed", "front porch", "home")
 }

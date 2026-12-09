@@ -40,6 +40,7 @@ func ProvisionDevice(ctx context.Context, fleet models.Fleet, in ProvisionInput)
 
 	var device models.Device
 	var plaintext string
+	change := DeviceUpdated
 	err := db.Transaction(ctx, func(ctx context.Context) error {
 		existing, err := model.Query[models.Device]().
 			WhereEq("team_id", fleet.TeamID).
@@ -82,6 +83,7 @@ func ProvisionDevice(ctx context.Context, fleet models.Fleet, in ProvisionInput)
 			if err := model.Create(ctx, &device); err != nil {
 				return fmt.Errorf("create provisioned device: %w", err)
 			}
+			change = DeviceAdded
 		default:
 			return fmt.Errorf("find provisioned device: %w", err)
 		}
@@ -101,6 +103,7 @@ func ProvisionDevice(ctx context.Context, fleet models.Fleet, in ProvisionInput)
 	}
 
 	PublishSystemEvent(ctx, device, "device/provisioned", approval)
+	PublishDeviceChange(ctx, device, change, "")
 
 	return device, plaintext, nil
 }
@@ -113,6 +116,7 @@ func SetDeviceApproval(ctx context.Context, device *models.Device, approval stri
 		return fmt.Errorf("set device approval: %w", err)
 	}
 	PublishSystemEvent(ctx, *device, "device/"+approval, "")
+	PublishDeviceChange(ctx, *device, DeviceUpdated, "")
 
 	return nil
 }

@@ -153,3 +153,49 @@ func PublishSystemEvent(ctx context.Context, device models.Device, name, data st
 		Private:        true,
 	})
 }
+
+// Device changes a fleet's subscribers hear about, so an app such as Home
+// Assistant adds a device the moment it joins the fleet and drops it when
+// it leaves.
+const (
+	DeviceAdded   = "added"
+	DeviceRemoved = "removed"
+	DeviceUpdated = "updated"
+)
+
+// PublishDeviceChange publishes atom/device/<change> to the device's fleet,
+// or to fleet when it is set (the fleet a moved device left). Its data is
+// the device's id, uid, name, fleet, and approval.
+func PublishDeviceChange(ctx context.Context, device models.Device, change, fleet string) {
+	if fleet == "" {
+		fleet = device.Fleet
+	}
+	data := mustJSON(map[string]any{
+		"id":       device.ID,
+		"uid":      device.UID,
+		"name":     device.Name,
+		"fleet":    device.Fleet,
+		"approval": cmpOrString(device.Approval, models.ApprovalApproved),
+	})
+
+	in := PublishEventInput{
+		TeamID:      device.TeamID,
+		Name:        SystemEventPrefix + "device/" + change,
+		Data:        data,
+		ContentType: "application/json",
+		SourceName:  device.Name,
+		Fleet:       fleet,
+		Private:     true,
+	}
+	// A deleted device can't be an event's source.
+	if change != DeviceRemoved {
+		in.SourceDeviceID = &device.ID
+	}
+	_, _ = PublishEvent(ctx, in)
+
+	// A live connection keeps the fleet the device had when it connected, so a
+	// moved device reconnects to report, and hear events, in its new one.
+	if change == DeviceRemoved && fleet != device.Fleet {
+		services.From(ctx).Bus.DisconnectDevice(device.ID)
+	}
+}

@@ -79,7 +79,7 @@ func TestTeamsCannotReachEachOthersFleet(t *testing.T) {
 	asB.GetJSON("/api/v1/devices").AssertOK().AssertJSONCount("devices", 1).AssertJSONPath("devices.0.id", b.device.ID)
 	asB.GetJSON("/api/v1/releases").AssertOK().AssertJSONCount("releases", 1).AssertJSONPath("releases.0.id", b.release.ID)
 	asB.GetJSON("/api/v1/ota").AssertOK().AssertJSONCount("deployments", 1).AssertJSONPath("deployments.0.id", b.deployment.ID)
-	asB.GetJSON("/api/v1/events").AssertOK().AssertJSONCount("events", 0)
+	asB.GetJSON("/api/v1/events?prefix=temp").AssertOK().AssertJSONCount("events", 0)
 	asB.GetJSON(fmt.Sprintf("/api/v1/events?device_id=%d", a.device.ID)).AssertOK().AssertJSONCount("events", 0)
 	asB.GetJSON("/api/v1/tokens").AssertOK().AssertJSONCount("tokens", 2)
 
