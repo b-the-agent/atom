@@ -21,6 +21,9 @@ constexpr int kMaxNodes = 6;
 constexpr int64_t kHelloDeadlineMs = 5000;
 /* Nodes ping every 25 s; silence means the node is gone without a FIN. */
 constexpr int64_t kIdleTimeoutMs = 90000;
+/* Frames waiting for a node's Thread link, which takes about one OTA chunk
+ * at a time. A node further behind than this is dropped. */
+constexpr size_t kMaxQueued = 4096;
 
 /* Only the gateway thread closes sockets; other threads set `closing`. */
 struct Session {
@@ -33,6 +36,7 @@ struct Session {
 	int64_t opened_at = 0;
 	int64_t last_rx = 0;
 	std::string rx;
+	std::string tx; /* written as the node's link takes it */
 
 	const char *name() const { return id.empty() ? "(new)" : id.c_str(); }
 };
@@ -47,20 +51,35 @@ public:
 	~Locked() { k_mutex_unlock(&lock); }
 };
 
-/* Never blocks: a node that stops reading must not stall the thread that
- * reads the server. A partial write would break its framing, so the node
- * is dropped instead and reconnects. */
+/* Writes what the node's link takes now; the gateway thread writes the
+ * rest when the socket is writable. Never blocks, so a slow node cannot
+ * stall the thread that reads the server. */
+void flush(Session &s)
+{
+	if (s.closing || s.tx.empty()) {
+		return;
+	}
+	ssize_t n = zsock_send(s.fd, s.tx.data(), s.tx.size(), ZSOCK_MSG_DONTWAIT);
+	if (n > 0) {
+		s.tx.erase(0, n);
+	} else if (n < 0 && errno != EAGAIN) {
+		s.closing = true;
+	}
+}
+
 void send_line(Session &s, const std::string &frame)
 {
 	if (s.closing) {
 		return;
 	}
-	std::string line = frame + "\n";
-	ssize_t n = zsock_send(s.fd, line.data(), line.size(), ZSOCK_MSG_DONTWAIT);
-	if (n != (ssize_t)line.size()) {
+	if (s.tx.size() + frame.size() + 1 > kMaxQueued) {
 		LOG_WRN("node %s is not keeping up, dropping it", s.name());
 		s.closing = true;
+		return;
 	}
+	s.tx += frame;
+	s.tx += '\n';
+	flush(s);
 }
 
 std::string wrap(const char *type, const std::string &id, const char *extra_key,
@@ -247,7 +266,10 @@ void gateway_thread(void *, void *, void *)
 				}
 				if (s.fd >= 0) {
 					owners[count] = &s;
-					fds[count++] = {s.fd, ZSOCK_POLLIN, 0};
+					fds[count++] = {s.fd,
+							(short)(ZSOCK_POLLIN |
+								(s.tx.empty() ? 0 : ZSOCK_POLLOUT)),
+							0};
 				}
 			}
 		}
@@ -293,7 +315,12 @@ void gateway_thread(void *, void *, void *)
 			}
 			if (fds[i].revents & (ZSOCK_POLLHUP | ZSOCK_POLLERR)) {
 				close_session(*owners[i], true);
-			} else if (fds[i].revents & ZSOCK_POLLIN) {
+				continue;
+			}
+			if (fds[i].revents & ZSOCK_POLLOUT) {
+				flush(*owners[i]);
+			}
+			if (fds[i].revents & ZSOCK_POLLIN) {
 				on_readable(*owners[i]);
 			}
 		}

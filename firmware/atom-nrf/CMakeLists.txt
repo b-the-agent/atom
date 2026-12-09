@@ -61,6 +61,11 @@ target_sources_ifdef(CONFIG_ATOM_ESP32_NCP app PRIVATE src/ncp/esp32_ncp.c src/n
 target_sources_ifdef(CONFIG_ATOM_WS_UPLINK app PRIVATE src/atom/ws_uplink.cpp)
 target_sources_ifdef(CONFIG_ATOM_CONNECT_GATEWAY app PRIVATE src/atom/connect_gateway.cpp)
 target_sources_ifdef(CONFIG_ATOM_CONNECT_NODE app PRIVATE src/atom/connect_node.cpp)
+# A node's frames travel as lines of at most ATOM_CONNECT_MAX_LINE (2 KB);
+# its telemetry batches must leave room for that.
+if(CONFIG_ATOM_CONNECT_NODE)
+  target_compile_definitions(app PRIVATE ATOM_TELEMETRY_FRAME_BYTES=1536)
+endif()
 target_include_directories(app PRIVATE src src/arduino src/particle src/atom ${ATOM_SDK}
   ${arduinojson_SOURCE_DIR}/src ${arduinocoreapi_SOURCE_DIR})
 string(REPLACE "particle_" "" ATOM_PLATFORM ${BOARD})
