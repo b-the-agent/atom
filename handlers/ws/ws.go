@@ -114,6 +114,8 @@ type connection struct {
 	limiter     publishLimiter
 	// invoking holds a slot for each connector call in flight.
 	invoking chan struct{}
+	// goodbye is the reason the device gave in device.goodbye, if it said one.
+	goodbye atomic.Value
 }
 
 // maxInvocationsPerConnection bounds the connector calls one socket (or one
@@ -161,15 +163,8 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 	appCtx := context.WithoutCancel(ctx)
 
 	if device != nil {
-		markDeviceOnline(appCtx, bus, device, true)
+		markDeviceOnline(appCtx, bus, device, true, "")
 	}
-
-	defer func() {
-		wentOffline := bus.Unregister(sub)
-		if wentOffline && device != nil {
-			markDeviceOnline(appCtx, bus, device, false)
-		}
-	}()
 
 	writeCh := make(chan any, 32)
 	c := &connection{
@@ -187,6 +182,12 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 		limiter:     newPublishLimiter(date.Now(ctx)),
 		invoking:    make(chan struct{}, maxInvocationsPerConnection),
 	}
+	defer func() {
+		wentOffline := bus.Unregister(sub)
+		if wentOffline && device != nil {
+			markDeviceOnline(appCtx, bus, device, false, c.goodbyeReason())
+		}
+	}()
 
 	connected := map[string]any{
 		"type":           "connected",
@@ -523,7 +524,7 @@ func (g *gateway) attach(connCtx, appCtx context.Context, bus *eventbus.Hub, fra
 		limiter:     newPublishLimiter(date.Now(connCtx)),
 		invoking:    make(chan struct{}, maxInvocationsPerConnection),
 	}
-	markDeviceOnline(appCtx, bus, n.device, true)
+	markDeviceOnline(appCtx, bus, n.device, true, "")
 	g.mu.Lock()
 	g.nodes[id] = n
 	g.mu.Unlock()
@@ -576,7 +577,7 @@ func (g *gateway) detach(ctx context.Context, bus *eventbus.Hub, id string, only
 	defer n.mu.Unlock()
 	n.gone = true
 	if bus.Unregister(n.sub) {
-		markDeviceOnline(ctx, bus, n.device, false)
+		markDeviceOnline(ctx, bus, n.device, false, n.conn.goodbyeReason())
 	}
 	return true
 }
@@ -784,6 +785,7 @@ func (c *connection) handle(ctx context.Context, frame clientFrame) {
 		}
 
 	case "device.goodbye":
+		c.goodbye.Store(frame.Reason)
 		if err := actions.RecordDeviceGoodbye(ctx, device, frame.Reason, frame.SleepSeconds); err != nil {
 			c.send(errorFrame("failed to record goodbye"))
 		}
@@ -1119,7 +1121,14 @@ func (l *publishLimiter) allow(now time.Time) bool {
 	return true
 }
 
-func markDeviceOnline(ctx context.Context, bus *eventbus.Hub, device *models.Device, online bool) {
+func (c *connection) goodbyeReason() string {
+	reason, _ := c.goodbye.Load().(string)
+	return reason
+}
+
+// markDeviceOnline records a device's presence and tells the team: watchers,
+// the atom/status event, and webhooks. goodbye is why it left, if it said.
+func markDeviceOnline(ctx context.Context, bus *eventbus.Hub, device *models.Device, online bool, goodbye string) {
 	now := date.Now(ctx)
 	err := model.Update(ctx, device, db.Values{
 		"online":       online,
@@ -1138,6 +1147,7 @@ func markDeviceOnline(ctx context.Context, bus *eventbus.Hub, device *models.Dev
 			status = "online"
 		}
 		actions.PublishSystemEvent(ctx, *device, "status", status)
+		actions.NotifyPresence(ctx, *device, online, goodbye)
 	}
 	bus.BroadcastPresence(eventbus.PresenceEvent{
 		Fleet:    device.Fleet,

@@ -843,6 +843,43 @@ var tools = []tool{
 		Params:      []param{{Name: "grant", Type: "integer", Description: "Grant ID, from list_connector_grants.", Required: true}},
 	},
 	{
+		Name: "list_webhooks", Title: "List webhooks", Ability: middleware.Manage, Permission: models.PermissionTeamManage, ReadOnly: true,
+		Method: http.MethodGet, Path: "/webhooks",
+		Description: "List the endpoints Atom posts notices to (devices going online or offline, matching device events, OTA results, rollout changes), with their filters. Signing secrets are never returned.",
+	},
+	{
+		Name: "update_webhook", Title: "Update a webhook's filters", Ability: middleware.Manage, Permission: models.PermissionTeamManage,
+		Method: http.MethodPatch, Path: "/webhooks/{webhook}",
+		Description: "Change which notices an endpoint gets. Empty types means every type; device.event also needs a matching event-name prefix. device_ids and fleets narrow it to those devices or fleets. Fields left out stay as they are.",
+		Params: []param{
+			{Name: "webhook", Type: "integer", Description: "The webhook's numeric ID, from list_webhooks.", Required: true},
+			{Name: "types", Type: "array", Description: "Notice types: device.online, device.offline, device.event, ota.failed, ota.completed, rollout.state_changed."},
+			{Name: "prefixes", Type: "array", Description: "Event-name prefixes that device.event matches, such as atom/ or motion."},
+			{Name: "device_ids", Type: "array", Description: "Only notices about these devices (numeric IDs)."},
+			{Name: "fleets", Type: "array", Description: "Only notices in these fleets."},
+			{Name: "enabled", Type: "boolean", Description: "Pause or resume the endpoint."},
+			{Name: "name", Type: "string", Description: "A label."},
+		},
+	},
+	{
+		Name: "delete_webhook", Title: "Delete a webhook", Ability: middleware.Manage, Permission: models.PermissionTeamManage, Destructive: true,
+		Method: http.MethodDelete, Path: "/webhooks/{webhook}",
+		Description: "Stop posting to an endpoint and forget its deliveries.",
+		Params:      []param{{Name: "webhook", Type: "integer", Description: "The webhook's numeric ID, from list_webhooks.", Required: true}},
+	},
+	{
+		Name: "test_webhook", Title: "Send a test webhook", Ability: middleware.Manage, Permission: models.PermissionTeamManage,
+		Method: http.MethodPost, Path: "/webhooks/{webhook}/tests",
+		Description: "Post a signed webhook.test notice to the endpoint now and return how it answered.",
+		Params:      []param{{Name: "webhook", Type: "integer", Description: "The webhook's numeric ID, from list_webhooks.", Required: true}},
+	},
+	{
+		Name: "list_webhook_deliveries", Title: "List webhook deliveries", Ability: middleware.Manage, Permission: models.PermissionTeamManage, ReadOnly: true,
+		Method: http.MethodGet, Path: "/webhooks/{webhook}/deliveries",
+		Description: "What Atom sent an endpoint recently: type, attempts, last status and error, and whether it was delivered, is waiting to retry, or gave up.",
+		Params:      []param{{Name: "webhook", Type: "integer", Description: "The webhook's numeric ID, from list_webhooks.", Required: true}, {Name: "limit", Type: "integer", Description: "How many, up to 200. Defaults to 50."}},
+	},
+	{
 		Name: "call_api", Title: "Call the Atom API", Ability: middleware.Connect, Destructive: true,
 		Description: "Call any route of the Atom REST API (under /api/v1) as yourself, for anything the other tools do not cover.",
 		Params: []param{

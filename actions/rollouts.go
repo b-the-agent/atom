@@ -983,6 +983,14 @@ func publishRolloutEvent(ctx context.Context, rollout models.Rollout, name strin
 		SourceName: "rollout",
 		Fleet:      rollout.Fleet,
 	})
+
+	payload["change"] = strings.TrimPrefix(name, "rollout/")
+	payload["fleet"] = rollout.Fleet
+	Notify(ctx, Notice{
+		TeamID: rollout.TeamID, Type: models.WebhookRolloutStateChanged, Fleet: rollout.Fleet,
+		Subject: map[string]any{"kind": "rollout", "id": strconv.FormatInt(rollout.ID, 10), "name": rollout.UID},
+		Data:    payload,
+	})
 }
 
 func devicesPassed(n int) string {

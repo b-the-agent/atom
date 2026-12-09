@@ -59,6 +59,9 @@ import (
 	"app/handlers/uipreviews"
 	"app/handlers/uiviews"
 	"app/handlers/variablehistory"
+	"app/handlers/webhookdeliveries"
+	"app/handlers/webhooks"
+	"app/handlers/webhooktests"
 	"app/handlers/ws"
 	"app/middleware"
 	"app/models"
@@ -106,6 +109,13 @@ func API(route *routing.Router, cfg *config.Config) {
 		team.Post("/connector-grants", connectorgrants.Store)
 		team.Delete("/connector-grants/{grant}", connectorgrants.Destroy)
 		team.Get("/connector-requests", connectorrequests.Index)
+		team.Get("/webhooks", webhooks.Index)
+		team.Post("/webhooks", webhooks.Store)
+		team.Get("/webhooks/{webhook}", webhooks.Show)
+		team.Patch("/webhooks/{webhook}", webhooks.Update)
+		team.Delete("/webhooks/{webhook}", webhooks.Destroy)
+		team.Post("/webhooks/{webhook}/tests", webhooktests.Store).Timeout(time.Minute)
+		team.Get("/webhooks/{webhook}/deliveries", webhookdeliveries.Index)
 		group(middleware.Operate, models.PermissionTeamManage).Get("/members", teammembers.Index)
 
 		read := group(middleware.Operate, models.PermissionDevicesRead)

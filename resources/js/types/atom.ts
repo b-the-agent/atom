@@ -594,6 +594,48 @@ export type SettingsProps = {
     invitations?: TeamInvitation[];
     tokens?: ApiToken[];
     fleets?: Fleet[];
+    webhooks?: Webhook[];
+};
+
+export type WebhookType =
+    | 'device.online'
+    | 'device.offline'
+    | 'device.event'
+    | 'ota.failed'
+    | 'ota.completed'
+    | 'rollout.state_changed';
+
+/** An endpoint Atom posts signed notices to. The signing secret is never returned, only its hint. */
+export type Webhook = {
+    id: number;
+    name: string;
+    url: string;
+    secret_hint: string;
+    types: WebhookType[];
+    prefixes: string[];
+    device_ids: number[];
+    fleets: string[];
+    enabled: boolean;
+    created_at: string;
+};
+
+export type CreateWebhookInput = {
+    name: string;
+    url: string;
+    secret: string;
+    prefixes: string[];
+};
+
+export type WebhookDelivery = {
+    id: number;
+    event_id: string;
+    type: string;
+    attempts: number;
+    last_status: number;
+    last_error: string;
+    delivered_at: string | null;
+    failed_at: string | null;
+    created_at: string;
 };
 
 export type RolloutStatus = 'running' | 'waiting' | 'halted' | 'completed' | 'aborted';

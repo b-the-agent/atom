@@ -201,6 +201,14 @@ func UpdateOTADeploymentStatus(
 		if flash := flashStatus(previousStatus, status); flash != "" {
 			PublishSystemEvent(ctx, *device, "flash/status", flash)
 		}
+		if previousStatus != status && (status == models.OTAStatusSucceeded || status == models.OTAStatusFailed) {
+			kind := models.WebhookOTACompleted
+			if status == models.OTAStatusFailed {
+				kind = models.WebhookOTAFailed
+			}
+			Notify(ctx, Notice{TeamID: dep.TeamID, Type: kind, Fleet: device.Fleet, DeviceID: &device.ID, Subject: DeviceSubject(*device),
+				Data: deviceData(*device, map[string]any{"deployment_id": dep.ID, "release_id": dep.ReleaseID, "error": errMsg})})
+		}
 	}
 
 	payload, _ := json.Marshal(map[string]any{

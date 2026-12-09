@@ -80,6 +80,11 @@ func Options() laravel.Options {
 			Every: 15 * time.Second,
 			When:  func(host laravel.Host) bool { return host.IsServer() },
 			Run:   actions.EvaluateRollouts,
+		}, {
+			Name:  "deliver-webhooks",
+			Every: 2 * time.Second,
+			When:  func(host laravel.Host) bool { return host.IsServer() },
+			Run:   actions.DeliverWebhooks,
 		}},
 
 		Services: laravel.BuildServices(services.New),

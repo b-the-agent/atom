@@ -50,5 +50,14 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	webhooks, err := middleware.Scoped[models.Webhook](r).OrderBy("id").Get(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	for i := range webhooks {
+		webhooks[i].Hydrate()
+	}
+	props["webhooks"] = webhooks
+
 	return inertia.Render("Settings", props)
 }

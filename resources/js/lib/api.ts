@@ -31,6 +31,9 @@ import type {
     TriggerDeviceOtaResponse,
     UpdateDeviceInput,
     UploadFirmwareReleaseInput,
+    CreateWebhookInput,
+    Webhook,
+    WebhookDelivery,
 } from '@/types/atom';
 import type { DeviceScreen } from '@/lib/screen';
 import { currentTeamId, xsrfToken } from '@/lib/session';
@@ -296,6 +299,25 @@ export async function deleteToken(tokenId: number): Promise<void> {
     await requestJson<void>(`/api/v1/tokens/${tokenId}`, {
         method: 'DELETE',
     });
+}
+
+export async function createWebhook(input: CreateWebhookInput): Promise<Webhook> {
+    const res = await requestJson<{ webhook: Webhook }>('/api/v1/webhooks', {
+        method: 'POST',
+        body: JSON.stringify(input),
+    });
+    return res.webhook;
+}
+
+export async function deleteWebhook(webhookId: number): Promise<void> {
+    await requestJson<void>(`/api/v1/webhooks/${webhookId}`, { method: 'DELETE' });
+}
+
+export async function testWebhook(webhookId: number): Promise<WebhookDelivery> {
+    const res = await requestJson<{ delivery: WebhookDelivery }>(`/api/v1/webhooks/${webhookId}/tests`, {
+        method: 'POST',
+    });
+    return res.delivery;
 }
 
 export async function readDeviceVariable(deviceId: number, key: string): Promise<VariableReadResponse> {

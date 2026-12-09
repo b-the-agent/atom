@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"go.laravel.com/date"
@@ -130,6 +131,19 @@ func PublishEvent(ctx context.Context, in PublishEventInput) (models.DeviceEvent
 	}
 
 	services.From(ctx).Bus.Publish(ev)
+
+	subject := map[string]any{"kind": "event", "id": strconv.FormatInt(ev.ID, 10), "name": ev.Name}
+	if ev.SourceDeviceID != nil {
+		subject = map[string]any{"kind": "device", "id": strconv.FormatInt(*ev.SourceDeviceID, 10), "name": ev.SourceName}
+	}
+	Notify(ctx, Notice{
+		TeamID: ev.TeamID, Type: models.WebhookDeviceEvent, Fleet: ev.Fleet, DeviceID: ev.SourceDeviceID, EventName: ev.Name,
+		Subject: subject,
+		Data: map[string]any{
+			"name": ev.Name, "data": ev.Data, "content_type": ev.ContentType, "fleet": ev.Fleet,
+			"event_id": ev.ID, "published_at": ev.PublishedAt,
+		},
+	})
 
 	return ev, nil
 }

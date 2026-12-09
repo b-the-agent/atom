@@ -9,6 +9,7 @@
     import ConfirmDialog, { type ConfirmRequest } from '@/components/ConfirmDialog.svelte';
     import CopyButton from '@/components/CopyButton.svelte';
     import PageHeader from '@/components/PageHeader.svelte';
+    import WebhooksSection from '@/components/WebhooksSection.svelte';
     import AppShell from '@/layouts/AppShell.svelte';
     import { createToken, deleteToken } from '@/lib/api';
     import { formatRelativeTime } from '@/lib/format';
@@ -22,7 +23,7 @@
         TokenScope,
     } from '@/types/atom';
 
-    let { members, canManage, invitations = [], tokens = [], fleets = [] }: SettingsProps = $props();
+    let { members, canManage, invitations = [], tokens = [], fleets = [], webhooks = [] }: SettingsProps = $props();
 
 
     const auth = $derived(page.props.auth as Auth);
@@ -520,6 +521,8 @@
                     </div>
                 {/if}
             </section>
+
+            <WebhooksSection {webhooks} />
         {/if}
     </div>
 </AppShell>

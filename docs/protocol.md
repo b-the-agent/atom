@@ -174,3 +174,34 @@ Apps such as Home Assistant sign in with OAuth 2.1 and PKCE: register at `POST /
 The token reaches only those routes, and never more than the member's role. The member can also confine it to one fleet on the consent page, which limits it to what a fleet token reaches whatever the member's role. Apps can't create API tokens. Without `scope`, the token reaches what the member's role does. Access tokens last an hour; `expires_in` says so, and `POST /oauth/token` with `grant_type=refresh_token` returns a new access and refresh token. Each refresh token works once and lasts 90 days. Refreshing keeps the token's ID, so connector grants made for it stay, and revoking it in settings (`DELETE /tokens/{id}`) ends its refresh token too.
 
 A fleet token created with `fleet_id` (`POST /tokens`) reaches only that fleet: its devices, releases, deployments, rollouts, ledger instances and events, live streams included. It can't create, rename or delete fleets or move devices out. A `provision` token always has a `fleet_id` and reaches only `POST /provisions`.
+
+## Webhooks
+
+A team's admins add endpoints in Settings → Webhooks or with `POST /webhooks` (Manage, `team:manage`). Atom posts one JSON notice per request:
+
+```json
+{
+  "id": "evt_…",
+  "type": "device.offline",
+  "source": "atom",
+  "occurredAt": "2026-12-09T03:55:35.123Z",
+  "team": { "id": "1", "slug": "rays-team" },
+  "subject": { "kind": "device", "id": "42", "name": "porch" },
+  "data": { "uid": "…", "fleet": "home", "reason": "lost" }
+}
+```
+
+| Type | Sent when | `data` |
+| --- | --- | --- |
+| `device.online` | A device connects | `uid`, `fleet` |
+| `device.offline` | A device disconnects and stays away for 30 seconds | `uid`, `fleet`, `reason`: `sleep`, `reset`, `ota`, `user`, `safe_mode` from `device.goodbye`, or `lost` |
+| `device.event` | A device or app publishes an event whose name starts with one of the endpoint's `prefixes` | `uid`, `fleet`, `name`, `data` |
+| `ota.completed`, `ota.failed` | A device finishes or fails an update | `uid`, `fleet`, `deployment_id`, `release_id`, `error` |
+| `rollout.state_changed` | A rollout starts, pauses, resumes, advances, finishes, or aborts | the rollout, `change` (such as `started` or `paused`), `fleet` |
+| `webhook.test` | `POST /webhooks/{id}/tests` | none |
+
+A device that reconnects within 30 seconds, as it does after a network blip or a fleet move, sends neither notice. An endpoint gets every type unless `types` lists some, and only notices about `device_ids` or `fleets` when those are set. `device.event` needs a prefix, since every event would flood the endpoint.
+
+Each request carries `Atom-Event-Id` (the notice's `id`, the same on every retry) and `Atom-Signature: t=<unix seconds>,v1=<hex>`, where `v1` is HMAC-SHA256 of `"<t>.<raw body>"` keyed with the endpoint's `secret`. Check the signature over the raw body, reject old `t`, and ignore an `Atom-Event-Id` you have seen. Atom stores the secret encrypted and never returns it.
+
+Atom waits 10 seconds for a 2xx answer. Anything else retries after 1 minute, 5 minutes, 30 minutes, 2 hours, and 12 hours, then gives up. `GET /webhooks/{id}/deliveries` (`?limit=` up to 200) lists the last 7 days of attempts.
