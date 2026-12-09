@@ -85,7 +85,10 @@ CREATE TABLE IF NOT EXISTS errors (
 	changed_at INTEGER,
 	pending_since INTEGER,
 	regression INTEGER NOT NULL DEFAULT 0,
-	reports INTEGER NOT NULL DEFAULT 0
+	reports INTEGER NOT NULL DEFAULT 0,
+	notify_at INTEGER,
+	notify_attempts INTEGER NOT NULL DEFAULT 0,
+	notices INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS occurrences (
 	id INTEGER PRIMARY KEY,
@@ -101,6 +104,16 @@ CREATE INDEX IF NOT EXISTS occurrences_by_error ON occurrences (fingerprint, at)
 export const db = new DatabaseSync(dbPath);
 db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
 db.exec(SCHEMA);
+// Columns added after the first deploy; SQLite has no ADD COLUMN IF NOT EXISTS.
+for (const column of [
+	"notify_at INTEGER",
+	"notify_attempts INTEGER NOT NULL DEFAULT 0",
+	"notices INTEGER NOT NULL DEFAULT 0",
+]) {
+	try {
+		db.exec(`ALTER TABLE errors ADD COLUMN ${column}`);
+	} catch {}
+}
 
 /** Read-only, for SQL from the page and from q, so a query can never change the data. */
 export const reader = new DatabaseSync(dbPath, { readOnly: true });

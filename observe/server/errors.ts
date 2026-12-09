@@ -1,18 +1,25 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { type Attributes, type LogRow, type SpanRow, text } from "./otlp.ts";
 import { db } from "./store.ts";
 
 /**
  * Error groups. Every failed span and every log record at ERROR or worse is an occurrence, grouped by a fingerprint.
  * When a group is new, or fails again after it was marked fixed, it is posted with its latest occurrence and trace to
- * ERROR_WEBHOOK_URL, which steers it into the Amp thread that fixes errors.
+ * ERROR_WEBHOOK_URL, which steers it into the Amp thread that fixes errors, and as error_group.created or
+ * error_group.regressed to NOTICE_WEBHOOK_URL in Atom's webhook format, signed with WEBHOOK_SECRET (docs/protocol.md).
  */
 const webhook = process.env.ERROR_WEBHOOK_URL;
+const noticeWebhook = process.env.NOTICE_WEBHOOK_URL;
+const noticeSecret = process.env.WEBHOOK_SECRET;
+/** Atom's webhook retries: after these the notice is dropped. */
+const NOTICE_RETRIES_MS = [60_000, 300_000, 1_800_000, 7_200_000, 43_200_000];
 /** A group is reported this long after it first shows up, so the rest of its trace has arrived. */
 const SETTLE_MS = 60_000;
 /** At most one report this often: Amp's webhooks take 10 events a minute. */
 const SEND_EVERY_MS = 10_000;
 const KEEP_OCCURRENCES = 50;
+/** When a group's notice is due; never while notices are off, so turning them on doesn't send a backlog. */
+const noticeAt = (now: number) => (noticeWebhook && noticeSecret ? now + SETTLE_MS : null);
 
 /** Ids, numbers, timestamps and quoted values change between occurrences of one error; the fingerprint ignores them. */
 const normalize = (message: string): string =>
@@ -106,18 +113,22 @@ export type ErrorRow = {
 	pending_since: number | null;
 	regression: number;
 	reports: number;
+	notify_at: number | null;
+	notify_attempts: number;
+	notices: number;
 };
 
 const getError = db.prepare("SELECT * FROM errors WHERE fingerprint = ?");
 const insertError = db.prepare(
-	`INSERT INTO errors (fingerprint, service, kind, name, type, message, first_seen, last_seen, count, pending_since)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+	`INSERT INTO errors (fingerprint, service, kind, name, type, message, first_seen, last_seen, count, pending_since,
+	notify_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
 );
 const seenAgain = db.prepare(
 	"UPDATE errors SET last_seen = max(last_seen, ?), count = count + 1 WHERE fingerprint = ?",
 );
 const reopen = db.prepare(
-	"UPDATE errors SET status = 'open', regression = 1, pending_since = ?, changed_at = ? WHERE fingerprint = ?",
+	`UPDATE errors SET status = 'open', regression = 1, pending_since = ?, changed_at = ?, notify_at = ?,
+	notify_attempts = 0 WHERE fingerprint = ?`,
 );
 const insertOccurrence = db.prepare(
 	"INSERT INTO occurrences (fingerprint, at, trace_id, span_id, detail) VALUES (?, ?, ?, ?, ?)",
@@ -130,11 +141,13 @@ const trimOccurrences = db.prepare(
 const record = (o: Occurrence) => {
 	const fp = fingerprintOf(o);
 	const row = getError.get(fp) as ErrorRow | undefined;
-	if (!row) insertError.run(fp, o.service, o.kind, o.name, o.type, o.message.slice(0, 2000), o.at, o.at, Date.now());
+	const now = Date.now();
+	if (!row)
+		insertError.run(fp, o.service, o.kind, o.name, o.type, o.message.slice(0, 2000), o.at, o.at, now, noticeAt(now));
 	else {
 		seenAgain.run(o.at, fp);
 		// A group marked fixed that fails again after the fix is a regression, and is reported again.
-		if (row.status === "fixed" && o.at > (row.changed_at ?? 0)) reopen.run(Date.now(), Date.now(), fp);
+		if (row.status === "fixed" && o.at > (row.changed_at ?? 0)) reopen.run(now, now, noticeAt(now), fp);
 	}
 	insertOccurrence.run(fp, o.at, o.traceId ?? null, o.spanId ?? null, JSON.stringify(o.detail).slice(0, 32_000));
 	trimOccurrences.run(fp, fp);
@@ -186,7 +199,8 @@ export const errorDetail = (fp: string) => {
 };
 
 const setStatus = db.prepare(
-	"UPDATE errors SET status = ?, note = ?, changed_at = ?, pending_since = NULL, regression = 0 WHERE fingerprint = ?",
+	`UPDATE errors SET status = ?, note = ?, changed_at = ?, pending_since = NULL, notify_at = NULL, regression = 0
+	WHERE fingerprint = ?`,
 );
 const statuses: Record<string, string> = { fixed: "fixed", ignore: "ignored", reopen: "open" };
 
@@ -275,4 +289,71 @@ const sendNext = async () => {
 	}
 };
 
-export const startReporting = () => setInterval(() => void sendNext(), SEND_EVERY_MS);
+const noticeDue = db.prepare(
+	"SELECT * FROM errors WHERE status = 'open' AND notify_at <= ? ORDER BY notify_at LIMIT 1",
+);
+const noticeSent = db.prepare(
+	"UPDATE errors SET notify_at = NULL, notify_attempts = 0, notices = notices + 1 WHERE fingerprint = ?",
+);
+const noticeFailed = db.prepare("UPDATE errors SET notify_at = ?, notify_attempts = ? WHERE fingerprint = ?");
+const noticeDropped = db.prepare(
+	"UPDATE errors SET notify_at = NULL, notify_attempts = 0, notices = notices + 1 WHERE fingerprint = ?",
+);
+let noticing = false;
+
+/** Atom-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">. */
+export const signNotice = (secret: string, body: string, t = Math.floor(Date.now() / 1000)) =>
+	`t=${t},v1=${createHmac("sha256", secret).update(`${t}.${body}`).digest("hex")}`;
+
+export const noticeOf = (row: ErrorRow) => {
+	const [latest] = occurrencesOf(row.fingerprint, 1);
+	const notice = {
+		// The same on every retry of one report, so the receiver can drop repeats.
+		id: `obs_${row.fingerprint}_${row.notices + 1}`,
+		type: row.regression ? "error_group.regressed" : "error_group.created",
+		source: "observe",
+		occurredAt: new Date(row.last_seen).toISOString(),
+		subject: { kind: "error_group", id: row.fingerprint, name: (row.message || row.name).slice(0, 200) },
+		data: { ...describe(row), latest },
+	};
+	const body = JSON.stringify(notice);
+	if (body.length <= 60_000) return body;
+	const short = { ...describe(row), message: row.message.slice(0, 4000), note: row.note?.slice(0, 4000) ?? null };
+	return JSON.stringify({ ...notice, data: short });
+};
+
+const sendNotice = async () => {
+	if (!noticeWebhook || !noticeSecret || noticing) return;
+	const row = noticeDue.get(Date.now()) as ErrorRow | undefined;
+	if (!row) return;
+	noticing = true;
+	try {
+		const body = noticeOf(row);
+		const res = await fetch(noticeWebhook, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				"user-agent": "Atom-Observe/1",
+				"atom-event-id": (JSON.parse(body) as { id: string }).id,
+				"atom-signature": signNotice(noticeSecret, body),
+			},
+			body,
+			signal: AbortSignal.timeout(10_000),
+		});
+		if (!res.ok) throw new Error(`HTTP ${res.status}`);
+		noticeSent.run(row.fingerprint);
+	} catch (e) {
+		console.error(`notice for ${row.fingerprint} failed:`, e);
+		const wait = NOTICE_RETRIES_MS[row.notify_attempts];
+		if (wait === undefined) noticeDropped.run(row.fingerprint);
+		else noticeFailed.run(Date.now() + wait, row.notify_attempts + 1, row.fingerprint);
+	} finally {
+		noticing = false;
+	}
+};
+
+export const startReporting = () =>
+	setInterval(() => {
+		void sendNext();
+		void sendNotice();
+	}, SEND_EVERY_MS);

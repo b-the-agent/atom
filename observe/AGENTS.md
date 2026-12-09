@@ -4,7 +4,8 @@ Observe keeps Atom's traces, logs and metrics in SQLite and shows them on a page
 
 - `server/main.ts` serves the page (`dist/`, built from `src/` with Svelte and ui-sdk) and its JSON API on `PORT`, and takes OTLP/HTTP JSON from the collector on `127.0.0.1:14318`.
 - `server/store.ts` holds the schema and the retention: 30 days of spans and logs and 14 of metrics.
-- `server/errors.ts` groups errors. When the optional `ERROR_WEBHOOK_URL` deployment secret is set, it also posts new groups there.
+- `server/errors.ts` groups errors. When the optional `ERROR_WEBHOOK_URL` deployment secret is set, it also posts new groups there. When `NOTICE_WEBHOOK_URL` and `WEBHOOK_SECRET` are set, it also sends new and regressed groups there as signed `error_group.created` and `error_group.regressed` notices in Atom's webhook format, which is how b hears about them.
+- `gateway/` is the Observe MCP server for agents such as b, a separate public deployment that checks `OBSERVE_MCP_TOKEN` and calls this API.
 - `q.ts` is the command line for threads.
 
 Deploy it with `amp boxes deploy observe` from a pushed branch. Its data, `telemetry.sqlite` in `$AMP_DEPLOYMENT_DATA_DIRECTORY`, survives redeploys. Before using ui-sdk in `src/`, read `node_modules/@ui-sdk/svelte/docs/llms.txt`.
