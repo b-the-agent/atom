@@ -180,7 +180,7 @@ func CheckSpec(raw json.RawMessage) (errs, warnings []string) {
 				checkBinding(key+".props."+name, value, &errs)
 				if name == "icon" || (kind == "icon" && name == "name") {
 					if icon, ok := value.(string); ok && !slices.Contains(Icons, icon) {
-						warnings = append(warnings, fmt.Sprintf("%s: no icon named %q", key, icon))
+						warnings = append(warnings, fmt.Sprintf("%s: no icon named '%s'", key, icon))
 					}
 				}
 			}
