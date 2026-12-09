@@ -23,6 +23,7 @@
 #include "AtomSystem.h"
 #include "AtomState.h"
 #include "AtomTelemetry.h"
+#include "AtomUI.h"
 #include "AtomWiFi.h"
 
 // Telemetry defaults: modest on ESP8266, whose heap is shared with the TLS stack, and on the
@@ -306,6 +307,10 @@ class AtomClient : public ComponentHost {
     return state;
   }
   AtomClient& add(Component& component);
+  // A screen the device draws (AtomUI.h). Atom then sees its spec, can replace or patch it, and
+  // agents can fill its generative regions; the screen's buttons run this device's functions and
+  // set its states directly, so it keeps working offline. Starts the display.
+  AtomClient& add(ui::Screen& screen);
 
   // Timers, run from loop() (see AtomAutomation.h).
   TimerId every(uint32_t ms, std::function<void()> fn) { return scheduler_.every(ms, std::move(fn)); }
@@ -529,6 +534,21 @@ class AtomClient : public ComponentHost {
  private:
   friend class Ledger;
 
+  // What a screen asks of the device: values, functions, publishes and ui.* frames.
+  class ScreenLink : public ui::UiHost {
+   public:
+    explicit ScreenLink(AtomClient& client) : c_(client) {}
+    bool readValue(const std::string& name, DeviceValue& out) override;
+    bool writeValue(const std::string& name, const DeviceValue& value, std::string* error) override;
+    bool callFunction(const std::string& name, const std::string& arg, std::string* error) override;
+    bool publish(const std::string& name, const std::string& data) override;
+    bool sendFrame(const std::string& json) override;
+    bool online() const override;
+
+   private:
+    AtomClient& c_;
+  };
+
   enum class PendingReset : uint8_t { None, Reset, SafeMode, FactoryReset, OtaReboot };
 
   struct VariableBinding {
@@ -599,6 +619,7 @@ class AtomClient : public ComponentHost {
   void stopWebSocket();
   void handleWebSocketEvent(WStype_t type, uint8_t* payload, size_t length);
   void handleIncomingText(const std::string& text);
+  void handleUiFrame(const std::string& text);
   void handleConnectedFrame(const IncomingFrame& frame);
   void handleVariableGet(const RequestFrame& request);
   void handleOtaUpdate(const OtaUpdate& ota);
@@ -687,6 +708,8 @@ class AtomClient : public ComponentHost {
   std::vector<Listener> listeners_;
   std::vector<ExposedState> states_;
   std::vector<Component*> components_;
+  std::vector<ui::Screen*> screens_;
+  ScreenLink screenLink_{*this};
   std::vector<std::unique_ptr<Trigger>> ownedTriggers_;
   Scheduler scheduler_;
   bool begun_ = false;

@@ -15,6 +15,7 @@
 #include "AtomStatusDisplays.h"
 #include "AtomSystem.h"
 #include "AtomTelemetry.h"
+#include "AtomUI.h"
 #include "AtomWiFi.h"
 
 using Atom = atom::AtomClient;
@@ -96,6 +97,8 @@ using atom::TimerId;
 using atom::ToneOutput;
 using atom::Trigger;
 using atom::Valve;
+using atom::ui::Screen;
+using ScreenKey = atom::ui::Key;
 #endif
 
 #endif  // ATOM_H

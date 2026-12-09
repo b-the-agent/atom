@@ -473,6 +473,26 @@ NVS keys, in the `atom_ota` namespace: `st_dep`, `st_ver`, `st_sha`, `st_part`, 
 
 The frames are in [docs/protocol.md](../../docs/protocol.md): `ota.update`, `ota.apply` and `ota.status`. The `ota.update` span covers the download and verification; it ends `ok` when the update is staged (or installs, on ESP8266) and carries the error otherwise.
 
+## Screens
+
+A `Screen` draws a JSON spec on any display, from the CYD's 320x240 touch TFT to a 128x64 OLED or a 32x8 LED matrix, and Atom and agents change it in real time. Controls bind straight to the device's variables and `State`s, so the screen keeps working offline.
+
+```cpp
+#include <AtomUICYD.h>
+
+CydDisplay display;
+Screen screen(display);
+
+void setup() {
+  screen.load(R"({"root": "lamp", "elements": {
+    "lamp": {"type": "toggle", "props": {"label": "Lamp", "value": {"$bind": "/lamp"}}}}})");
+  device.add(lamp).add(screen);
+  device.begin();
+}
+```
+
+`AtomUITFT.h` covers other TFT_eSPI panels, and `AtomUIGFX.h` covers anything with an Adafruit GFX driver (OLEDs, matrices, e-paper). [docs/ui.md](../../docs/ui.md) has the full API, and `examples/esp32-cyd-screen` is a complete sketch.
+
 ## Telemetry (spans, logs, sensor records)
 
 Every device produces OpenTelemetry-style telemetry by default, buffered in bounded RAM ring buffers and sent to the server over the same WebSocket as `telemetry` frames. Nothing is written to flash, and nothing blocks `loop()`: while offline, items queue in RAM (the oldest are dropped and counted when a buffer is full) and are flushed after the device reconnects. The device's Telemetry tab in Atom shows them, and the server also exports them as OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
@@ -551,6 +571,7 @@ g++ -std=c++17 -Wall -Wextra -I/tmp -Isrc test/test_protocol.cpp src/AtomProtoco
 g++ -std=c++17 -Wall -Wextra -I/tmp -Isrc test/test_telemetry.cpp src/AtomTelemetry.cpp src/AtomProtocol.cpp -o /tmp/test_telemetry && /tmp/test_telemetry
 g++ -std=c++17 -Wall -Wextra -Isrc test/test_led.cpp src/AtomLed.cpp -o /tmp/test_led && /tmp/test_led
 g++ -std=c++17 -Wall -Wextra -I/tmp -Isrc test/test_state.cpp src/AtomState.cpp src/AtomComponents.cpp src/AtomInputs.cpp src/AtomAutomation.cpp src/AtomProtocol.cpp src/AtomLed.cpp -o /tmp/test_state && /tmp/test_state
+g++ -std=c++17 -Wall -Wextra -I/tmp -Isrc test/test_ui.cpp src/AtomUI.cpp src/AtomUIPaint.cpp src/AtomUIAssets.cpp src/AtomProtocol.cpp -o /tmp/test_ui && /tmp/test_ui
 ```
 
 ## Credits

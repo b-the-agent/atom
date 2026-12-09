@@ -275,6 +275,7 @@ void AtomClient::loop() {
   // By index: a component may add another from its loop().
   for (size_t i = 0; i < components_.size(); ++i) components_[i]->loop(loopStartMs);
   flushStates(loopStartMs);
+  for (ui::Screen* screen : screens_) screen->loop(loopStartMs);
 
   wifi_->loop();
   trackWiFiTelemetry();
@@ -601,6 +602,86 @@ void AtomClient::expose(StateBase& state) {
   // Sent on the next pass when exposed after connecting; the hello sends it otherwise.
   states_[index].syncPending = true;
   state.attach(*this);
+}
+
+AtomClient& AtomClient::add(ui::Screen& screen) {
+  for (ui::Screen* existing : screens_) {
+    if (existing == &screen) return *this;
+  }
+  screens_.push_back(&screen);
+  screen.attach(&screenLink_);
+  screen.begin();
+  if (wsConnected_) {
+    screen.connected();
+    sendRawFrame(screen.helloFrame());
+  }
+  return *this;
+}
+
+bool AtomClient::ScreenLink::readValue(const std::string& name, DeviceValue& out) {
+  for (const ExposedState& entry : c_.states_) {
+    if (entry.state->key() == name) {
+      out = entry.state->value();
+      return true;
+    }
+  }
+  auto bound = c_.variables_.find(name);
+  if (bound != c_.variables_.end()) {
+    out = bound->second.getter();
+    return true;
+  }
+  auto direct = c_.directVariables_.find(name);
+  if (direct != c_.directVariables_.end()) {
+    out = direct->second;
+    return true;
+  }
+  return false;
+}
+
+bool AtomClient::ScreenLink::writeValue(const std::string& name, const DeviceValue& value,
+                                        std::string* error) {
+  for (const ExposedState& entry : c_.states_) {
+    if (entry.state->key() == name) return entry.state->assign(value, error);
+  }
+  if (!c_.setVariable(String(name.c_str()), value)) {
+    if (error) *error = "variable not set";
+    return false;
+  }
+  return true;
+}
+
+bool AtomClient::ScreenLink::callFunction(const std::string& name, const std::string& arg,
+                                          std::string* error) {
+  auto it = c_.functions_.find(name);
+  if (it == c_.functions_.end()) {
+    if (error) *error = "unknown function: " + name;
+    return false;
+  }
+  const CommandHandler handler = it->second;
+  const FunctionResult result = handler(arg);
+  if (!result.error.empty()) {
+    if (error) *error = result.error;
+    return false;
+  }
+  return true;
+}
+
+bool AtomClient::ScreenLink::publish(const std::string& name, const std::string& data) {
+  return c_.publish(String(name.c_str()), String(data.c_str()));
+}
+
+bool AtomClient::ScreenLink::sendFrame(const std::string& json) {
+  return c_.wsConnected_ && c_.sendRawFrame(json);
+}
+
+bool AtomClient::ScreenLink::online() const { return c_.wsConnected_; }
+
+void AtomClient::handleUiFrame(const std::string& text) {
+  JsonDocument doc;
+  if (parseJson(doc, text.c_str())) return;
+  for (ui::Screen* screen : screens_) {
+    if (screen->handleFrame(doc.as<JsonObjectConst>())) return;
+  }
 }
 
 AtomClient& AtomClient::add(Component& component) {
@@ -1205,6 +1286,11 @@ void AtomClient::handleWebSocketEvent(WStype_t type, uint8_t* payload, size_t le
 }
 
 void AtomClient::handleIncomingText(const std::string& text) {
+  // Screen frames (ui.render, ui.patch, ...) go to the screens whole.
+  if (!screens_.empty() && text.find("\"type\":\"ui.") != std::string::npos) {
+    handleUiFrame(text);
+    return;
+  }
   IncomingFrame frame;
   if (!parseIncomingFrame(text, frame)) {
     return;
@@ -1915,6 +2001,10 @@ void AtomClient::sendHelloAndResubscribe() {
   hello.components = describeComponents();
   if (sendRawFrame(buildHelloFrame(hello))) {
     helloSentSinceBoot_ = true;
+  }
+  for (ui::Screen* screen : screens_) {
+    screen->connected();
+    sendRawFrame(screen->helloFrame());
   }
 
   if (userKeepaliveS_ > 0) {
