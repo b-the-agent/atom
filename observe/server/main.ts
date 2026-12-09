@@ -1,10 +1,11 @@
+import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
-import { device, devices, logs, metric, metricNames, operation, overview, sql, trace, traces } from "./api.ts";
+import { device, devices, logs, metric, metricNames, operation, overview, trace, traces } from "./api.ts";
 import { changeStatus, errorDetail, listErrors, recordErrors, startReporting } from "./errors.ts";
 import { decodeLogs, decodeMetrics, decodeTraces } from "./otlp.ts";
-import { prune, saveLogs, savePoints, saveSpans, transaction } from "./store.ts";
+import { dbPath, prune, saveLogs, savePoints, saveSpans, transaction } from "./store.ts";
 
 /**
  * Observe: stores Atom's telemetry (the server and every device) in SQLite and serves the page that shows it.
@@ -51,6 +52,32 @@ const durations: Record<string, number> = {
 	"7d": 168 * HOUR,
 };
 
+const SQL_TIMEOUT_MS = 20_000;
+
+/** Runs a query in a child process that is killed after SQL_TIMEOUT_MS, so no query can stall ingest or the page. */
+const sqlInChild = (query: string, since: number) =>
+	new Promise<unknown>((resolve, reject) => {
+		const child = spawn(process.execPath, ["--max-old-space-size=512", join(import.meta.dirname, "sql.ts")], {
+			timeout: SQL_TIMEOUT_MS,
+			killSignal: "SIGKILL",
+		});
+		const out: Buffer[] = [];
+		child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
+		child.stderr.resume();
+		child.on("error", reject);
+		child.on("close", (_code, signal) => {
+			if (signal) return reject(new Error(`The query ran longer than ${SQL_TIMEOUT_MS / 1000} seconds or ran out of memory.`));
+			try {
+				const answer = JSON.parse(Buffer.concat(out).toString("utf8")) as { result?: unknown; error?: string };
+				if (answer.error !== undefined) reject(new Error(answer.error));
+				else resolve(answer.result);
+			} catch {
+				reject(new Error("The query failed."));
+			}
+		});
+		child.stdin.end(JSON.stringify({ path: dbPath, query, since }));
+	});
+
 const api = async (req: IncomingMessage, res: ServerResponse) => {
 	const url = new URL(req.url ?? "/", "http://localhost");
 	const p = url.searchParams;
@@ -65,7 +92,7 @@ const api = async (req: IncomingMessage, res: ServerResponse) => {
 	if (req.method === "POST" && resource === "sql") {
 		const { query } = JSON.parse(await readBody(req)) as { query: string };
 		try {
-			return send(res, 200, sql(query, since));
+			return send(res, 200, await sqlInChild(query, since));
 		} catch (e) {
 			return send(res, 400, { error: e instanceof Error ? e.message : String(e) });
 		}

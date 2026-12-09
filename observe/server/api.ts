@@ -1,3 +1,4 @@
+import { runSql } from "./sql.ts";
 import { db, reader } from "./store.ts";
 
 /** The queries behind the page. Times are milliseconds since the epoch; durations are milliseconds. */
@@ -239,22 +240,7 @@ export const metric = (name: string, since: number) => {
 	};
 };
 
-/**
- * Read-only SQL for the page's query box and for q. `:since` and `:now` are bound when the query names them, so a
- * query can say `WHERE start > :since`.
- */
-export const sql = (query: string, since: number) => {
-	const statement = reader.prepare(query);
-	const params: Record<string, number> = {};
-	if (/:since\b/.test(query)) params.since = Date.now() - since;
-	if (/:now\b/.test(query)) params.now = Date.now();
-	const rows = statement.all(params) as Row[];
-	return {
-		columns: statement.columns().map((c) => c.name),
-		rows: rows.slice(0, 2000),
-		truncated: rows.length > 2000,
-	};
-};
+export const sql = (query: string, since: number) => runSql(reader, query, since);
 
 /** Devices report as the atom-device service, and every span, log and point carries device.uid, device.name and device.fleet. */
 const DEVICE = "atom-device";
