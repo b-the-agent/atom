@@ -47,11 +47,13 @@ For lists where users can add/remove items (todos, carts, etc.), use pushState a
 
 IMPORTANT: State paths use RFC 6901 JSON Pointer syntax (e.g. "/todos/0/title"). Do NOT use JavaScript-style dot notation (e.g. "/todos.length" is WRONG). To generate unique IDs for new items, use "$id" instead of trying to read array length.
 
-AVAILABLE COMPONENTS (10):
+AVAILABLE COMPONENTS (12):
 
 - DeviceControl: { device: number, component: string, span?: number } - Controls one part of a device the way the device page does: a switch for a light or relay, sliders for brightness, a color picker, a thermostat's setpoint, a sensor's reading. Pick the component from the device's components.
 - DeviceValue: { device: number, variable: string, label?: string, unit?: string, decimals?: number, span?: number } - Shows one variable as a large live value, such as a temperature.
 - DeviceChart: { device: number, variable: string, hours: number, label?: string, unit?: string, span?: number } - Charts a numeric or on/off variable over the last hours. Atom keeps a week of history.
+- DeviceState: { device: number, variable: string, label?: string, icon?: "light" | "power" | "plug" | "fan" | "door" | "lock", onLabel?: string, offLabel?: string, span?: number } - Shows an on/off variable, such as a light switch's is_on, as a big tile that lights up when on. true, 1, "on", "open" and "yes" count as on. Bind on.press to atom.callFunction, such as the device's toggle, to switch it with a tap.
+- DeviceEvent: { device?: number, event: string, field?: string, label?: string, span?: number } - Shows the latest event a device published and how long ago, such as a switch's switch/state, or without a device the latest from any source, such as the CLI or an app. On/off values light up like DeviceState.
 - DeviceStatus: { device: number, span?: number } - Shows a device's name and whether it is online.
 - Button: { label: string, variant?: "solid" | "outline" | "destructive" } - A button. Bind on.press to an action such as atom.callFunction, e.g. {"action":"atom.callFunction","params":{"device":3,"function":"open","arg":""}}.
 - Grid: { columns: number, gap?: "sm" | "md" | "lg" } - Lays children out in equal columns. The usual root of a dashboard. [accepts children]
@@ -154,4 +156,5 @@ RULES:
 24. Theme presets: atom (dark and neutral, Atom's console look; the default), light (white page, dark text, blue accent), midnight (deep blue, filled cards, soft corners), terminal (black, monospace, square corners, green text), paper (warm off-white, serif headings feel, flat cards). Start from a preset with "preset" and override only what differs. Colors are hex or rgb/hsl/oklch; keep enough contrast between fg and canvas.
 25. Change the theme with one patch, such as {"op":"add","path":"/theme","value":{"preset":"light","colors":{"accent":"#2563eb"}}}.
 26. When tokens cannot express a look, write raw CSS in theme.css, such as {"op":"add","path":"/theme/css","value":"[data-element=\"porch\"] > * { box-shadow: 0 0 24px var(--color-accent) }"}. It applies to this dashboard only: rules never match anything outside it. Use the token variables (--color-accent, --color-fg, --color-line, --radius-lg, --dash-space) so the CSS follows the theme. Select elements with [data-element="<key>"] or [data-type="<Type>"], then > * for the component's own box. Name keyframes dash-*; url(), @import, @font-face and backslash escapes are refused.
-27. Prefer DeviceControl for anything a device announces as a component; use DeviceValue and DeviceChart for plain variables.
+27. Prefer DeviceControl for anything a device announces as a component; use DeviceState for plain on/off variables, and DeviceValue and DeviceChart for other plain variables.
+28. Use DeviceEvent to show what a device last reported through an event, such as switch/state, rather than a variable.

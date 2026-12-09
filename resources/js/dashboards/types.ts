@@ -14,6 +14,8 @@ export type { Spec };
 export interface EditorMeta {
     label: string;
     category: string;
+    /** A few words under the label in the palette. */
+    hint?: string;
     /** Takes children, so the editor accepts drops into it. */
     container?: boolean;
     /** Props for a freshly dropped element. */
@@ -63,6 +65,18 @@ export interface DashboardDevice {
     online: boolean;
     components: DeviceComponent[];
     variables: Record<string, unknown>;
+    /** The device's functions; only the console knows them, for the editor's pickers. */
+    functions?: string[];
+}
+
+/** The latest publish of one event from one device, or from any source when device is 0. */
+export interface DashboardEvent {
+    device: number;
+    name: string;
+    /** Who published it: a device's name, or a token's such as the CLI's. */
+    source?: string;
+    data: string;
+    published_at: string;
 }
 
 export interface VariableHistory {
@@ -82,6 +96,8 @@ export interface DataSource {
     callFunction(device: number, fn: string, arg: string): Promise<string | undefined>;
     setVariable(device: number, variable: string, value: unknown): Promise<void>;
     history(device: number, key: string, hours: number): Promise<VariableHistory>;
+    /** The latest `name` event the device, or anyone for device 0, published: undefined while loading, null if never. */
+    latestEvent(device: number, name: string): DashboardEvent | null | undefined;
     close(): void;
 }
 

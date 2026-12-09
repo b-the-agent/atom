@@ -159,9 +159,11 @@
         bottom: -6px;
     }
     .editor-tag {
+        /* On the outline's top edge at the right, where it covers neither a card's title nor a value. */
         position: absolute;
-        bottom: calc(100% + 4px);
-        left: -1px;
+        top: -3px;
+        right: 0.5rem;
+        transform: translateY(-50%);
         z-index: 4;
         display: none;
         padding: 0 0.375rem;

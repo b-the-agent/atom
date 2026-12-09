@@ -221,6 +221,62 @@ func TestPublishedDashboardsExposeOnlyWhatTheirSpecReaches(t *testing.T) {
 	visitor.GetJSON("/d/porch/state").AssertNotFound()
 }
 
+func TestPublishedDashboardsShowTheLatestEventTheirSpecReaches(t *testing.T) {
+	client := tests.New(t)
+	ctx := client.Context()
+	team, _ := newTeam(t, ctx)
+	authed := client.WithToken(newToken(t, ctx, team, models.TokenScopeAdmin))
+
+	sw := authed.PostJSON("/api/v1/devices", map[string]any{"name": "switch"}).AssertCreated().JSON[deviceResp]().Device
+	other := authed.PostJSON("/api/v1/devices", map[string]any{"name": "other"}).AssertCreated().JSON[deviceResp]().Device
+	publish := func(device int64, name, data string, private bool, at time.Time) {
+		t.Helper()
+		if err := model.Create(ctx, &models.DeviceEvent{
+			TeamID: team.ID, Name: name, Data: data, SourceDeviceID: &device, Private: private, PublishedAt: at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now().Add(-time.Hour)
+	publish(sw.ID, "switch/state", `{"state":"off"}`, false, start)
+	publish(sw.ID, "switch/state", `{"state":"on"}`, false, start.Add(time.Minute))
+	// Newer, but private, from another device, or under a name the spec doesn't show.
+	publish(sw.ID, "switch/state", `{"state":"secret"}`, true, start.Add(2*time.Minute))
+	publish(other.ID, "switch/state", `{"state":"other"}`, false, start.Add(3*time.Minute))
+	publish(sw.ID, "switch/debug", `wifi=hunter2`, false, start.Add(4*time.Minute))
+	// Events from the CLI or an app have no source device; a widget without a device shows the latest public one.
+	cli := func(data string, private bool, at time.Time) {
+		t.Helper()
+		if err := model.Create(ctx, &models.DeviceEvent{TeamID: team.ID, Name: "door/open", Data: data, SourceName: "cli", Private: private, PublishedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cli("front", false, start)
+	publish(other.ID, "door/open", "back", false, start.Add(time.Minute))
+	cli("secret", true, start.Add(2*time.Minute))
+
+	spec := dashboardSpec(map[string]any{
+		"last":  map[string]any{"type": "DeviceEvent", "props": map[string]any{"device": sw.ID, "event": "switch/state", "field": "state"}, "children": []any{}},
+		"never": map[string]any{"type": "DeviceEvent", "props": map[string]any{"device": sw.ID, "event": "switch/boot"}, "children": []any{}},
+		"door":  map[string]any{"type": "DeviceEvent", "props": map[string]any{"event": "door/open"}, "children": []any{}},
+	})
+	created := authed.PostJSON("/api/v1/dashboards", map[string]any{"name": "Switch", "spec": spec}).AssertCreated().JSON[dashboardResp]().Dashboard
+	authed.PatchJSON(fmt.Sprintf("/api/v1/dashboards/%d", created.ID), map[string]any{"slug": "switch", "public": true}).AssertOK()
+
+	state := client.GetJSON("/d/switch/state").AssertOK().JSON[struct {
+		Events []actions.PublicEvent `json:"events"`
+	}]()
+	if len(state.Events) != 2 {
+		t.Fatalf("want the switch's switch/state and the latest door/open, got %+v", state.Events)
+	}
+	if got := state.Events[0]; got.Device != sw.ID || got.Name != "switch/state" || got.Data != `{"state":"on"}` {
+		t.Fatalf("want the switch's latest public switch/state, got %+v", got)
+	}
+	if got := state.Events[1]; got.Device != 0 || got.Name != "door/open" || got.Data != "back" {
+		t.Fatalf("want the latest public door/open from any source, got %+v", got)
+	}
+}
+
 func TestVariableHistoryChartsNumbersAndSwitches(t *testing.T) {
 	client := tests.New(t)
 	ctx := client.Context()

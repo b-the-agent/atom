@@ -10,8 +10,11 @@
     import { Switch, SwitchThumb } from '@ui-sdk/svelte/switch';
     import { Textarea } from '@ui-sdk/svelte/textarea';
     import { z } from 'zod';
+    import { listDeviceEvents } from '@/lib/api';
+    import type { DeviceEvent } from '@/types/atom';
+    import { shown } from '../plugins/atom/state';
     import type { DashboardDevice } from '../types';
-    import type { EditorState } from './editor.svelte';
+    import { guessProps, type EditorState } from './editor.svelte';
     import ThemePanel from './ThemePanel.svelte';
 
     interface Props {
@@ -51,7 +54,14 @@
     });
     const device = $derived(devices.find((d) => d.id === element?.props.device));
 
+    // Pickers explain themselves; their descriptions are written for agents.
+    const pickers = new Set(['device', 'component', 'variable', 'event', 'field']);
+    const names: Record<string, string> = { onLabel: 'Text when on', offLabel: 'Text when off', span: 'Width in columns' };
+
     function label(name: string): string {
+        if (names[name]) {
+            return names[name];
+        }
         const words = name.replace(/([A-Z])/g, ' $1').toLowerCase();
         return words.charAt(0).toUpperCase() + words.slice(1);
     }
@@ -70,23 +80,61 @@
         } else {
             props[name] = value;
         }
-        // Changing the device clears what belonged to the old one.
+        // Changing the device clears what belonged to the old one, and guesses what to show of the new one.
         if (name === 'device') {
             delete props.component;
             delete props.variable;
+            const next = devices.find((d) => d.id === value);
+            if (next) {
+                editor.lastDevice = next.id;
+                Object.assign(props, guessProps(element.type, next));
+            }
         }
         editor.update(key, { ...element, props } as UIElement);
     }
 
+    // Recent events per device, for the event and field pickers.
+    let recent = $state<Record<number, DeviceEvent[]>>({});
+    $effect(() => {
+        // Without a device, suggest the team's recent events from any source.
+        const id = typeof element?.props.device === 'number' ? element.props.device : 0;
+        if (def && 'event' in def.props.shape && !(id in recent)) {
+            recent[id] = [];
+            listDeviceEvents({ device_id: id || undefined, limit: 100 })
+                .then(({ events }) => (recent[id] = events))
+                .catch(() => {
+                    // Leave the empty list: deleting it would rerun this effect and retry in a loop.
+                });
+        }
+    });
+    const eventNames = $derived([...new Set((recent[device?.id ?? 0] ?? []).map((e) => e.name))]);
+    const eventFields = $derived.by(() => {
+        const latest = (recent[device?.id ?? 0] ?? []).find((e) => e.name === element?.props.event);
+        try {
+            const data = JSON.parse(latest?.data ?? '');
+            return data && typeof data === 'object' && !Array.isArray(data) ? Object.keys(data) : [];
+        } catch {
+            return [];
+        }
+    });
+
     function options(field: PropField): { value: string; label: string }[] {
         switch (field.editor) {
             case 'device':
-                return devices.map((d) => ({ value: String(d.id), label: d.name }));
+                return [
+                    ...(field.required ? [] : [{ value: '', label: 'Any source' }]),
+                    ...devices.map((d) => ({ value: String(d.id), label: d.name })),
+                ];
             case 'component':
                 return (device?.components ?? []).map((c) => ({ value: c.name, label: `${c.name} (${c.type})` }));
             case 'variable':
-                return Object.keys(device?.variables ?? {}).map((k) => ({ value: k, label: k }));
+                return Object.entries(device?.variables ?? {}).map(([k, v]) => ({ value: k, label: `${k} · ${shown(v)}` }));
             default:
+                if (field.type === 'integer' && field.minimum !== undefined && (field.maximum ?? 99) - field.minimum <= 6) {
+                    const numbers = Array.from({ length: field.maximum! - field.minimum + 1 }, (_, i) => String(field.minimum! + i));
+                    // An empty value clears the prop, so an optional number can go back to its default.
+                    return [...(field.required ? [] : ['']), ...numbers].map((v) => ({ value: v, label: v || 'Default' }));
+                }
                 return (field.enum ?? []).map((v) => ({ value: v, label: v }));
         }
     }
@@ -112,7 +160,9 @@
 
     function functionsOf(id: unknown): string[] {
         const d = devices.find((x) => x.id === id);
-        return [...new Set((d?.components ?? []).map((c) => c.function).filter((f): f is string => Boolean(f)))];
+        return [
+            ...new Set([...(d?.functions ?? []), ...(d?.components ?? []).map((c) => c.function).filter((f): f is string => Boolean(f))]),
+        ];
     }
 </script>
 
@@ -162,16 +212,42 @@
                             }
                         }}
                     />
-                {:else if field.editor || field.enum}
+                {:else if field.editor === 'event' || field.editor === 'field'}
+                    {@const suggestions = field.editor === 'event' ? eventNames : eventFields}
+                    <Input
+                        class="font-mono"
+                        value={typeof value === 'string' ? value : ''}
+                        onchange={(e: Event) => set(field.name, (e.currentTarget as HTMLInputElement).value.trim())}
+                    />
+                    {#if suggestions.length}
+                        <div class="flex flex-wrap gap-1" aria-label={field.editor === 'event' ? 'Events it sent' : 'Fields in its data'}>
+                            {#each suggestions.slice(0, 8) as s (s)}
+                                <Button
+                                    data-variant={value === s ? 'solid' : 'outline'}
+                                    data-size="sm"
+                                    class="font-mono text-xs"
+                                    onclick={() => set(field.name, value === s ? undefined : s)}
+                                >
+                                    {s}
+                                </Button>
+                            {/each}
+                        </div>
+                    {:else if field.editor === 'event' && device}
+                        <FieldDescription>{device.name} hasn't sent an event yet. Type its name.</FieldDescription>
+                    {/if}
+                {:else if field.editor || field.enum || options(field).length}
                     {@const items = options(field)}
                     <Select
-                        value={value === undefined ? null : String(value)}
+                        value={value === undefined ? (field.required ? null : '') : String(value)}
                         {items}
                         onValueChange={(next: string | null) =>
-                            set(field.name, field.editor === 'device' && next ? Number(next) : (next ?? undefined))}
+                            set(
+                                field.name,
+                                next && (field.editor === 'device' || field.type === 'integer') ? Number(next) : (next ?? undefined),
+                            )}
                     >
                         <SelectTrigger class="justify-between">
-                            <SelectValue placeholder={items.length ? 'Choose' : 'Nothing to choose yet'} />
+                            <SelectValue placeholder={!items.length ? 'Nothing to choose yet' : field.editor || field.required ? 'Choose' : 'Default'} />
                         </SelectTrigger>
                         <SelectContent>
                             {#each items as item (item.value)}
@@ -201,7 +277,7 @@
                         onchange={(e: Event) => set(field.name, (e.currentTarget as HTMLInputElement).value)}
                     />
                 {/if}
-                {#if field.description}
+                {#if field.description && !pickers.has(field.editor ?? '')}
                     <FieldDescription>{field.description}</FieldDescription>
                 {/if}
             </Field>
@@ -222,7 +298,12 @@
                             value={params.device ? String(params.device) : null}
                             items={deviceItems}
                             onValueChange={(next: string | null) =>
-                                setBinding(event, next ? { device: Number(next), function: '', arg: '' } : null)}
+                                setBinding(
+                                    event,
+                                    next
+                                        ? { device: Number(next), function: functionsOf(Number(next)).includes('toggle') ? 'toggle' : '', arg: '' }
+                                        : null,
+                                )}
                         >
                             <SelectTrigger class="justify-between">
                                 <SelectValue placeholder="Nothing" />

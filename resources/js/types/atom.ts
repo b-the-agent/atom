@@ -768,4 +768,5 @@ export type DashboardShowProps = {
 export type DashboardPublicProps = {
     dashboard: { name: string; slug: string; spec: Dashboard['spec']; interactive: boolean };
     devices: import('@/dashboards/types').DashboardDevice[];
+    events: import('@/dashboards/types').DashboardEvent[];
 };

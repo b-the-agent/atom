@@ -14,6 +14,7 @@ import (
 
 type IndexQuery struct {
 	Prefix   string `json:"prefix"`
+	Name     string `json:"name"`
 	Fleet    string `json:"fleet"`
 	DeviceID *int64 `json:"device_id"`
 	Limit    int    `json:"limit"`
@@ -55,6 +56,9 @@ func Index(r *web.Request) *web.Response {
 	}
 	if query.DeviceID != nil {
 		q = q.WhereEq("source_device_id", *query.DeviceID)
+	}
+	if query.Name != "" {
+		q = q.WhereEq("name", query.Name)
 	}
 	if query.Prefix != "" && query.Prefix != "*" {
 		q = q.Where("name", "like", query.Prefix+"%")

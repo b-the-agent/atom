@@ -11,7 +11,13 @@ export const components = {
         }),
         slots: ['default'],
         description: 'Lays children out in equal columns. The usual root of a dashboard.',
-        editor: { label: 'Grid', category: 'Layout', container: true, defaults: { columns: 3, gap: 'md' } },
+        editor: {
+            label: 'Grid',
+            category: 'Layout',
+            hint: 'Equal columns',
+            container: true,
+            defaults: { columns: 3, gap: 'md' },
+        },
     },
     Stack: {
         props: z.object({
@@ -21,7 +27,13 @@ export const components = {
         }),
         slots: ['default'],
         description: 'Stacks children in a column or a wrapping row.',
-        editor: { label: 'Stack', category: 'Layout', container: true, defaults: { direction: 'vertical', gap: 'md' } },
+        editor: {
+            label: 'Stack',
+            category: 'Layout',
+            hint: 'A row or a column',
+            container: true,
+            defaults: { direction: 'vertical', gap: 'md' },
+        },
     },
     Card: {
         props: z.object({
@@ -31,7 +43,13 @@ export const components = {
         }),
         slots: ['default'],
         description: 'A bordered panel that groups related widgets under a title, such as a room.',
-        editor: { label: 'Card', category: 'Layout', container: true, defaults: { title: 'Living room' } },
+        editor: {
+            label: 'Card',
+            category: 'Layout',
+            hint: 'A titled panel',
+            container: true,
+            defaults: { title: 'Living room' },
+        },
     },
     Heading: {
         props: z.object({
@@ -40,7 +58,12 @@ export const components = {
             span,
         }),
         description: 'A section title.',
-        editor: { label: 'Heading', category: 'Content', defaults: { text: 'Heading', level: '2' } },
+        editor: {
+            label: 'Heading',
+            category: 'Content',
+            hint: 'A section title',
+            defaults: { text: 'Heading', level: '2' },
+        },
     },
     Text: {
         props: z.object({
@@ -49,6 +72,11 @@ export const components = {
             span,
         }),
         description: 'A paragraph of text. Use {"$template":"..."} to mix in state.',
-        editor: { label: 'Text', category: 'Content', defaults: { text: 'Some text', tone: 'muted' } },
+        editor: {
+            label: 'Text',
+            category: 'Content',
+            hint: 'A paragraph',
+            defaults: { text: 'Some text', tone: 'muted' },
+        },
     },
 } satisfies ComponentDefs;

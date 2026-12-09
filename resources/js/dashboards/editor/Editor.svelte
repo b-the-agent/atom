@@ -23,6 +23,9 @@
     setEditor(editor);
 
     const devices = $derived(Object.values(source.devices) as DashboardDevice[]);
+    $effect(() => {
+        editor.devices = devices;
+    });
 
     // Each type renders inside a frame that selects it, drags it and takes drops.
     const registry = $derived.by((): ComponentRegistry => {
@@ -110,9 +113,9 @@
 
 <svelte:window onkeydown={keydown} />
 
-<div class="grid gap-4 lg:grid-cols-[11rem_minmax(0,1fr)_17rem]">
-    <aside class="panel h-fit p-3 lg:sticky lg:top-4">
-        <Palette {editor} />
+<div class="grid gap-4 lg:grid-cols-[13rem_minmax(0,1fr)_18rem]">
+    <aside class="panel h-fit p-3 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto">
+        <Palette {editor} {devices} />
     </aside>
 
     <Tabs bind:value={tab} class="min-w-0">
@@ -146,7 +149,7 @@
         </TabsPanel>
     </Tabs>
 
-    <aside class="panel h-fit p-4 lg:sticky lg:top-4">
+    <aside class="panel h-fit p-4 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto">
         <Inspector {editor} {devices} />
     </aside>
 </div>

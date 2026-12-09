@@ -14,6 +14,10 @@ func Show(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	events, err := published.PublicEvents(r)
+	if err != nil {
+		return web.Fail(err)
+	}
 	d := published.Dashboard
 
 	return inertia.Render("DashboardPublic", inertia.Props{
@@ -24,5 +28,6 @@ func Show(r *web.Request) *web.Response {
 			"interactive": d.Interactive,
 		},
 		"devices": published.PublicDevices(),
+		"events":  events,
 	})
 }

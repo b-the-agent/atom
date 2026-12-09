@@ -10,7 +10,7 @@ A plugin is a folder under `plugins/` with:
 - `index.ts`: `export default function (atom: DashboardAPI)`, which registers the definitions with their Svelte components and action handlers. The kernel loads every `plugins/*/index.ts` in folder order, and a later registration of the same type or action replaces the earlier one, so a plugin can override a core component.
 - One Svelte file per component, taking `BaseComponentProps` (`props`, `children`, `emit`). Read devices and send actions through `dashboardSource()` from `context.ts`, never through the API directly, so the same component works in the console and on public `/d/{slug}` pages.
 
-Give a component `editor` metadata to put it in the editor's palette. Mark a prop with `.meta({ editor: 'device' | 'component' | 'variable' })` to get a picker in the inspector.
+Give a component `editor` metadata to put it in the editor's palette. Mark a prop with `.meta({ editor: 'device' | 'component' | 'variable' | 'event' | 'field' })` to get a picker in the inspector; `event` suggests the event names the device has published, and `field` the keys of that event's JSON data. A palette entry's `hint` is the few words under its label.
 
 After changing any `catalog.ts`, run `bun run dashboards:catalog` and commit `handlers/dashboardcatalog/catalog.md`; it is the prompt MCP agents read with `get_dashboard_catalog`.
 
@@ -24,7 +24,7 @@ A dashboard's look comes from the spec's top-level `theme` (`theme.ts`): a prese
 
 The server does not know component types; it walks the spec (`actions/dashboards.go`). Follow its conventions or published pages won't reach your device data:
 
-- An object with a numeric `device` reaches that device; `component` and `variable` beside it say which component or variable.
+- An object with a numeric `device` reaches that device; `component`, `variable` and `event` beside it say which component, variable or event. A public page gets the latest non-private publish of each event it names from that device, through `source.latestEvent`. An object with an `event` and no `device` shows that event from any source, such as the CLI or an app (`latestEvent(0, name)`).
 - `{"$state": "/devices/{id}/variables/{key}"}` reads a variable.
 - `atom.callFunction` and `atom.setVariable` need literal `device` and `function`/`variable`, and are refused under `watch`.
 

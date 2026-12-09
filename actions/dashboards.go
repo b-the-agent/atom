@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"go.laravel.com/db"
 	"go.laravel.com/model"
 
 	"app/models"
@@ -45,6 +47,8 @@ type DashboardRefs struct {
 	Functions  map[string]map[string]bool
 	Controlled map[string]bool
 	Settable   map[string]bool
+	// Events holds the event names whose latest publish from this device it shows.
+	Events map[string]bool
 }
 
 // CanCall reports whether the spec reaches fn with arg.
@@ -212,7 +216,8 @@ var deviceStatePath = regexp.MustCompile(`^/devices/(\d+)/variables/([^/]+)$`)
 //
 //   - Any object with a numeric "device" names that device; a "component"
 //     beside it shows and controls that component, so its function takes any
-//     argument, and a "variable" beside it reads that variable.
+//     argument, a "variable" beside it reads that variable, and an "event"
+//     beside it reads the latest event of that name the device published.
 //   - A $state path such as /devices/3/variables/temp reads that variable.
 //   - An atom.callFunction or atom.setVariable action binding must give the
 //     device, the function and its arg, or the variable as literals, and may not sit under
@@ -228,6 +233,7 @@ func DashboardReferences(raw map[string]any) (map[int64]*DashboardRefs, []string
 			refs[id] = &DashboardRefs{
 				Components: map[string]bool{}, Variables: map[string]bool{},
 				Functions: map[string]map[string]bool{}, Controlled: map[string]bool{}, Settable: map[string]bool{},
+				Events: map[string]bool{},
 			}
 		}
 		return refs[id]
@@ -280,6 +286,9 @@ func DashboardReferences(raw map[string]any) (map[int64]*DashboardRefs, []string
 				if s, ok := v["variable"].(string); ok && s != "" {
 					r.Variables[s] = true
 				}
+				if s, ok := v["event"].(string); ok && s != "" {
+					r.Events[s] = true
+				}
 			}
 			for key, child := range v {
 				walk(child, underWatch || key == "watch")
@@ -331,12 +340,37 @@ func (r *DashboardRefs) Expose(device models.Device) {
 	}
 }
 
+// DashboardTeamEvents finds the events a spec shows from any source, such as
+// the CLI or an app: an object with an "event" name and no "device".
+func DashboardTeamEvents(raw map[string]any) map[string]bool {
+	names := map[string]bool{}
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			if name, ok := v["event"].(string); ok && name != "" && v["device"] == nil {
+				names[name] = true
+			}
+			for _, child := range v {
+				walk(child)
+			}
+		case []any:
+			for _, child := range v {
+				walk(child)
+			}
+		}
+	}
+	walk(raw["elements"])
+	return names
+}
+
 // PublishedDashboard is a public dashboard with the devices it reaches and,
-// for each, exactly what it reaches.
+// for each, exactly what it reaches, and the events it shows from any source.
 type PublishedDashboard struct {
-	Dashboard models.Dashboard
-	Devices   map[int64]models.Device
-	Refs      map[int64]*DashboardRefs
+	Dashboard  models.Dashboard
+	Devices    map[int64]models.Device
+	Refs       map[int64]*DashboardRefs
+	TeamEvents map[string]bool
 }
 
 // LoadPublishedDashboard finds the public dashboard at slug. Nobody is signed
@@ -347,7 +381,7 @@ func LoadPublishedDashboard(ctx context.Context, slug string) (PublishedDashboar
 		return PublishedDashboard{}, err
 	}
 	refs, _ := DashboardReferences(dashboard.Spec.V)
-	out := PublishedDashboard{Dashboard: dashboard, Devices: map[int64]models.Device{}, Refs: refs}
+	out := PublishedDashboard{Dashboard: dashboard, Devices: map[int64]models.Device{}, Refs: refs, TeamEvents: DashboardTeamEvents(dashboard.Spec.V)}
 	if len(refs) == 0 {
 		return out, nil
 	}
@@ -377,6 +411,55 @@ type PublicDevice struct {
 	Online     bool                     `json:"online"`
 	Components []models.DeviceComponent `json:"components"`
 	Variables  map[string]any           `json:"variables"`
+}
+
+// PublicEvent is the latest publish of one event a dashboard shows. Device is
+// 0 for an event shown from any source.
+type PublicEvent struct {
+	Device      int64     `json:"device"`
+	Name        string    `json:"name"`
+	Source      string    `json:"source"`
+	Data        string    `json:"data"`
+	ContentType string    `json:"content_type"`
+	PublishedAt time.Time `json:"published_at"`
+}
+
+// PublicEvents finds, for each event the spec shows, the latest time its
+// device, or for an event shown from any source anyone, published it.
+// Private events stay off public pages.
+func (p PublishedDashboard) PublicEvents(ctx context.Context) ([]PublicEvent, error) {
+	out := []PublicEvent{}
+	latest := func(device int64, name string) error {
+		q := model.Query[models.DeviceEvent]().
+			WhereEq("team_id", p.Dashboard.TeamID).
+			WhereEq("name", name).
+			WhereEq("private", false)
+		if device != 0 {
+			q = q.WhereEq("source_device_id", device)
+		}
+		ev, err := q.OrderByDesc("published_at").OrderByDesc("id").First(ctx)
+		if db.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		out = append(out, PublicEvent{Device: device, Name: name, Source: ev.SourceName, Data: ev.Data, ContentType: ev.ContentType, PublishedAt: ev.PublishedAt})
+		return nil
+	}
+	for _, id := range slices.Sorted(maps.Keys(p.Devices)) {
+		for _, name := range slices.Sorted(maps.Keys(p.Refs[id].Events)) {
+			if err := latest(id, name); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(p.TeamEvents)) {
+		if err := latest(0, name); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (p PublishedDashboard) PublicDevices() []PublicDevice {

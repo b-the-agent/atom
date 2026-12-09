@@ -12,7 +12,7 @@ export const components = {
         props: z.object({ device, component, span }),
         description:
             "Controls one part of a device the way the device page does: a switch for a light or relay, sliders for brightness, a color picker, a thermostat's setpoint, a sensor's reading. Pick the component from the device's components.",
-        editor: { label: 'Control', category: 'Devices' },
+        editor: { label: 'Control', category: 'Devices', hint: 'A part, as on its device page' },
     },
     DeviceValue: {
         props: z.object({
@@ -24,7 +24,7 @@ export const components = {
             span,
         }),
         description: 'Shows one variable as a large live value, such as a temperature.',
-        editor: { label: 'Value', category: 'Devices' },
+        editor: { label: 'Value', category: 'Devices', hint: 'One live reading' },
     },
     DeviceChart: {
         props: z.object({
@@ -36,12 +36,50 @@ export const components = {
             span,
         }),
         description: 'Charts a numeric or on/off variable over the last hours. Atom keeps a week of history.',
-        editor: { label: 'Chart', category: 'Devices', defaults: { hours: 24, span: 2 } },
+        editor: { label: 'Chart', category: 'Devices', hint: 'A variable over time', defaults: { hours: 24, span: 2 } },
+    },
+    DeviceState: {
+        props: z.object({
+            device,
+            variable,
+            label: z.string().optional(),
+            icon: z.enum(['light', 'power', 'plug', 'fan', 'door', 'lock']).optional(),
+            onLabel: z.string().optional().describe('Shown when the value is on. Default "On".'),
+            offLabel: z.string().optional().describe('Shown when the value is off. Default "Off".'),
+            span,
+        }),
+        events: ['press'],
+        description:
+            'Shows an on/off variable, such as a light switch\'s is_on, as a big tile that lights up when on. true, 1, "on", "open" and "yes" count as on. Bind on.press to atom.callFunction, such as the device\'s toggle, to switch it with a tap.',
+        editor: { label: 'State', category: 'Devices', hint: 'Big on/off tile' },
+    },
+    DeviceEvent: {
+        props: z.object({
+            device: device
+                .optional()
+                .describe(
+                    'Device ID from list_devices. Leave it out to show the event from any source, such as the CLI or an app.',
+                ),
+            event: z
+                .string()
+                .meta({ editor: 'event' })
+                .describe('An event name the device publishes, such as switch/state.'),
+            field: z
+                .string()
+                .optional()
+                .meta({ editor: 'field' })
+                .describe("A field of the event's JSON data to show, such as state. Shows the whole data without it."),
+            label: z.string().optional(),
+            span,
+        }),
+        description:
+            "Shows the latest event a device published and how long ago, such as a switch's switch/state, or without a device the latest from any source, such as the CLI or an app. On/off values light up like DeviceState.",
+        editor: { label: 'Event', category: 'Devices', hint: 'Latest event a device sent' },
     },
     DeviceStatus: {
         props: z.object({ device, span }),
         description: "Shows a device's name and whether it is online.",
-        editor: { label: 'Status', category: 'Devices' },
+        editor: { label: 'Status', category: 'Devices', hint: 'Name and online state' },
     },
     Button: {
         props: z.object({
@@ -51,7 +89,12 @@ export const components = {
         events: ['press'],
         description:
             'A button. Bind on.press to an action such as atom.callFunction, e.g. {"action":"atom.callFunction","params":{"device":3,"function":"open","arg":""}}.',
-        editor: { label: 'Button', category: 'Content', defaults: { label: 'Run', variant: 'outline' } },
+        editor: {
+            label: 'Button',
+            category: 'Content',
+            hint: 'Calls a device function',
+            defaults: { label: 'Run', variant: 'outline' },
+        },
     },
 } satisfies ComponentDefs;
 
@@ -67,5 +110,6 @@ export const actions = {
 } satisfies ActionDefs;
 
 export const rules = [
-    'Prefer DeviceControl for anything a device announces as a component; use DeviceValue and DeviceChart for plain variables.',
+    'Prefer DeviceControl for anything a device announces as a component; use DeviceState for plain on/off variables, and DeviceValue and DeviceChart for other plain variables.',
+    'Use DeviceEvent to show what a device last reported through an event, such as switch/state, rather than a variable.',
 ];

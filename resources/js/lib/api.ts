@@ -37,7 +37,7 @@ import type {
 } from '@/types/atom';
 import type { DeviceScreen } from '@/lib/screen';
 import { currentTeamId, xsrfToken } from '@/lib/session';
-import type { DashboardDevice, VariableHistory } from '@/dashboards/types';
+import type { DashboardDevice, DashboardEvent, VariableHistory } from '@/dashboards/types';
 
 export class ApiError extends Error {
     status: number;
@@ -143,6 +143,19 @@ export async function deleteDevice(deviceId: number): Promise<void> {
 
 export async function getDeviceTelemetry(deviceId: number, minutes: 15 | 60): Promise<DeviceTelemetry> {
     return requestJson<DeviceTelemetry>(`/api/v1/devices/${deviceId}/telemetry?minutes=${minutes}`);
+}
+
+export async function listDeviceEvents(query: {
+    device_id?: number;
+    name?: string;
+    limit?: number;
+}): Promise<{ events: DeviceEvent[] }> {
+    const params = new URLSearchParams(
+        Object.entries(query)
+            .filter(([, v]) => v !== undefined)
+            .map(([k, v]) => [k, String(v)]),
+    );
+    return requestJson<{ events: DeviceEvent[] }>(`/api/v1/events?${params}`);
 }
 
 export async function publishEvent(input: PublishEventInput): Promise<{ event: DeviceEvent }> {
@@ -468,8 +481,12 @@ export async function getVariableHistory(deviceId: number, key: string, hours: n
     );
 }
 
-export async function getPublishedDashboardState(slug: string): Promise<{ devices: DashboardDevice[] }> {
-    return requestJson<{ devices: DashboardDevice[] }>(`/d/${encodeURIComponent(slug)}/state`);
+export async function getPublishedDashboardState(
+    slug: string,
+): Promise<{ devices: DashboardDevice[]; events: DashboardEvent[] }> {
+    return requestJson<{ devices: DashboardDevice[]; events: DashboardEvent[] }>(
+        `/d/${encodeURIComponent(slug)}/state`,
+    );
 }
 
 export async function getPublishedVariableHistory(

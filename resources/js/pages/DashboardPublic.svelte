@@ -9,13 +9,13 @@
     import { themeStyle } from '@/dashboards/theme';
     import type { DashboardPublicProps } from '@/types/atom';
 
-    let { dashboard, devices }: DashboardPublicProps = $props();
+    let { dashboard, devices, events }: DashboardPublicProps = $props();
 
     const kernel = dashboardKernel();
     // svelte-ignore state_referenced_locally
     const spec = isSpec(dashboard.spec) ? dashboard.spec : null;
     // svelte-ignore state_referenced_locally
-    const source = new PublicSource(dashboard.slug, dashboard.interactive, devices, spec?.state);
+    const source = new PublicSource(dashboard.slug, dashboard.interactive, devices, events, spec?.state);
     onDestroy(() => source.close());
 
     const style = $derived(

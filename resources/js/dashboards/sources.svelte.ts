@@ -1,6 +1,7 @@
 import { createStateStore, type StateStore } from '@json-render/core';
 import {
     getPublishedDashboardState,
+    listDeviceEvents,
     getPublishedVariableHistory,
     getVariableHistory,
     invokeDeviceFunction,
@@ -9,7 +10,7 @@ import {
 } from '@/lib/api';
 import { TelemetrySocket } from '@/lib/ws';
 import type { Device } from '@/types/atom';
-import type { DashboardDevice, DataSource, VariableHistory } from './types';
+import type { DashboardDevice, DashboardEvent, DataSource, VariableHistory } from './types';
 
 /**
  * Keeps devices reactive for components and mirrors them into json-render
@@ -17,6 +18,8 @@ import type { DashboardDevice, DataSource, VariableHistory } from './types';
  */
 abstract class BaseSource implements DataSource {
     devices = $state<Record<number, DashboardDevice>>({});
+    /** Latest events by `${device} ${name}`; null when the device never published one. */
+    protected events = $state<Record<string, DashboardEvent | null>>({});
     readonly store: StateStore;
     abstract readonly interactive: boolean;
 
@@ -39,6 +42,10 @@ abstract class BaseSource implements DataSource {
         }
     }
 
+    latestEvent(device: number, name: string): DashboardEvent | null | undefined {
+        return this.events[`${device} ${name}`];
+    }
+
     abstract callFunction(device: number, fn: string, arg: string): Promise<string | undefined>;
     abstract setVariable(device: number, variable: string, value: unknown): Promise<void>;
     abstract history(device: number, key: string, hours: number): Promise<VariableHistory>;
@@ -49,6 +56,7 @@ abstract class BaseSource implements DataSource {
 export class TeamSource extends BaseSource {
     readonly interactive = true;
     private socket: TelemetrySocket;
+    private requested = new Set<string>();
 
     constructor(devices: Device[], state?: Record<string, unknown>) {
         super(
@@ -58,10 +66,26 @@ export class TeamSource extends BaseSource {
                 online: d.online,
                 components: d.components ?? [],
                 variables: d.variables ?? {},
+                functions: d.functions ?? [],
             })),
             state,
         );
         this.socket = new TelemetrySocket({
+            onEvent: (e) => {
+                // Device 0 follows the event from any source, such as the CLI or an app.
+                for (const device of [e.source_device_id, 0]) {
+                    const key = `${device} ${e.name}`;
+                    if (device !== null && this.requested.has(key)) {
+                        this.events[key] = {
+                            device,
+                            name: e.name,
+                            source: e.source_name,
+                            data: e.data,
+                            published_at: e.published_at,
+                        };
+                    }
+                }
+            },
             onPresence: (f) => this.patch(f.device_id, { online: f.online }),
             onDeviceUpdate: (f) =>
                 this.patch(f.device_id, {
@@ -70,6 +94,27 @@ export class TeamSource extends BaseSource {
                 }),
         });
         this.socket.connect();
+    }
+
+    // Loads an event the first time a widget asks for it; the socket keeps it current after that.
+    latestEvent(device: number, name: string) {
+        const key = `${device} ${name}`;
+        if (!this.requested.has(key)) {
+            this.requested.add(key);
+            void listDeviceEvents({ device_id: device || undefined, name, limit: 1 })
+                .then(({ events }) => {
+                    const e = events[0];
+                    // A live event may have landed while this loaded; it is newer.
+                    if (!this.events[key]) {
+                        this.events[key] = e
+                            ? { device, name, source: e.source_name, data: e.data, published_at: e.published_at }
+                            : null;
+                    }
+                })
+                // Showing "hasn't sent" beats a widget stuck loading; the socket still delivers the next one.
+                .catch(() => (this.events[key] ??= null));
+        }
+        return this.events[key];
     }
 
     async callFunction(device: number, fn: string, arg: string) {
@@ -102,9 +147,11 @@ export class PublicSource extends BaseSource {
         private slug: string,
         readonly interactive: boolean,
         devices: DashboardDevice[],
+        events: DashboardEvent[],
         state?: Record<string, unknown>,
     ) {
         super(devices, state);
+        this.putEvents(events);
         this.timer = setInterval(() => void this.refresh(), 3000);
     }
 
@@ -113,13 +160,25 @@ export class PublicSource extends BaseSource {
             return;
         }
         try {
-            const { devices } = await getPublishedDashboardState(this.slug);
+            const { devices, events } = await getPublishedDashboardState(this.slug);
             for (const d of devices) {
                 this.put(d);
             }
+            this.putEvents(events);
         } catch {
             // The next poll tries again.
         }
+    }
+
+    private putEvents(events: DashboardEvent[]) {
+        for (const e of events) {
+            this.events[`${e.device} ${e.name}`] = e;
+        }
+    }
+
+    // The server sends every event the spec shows, so one it left out was never published.
+    latestEvent(device: number, name: string) {
+        return this.events[`${device} ${name}`] ?? null;
     }
 
     async callFunction(device: number, fn: string, arg: string) {
