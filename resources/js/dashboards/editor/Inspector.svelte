@@ -12,6 +12,7 @@
     import { z } from 'zod';
     import type { DashboardDevice } from '../types';
     import type { EditorState } from './editor.svelte';
+    import ThemePanel from './ThemePanel.svelte';
 
     interface Props {
         editor: EditorState;
@@ -116,7 +117,7 @@
 </script>
 
 {#if !element || !key}
-    <p class="text-xs text-fg-muted">Select a widget to change it, or drag one in from the left.</p>
+    <ThemePanel {editor} />
 {:else}
     <div class="flex flex-col gap-4">
         <div class="flex items-center justify-between gap-2">

@@ -1,14 +1,11 @@
 <script lang="ts">
     import type { BaseComponentProps } from '@json-render/svelte';
-    import { gaps } from './span';
+    import { gap } from './span';
 
     let { props, children }: BaseComponentProps<{ columns: number; gap?: string }> = $props();
 </script>
 
-<div
-    class={['dashboard-grid grid', gaps[props.gap ?? 'md']].join(' ')}
-    style="--columns: {Math.min(Math.max(props.columns ?? 3, 1), 6)}"
->
+<div class="dashboard-grid grid" style="--columns: {Math.min(Math.max(props.columns ?? 3, 1), 6)}; {gap(props.gap)}">
     {@render children?.()}
 </div>
 

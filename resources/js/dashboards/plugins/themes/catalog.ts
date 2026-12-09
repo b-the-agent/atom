@@ -1,0 +1,90 @@
+import type { ThemeDefs } from '../../types';
+
+export const themes = {
+    atom: {
+        description: "dark and neutral, Atom's console look; the default",
+        theme: {},
+    },
+    light: {
+        description: 'white page, dark text, blue accent',
+        theme: {
+            scheme: 'light',
+            colors: {
+                canvas: '#fafafa',
+                surface: '#ffffff',
+                hover: '#f0f0f0',
+                line: '#e4e4e4',
+                lineStrong: '#c8c8c8',
+                control: '#a3a3a3',
+                fg: '#171717',
+                fgMuted: '#525252',
+                fgSubtle: '#737373',
+                accent: '#2563eb',
+                danger: '#dc2626',
+                warn: '#b45309',
+            },
+            cards: 'filled',
+        },
+    },
+    midnight: {
+        description: 'deep blue, filled cards, soft corners',
+        theme: {
+            colors: {
+                canvas: '#0b1020',
+                surface: '#121a33',
+                hover: '#1a2444',
+                line: '#24304f',
+                lineStrong: '#34426a',
+                control: '#5b6890',
+                fg: '#e6ebff',
+                fgMuted: '#a3add0',
+                fgSubtle: '#7f8ab0',
+                accent: '#7aa2ff',
+            },
+            radius: 14,
+            cards: 'filled',
+        },
+    },
+    terminal: {
+        description: 'black, monospace, square corners, green text',
+        theme: {
+            colors: {
+                canvas: '#000000',
+                surface: '#050805',
+                hover: '#0c140c',
+                line: '#1f3a1f',
+                lineStrong: '#2f5a2f',
+                control: '#3f7a3f',
+                fg: '#b6f5b6',
+                fgMuted: '#7cc47c',
+                fgSubtle: '#5a9a5a',
+                accent: '#39ff14',
+            },
+            font: 'mono',
+            radius: 0,
+            density: 'compact',
+        },
+    },
+    paper: {
+        description: 'warm off-white, serif headings feel, flat cards',
+        theme: {
+            scheme: 'light',
+            colors: {
+                canvas: '#f6f1e7',
+                surface: '#fffaf0',
+                hover: '#efe7d6',
+                line: '#ddd2bd',
+                lineStrong: '#c4b69c',
+                control: '#9c8f76',
+                fg: '#2b2418',
+                fgMuted: '#5e5341',
+                fgSubtle: '#857861',
+                accent: '#b4532a',
+            },
+            font: 'serif',
+            radius: 4,
+            cards: 'flat',
+            density: 'spacious',
+        },
+    },
+} satisfies ThemeDefs;

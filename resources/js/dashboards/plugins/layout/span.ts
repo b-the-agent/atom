@@ -5,4 +5,13 @@ export function spanStyle(span: unknown): string | undefined {
         : undefined;
 }
 
-export const gaps: Record<string, string> = { sm: 'gap-2', md: 'gap-4', lg: 'gap-6' };
+/** Spacing in steps of the theme's density, so every gap and padding scales together. */
+export function space(steps: number): string {
+    return `calc(var(--dash-space, 0.25rem) * ${steps})`;
+}
+
+const gapSteps: Record<string, number> = { sm: 2, md: 4, lg: 6 };
+
+export function gap(size: string | undefined): string {
+    return `gap: ${space(gapSteps[size ?? 'md'] ?? 4)}`;
+}

@@ -75,7 +75,7 @@ func CheckDashboardSpec(raw map[string]any) []string {
 		return []string{"The spec must have a root key and an elements map of {type, props, children}."}
 	}
 
-	var problems []string
+	problems := checkTheme(raw["theme"])
 	if len(spec.Elements) > maxDashboardElements {
 		return []string{fmt.Sprintf("A dashboard holds at most %d elements.", maxDashboardElements)}
 	}
@@ -129,6 +129,41 @@ func CheckDashboardSpec(raw map[string]any) []string {
 		}
 	}
 
+	return problems
+}
+
+// themeValue is what a theme's strings may hold: color functions, hex, enum
+// words and numbers, and nothing that could load or reference anything.
+var themeValue = regexp.MustCompile(`^[#A-Za-z0-9 .,%()/+-]{0,64}$`)
+
+// checkTheme rejects theme values the console could not apply safely. The
+// console checks the theme's shape itself and drops anything it doesn't know.
+func checkTheme(theme any) []string {
+	if theme == nil {
+		return nil
+	}
+	if _, ok := theme.(map[string]any); !ok {
+		return []string{"The theme must be an object."}
+	}
+	var problems []string
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for k, child := range v {
+				walk(path+"."+k, child)
+			}
+		case string:
+			lower := strings.ToLower(v)
+			if !themeValue.MatchString(v) || strings.Contains(lower, "url(") || strings.Contains(lower, "var(") {
+				problems = append(problems, fmt.Sprintf("%s: %q is not a color, number or keyword.", path, v))
+			}
+		case float64, bool:
+		default:
+			problems = append(problems, fmt.Sprintf("%s must be a string, number or object.", path))
+		}
+	}
+	walk("theme", theme)
 	return problems
 }
 

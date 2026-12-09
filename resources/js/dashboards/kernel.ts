@@ -9,7 +9,9 @@ import type {
     DashboardAPI,
     DashboardComponent,
     DashboardPlugin,
+    ThemeDefs,
 } from './types';
+import { resolveTheme, type ThemeTokens } from './theme';
 
 /**
  * Holds every registered component and action. Plugins register into it the
@@ -20,6 +22,7 @@ export class DashboardKernel {
     readonly components: ComponentDefs = {};
     readonly actions: ActionDefs = {};
     readonly rules: string[] = [];
+    readonly themes: ThemeDefs = {};
     private views: Record<string, DashboardComponent> = {};
     private handlers: Record<string, ActionHandler> = {};
 
@@ -55,6 +58,12 @@ export class DashboardKernel {
                 this.api.registerAction(name, { ...def, handler });
             }
         },
+        registerTheme: (name, def) => {
+            this.themes[name] = def;
+        },
+        registerThemes: (defs) => {
+            Object.assign(this.themes, defs);
+        },
         addPromptRule: (rule) => {
             this.rules.push(rule);
         },
@@ -65,7 +74,12 @@ export class DashboardKernel {
     }
 
     prompt(): string {
-        return catalogPrompt(this.components, this.actions, this.rules);
+        return catalogPrompt(this.components, this.actions, this.rules, this.themes);
+    }
+
+    /** The tokens a spec's theme resolves to, over its preset. */
+    theme(raw: unknown): ThemeTokens {
+        return resolveTheme(raw, Object.fromEntries(Object.entries(this.themes).map(([k, d]) => [k, d.theme])));
     }
 
     registry(): ComponentRegistry {

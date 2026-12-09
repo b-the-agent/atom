@@ -14,6 +14,10 @@ Give a component `editor` metadata to put it in the editor's palette. Mark a pro
 
 After changing any `catalog.ts`, run `bun run dashboards:catalog` and commit `handlers/dashboardcatalog/catalog.md`; it is the prompt MCP agents read with `get_dashboard_catalog`.
 
+## Styling
+
+A dashboard's look comes from the spec's top-level `theme` (`theme.ts`): a preset plus color, font, radius, density and card overrides, which become the CSS variables every component reads. Restyle a page with one JSON Patch on `/theme`. Components use theme tokens (`bg-surface`, `text-fg-muted`, `var(--color-accent)`, `dashboard-card`, `gap()`/`space()` from `span.ts`) and never hard-code colors, so every widget follows the theme. Add presets with `atom.registerTheme` in a plugin; `plugins/themes/` ships the built-in ones.
+
 ## What the server enforces
 
 The server does not know component types; it walks the spec (`actions/dashboards.go`). Follow its conventions or published pages won't reach your device data:

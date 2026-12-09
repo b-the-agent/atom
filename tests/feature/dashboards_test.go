@@ -49,6 +49,7 @@ func TestDashboardsOnlyReachTheTeamsOwnDevices(t *testing.T) {
 		"light": map[string]any{"type": "DeviceControl", "props": map[string]any{"device": lamp.ID, "component": "light"}, "children": []any{}},
 	})
 	created := authed.PostJSON("/api/v1/dashboards", map[string]any{"name": "Living room", "spec": spec}).
+	spec["theme"] = map[string]any{"preset": "midnight", "colors": map[string]any{"accent": "oklch(0.8 0.15 250)"}, "radius": 12}
 		AssertCreated().JSON[dashboardResp]().Dashboard
 	if created.Name != "Living room" || created.Version != 1 || created.Public {
 		t.Fatalf("unexpected dashboard: %+v", created)
@@ -71,6 +72,11 @@ func TestDashboardsOnlyReachTheTeamsOwnDevices(t *testing.T) {
 			"stray": map[string]any{"type": "DeviceValue", "props": map[string]any{"device": lamp.ID, "variable": "temp"}, "children": []any{"stray"}},
 		}},
 		"a device action in watch": dashboardSpec(map[string]any{
+		"a theme that loads a URL": func() map[string]any {
+			s := dashboardSpec(map[string]any{})
+			s["theme"] = map[string]any{"colors": map[string]any{"canvas": "url(https://evil.test/x.png)"}}
+			return s
+		}(),
 			"x": map[string]any{"type": "Text", "props": map[string]any{"text": "hi"}, "children": []any{}, "watch": map[string]any{
 				"/devices/1/online": map[string]any{"action": "atom.callFunction", "params": map[string]any{"device": lamp.ID, "function": "reboot"}},
 			}},

@@ -3,6 +3,7 @@
     import { JsonUIProvider, Renderer, type ComponentRegistry } from '@json-render/svelte';
     import { toast } from '@ui-sdk/svelte/toast';
     import { setDashboardSource } from './context';
+    import { themeStyle } from './theme';
     import type { DashboardKernel } from './kernel';
     import type { DataSource, Spec } from './types';
 
@@ -12,9 +13,13 @@
         source: DataSource & { store: StateStore };
         /** The editor passes a registry that wraps each element in a selectable frame. */
         registry?: ComponentRegistry;
+        /** Pad and round the themed area, as in the console; a public page themes the whole page instead. */
+        framed?: boolean;
     }
 
-    let { spec, kernel, source, registry }: Props = $props();
+    let { spec, kernel, source, registry, framed = true }: Props = $props();
+
+    const style = $derived(`${themeStyle(kernel.theme((spec as { theme?: unknown } | null)?.theme))}; font-family: var(--font-sans)`);
 
     // svelte-ignore state_referenced_locally
     setDashboardSource(source);
@@ -47,6 +52,8 @@
     }
 </script>
 
-<JsonUIProvider store={source.store} {handlers} {navigate}>
-    <Renderer {spec} registry={registry ?? fallbackRegistry} />
-</JsonUIProvider>
+<div class={['bg-canvas text-fg', framed && 'rounded-lg p-4']} {style}>
+    <JsonUIProvider store={source.store} {handlers} {navigate}>
+        <Renderer {spec} registry={registry ?? fallbackRegistry} />
+    </JsonUIProvider>
+</div>

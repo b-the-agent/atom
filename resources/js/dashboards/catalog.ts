@@ -1,6 +1,8 @@
 import { defineCatalog } from '@json-render/core';
 import { schema } from '@json-render/svelte/schema';
-import type { ActionDefs, ComponentDefs } from './types';
+import { z } from 'zod';
+import { themeSchema } from './theme';
+import type { ActionDefs, ComponentDefs, ThemeDefs } from './types';
 
 export const baseRules = [
     'This is an Atom dashboard for IoT devices. Device IDs, component names, function names and variable names come from list_devices or get_device; never invent them.',
@@ -26,9 +28,22 @@ export function buildCatalog(components: ComponentDefs, actions: ActionDefs) {
 }
 
 /** The prompt an agent gets to write or edit specs with this catalog. */
-export function catalogPrompt(components: ComponentDefs, actions: ActionDefs, rules: string[]): string {
+export function catalogPrompt(
+    components: ComponentDefs,
+    actions: ActionDefs,
+    rules: string[],
+    themes: ThemeDefs,
+): string {
+    const presets = Object.entries(themes)
+        .map(([name, d]) => `${name} (${d.description})`)
+        .join(', ');
+    const themeRules = [
+        `The spec may have a top-level "theme" object, a sibling of root and elements, that styles the whole dashboard: every component draws with its tokens, so restyle a page by changing the theme, never by styling single elements. Its JSON Schema: ${JSON.stringify(z.toJSONSchema(themeSchema))}.`,
+        `Theme presets: ${presets}. Start from a preset with "preset" and override only what differs. Colors are hex or rgb/hsl/oklch; keep enough contrast between fg and canvas.`,
+        'Change the theme with one patch, such as {"op":"add","path":"/theme","value":{"preset":"light","colors":{"accent":"#2563eb"}}}.',
+    ];
     return buildCatalog(components, actions).prompt({
         system: 'You build Atom dashboards. A dashboard is a json-render spec. Send the JSON Patch operations described below as the patch array of update_dashboard, one object per operation, or a whole spec to create_dashboard.',
-        customRules: [...baseRules, ...rules],
+        customRules: [...baseRules, ...themeRules, ...rules],
     });
 }

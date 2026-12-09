@@ -2,6 +2,7 @@ import type { UIElement } from '@json-render/core';
 import { getContext, setContext } from 'svelte';
 import type { DashboardKernel } from '../kernel';
 import { newKey, parentOf, place, remove, setElement, within } from '../spec.svelte';
+import type { Theme } from '../theme';
 import type { Spec } from '../types';
 
 export type DropWhere = 'before' | 'after' | 'inside';
@@ -146,6 +147,21 @@ export class EditorState {
         if (index >= 0 && index < (this.spec.elements[parent].children?.length ?? 0)) {
             this.commit(place(this.spec, k, undefined, parent, by > 0 ? index + 1 : index));
         }
+    }
+
+    get theme(): Theme {
+        return ((this.spec as Spec & { theme?: Theme }).theme ?? {}) as Theme;
+    }
+
+    /** Replaces the spec's theme; an empty one removes it. */
+    setTheme(theme: Theme) {
+        const next = structuredClone($state.snapshot(this.spec)) as Spec & { theme?: Theme };
+        if (Object.keys(theme).length) {
+            next.theme = theme;
+        } else {
+            delete next.theme;
+        }
+        this.commit(next);
     }
 
     update(k: string, element: UIElement) {

@@ -3,6 +3,7 @@ import type { BaseComponentProps } from '@json-render/svelte';
 import type { Component } from 'svelte';
 import type { z } from 'zod';
 import type { DeviceComponent } from '@/types/atom';
+import type { Theme } from './theme';
 
 export type { Spec };
 
@@ -34,6 +35,14 @@ export interface ActionDef {
 }
 
 export type ComponentDefs = Record<string, ComponentDef>;
+
+/** A theme preset a spec names in theme.preset. */
+export interface ThemeDef {
+    description: string;
+    theme: Omit<Theme, 'preset'>;
+}
+
+export type ThemeDefs = Record<string, ThemeDef>;
 export type ActionDefs = Record<string, ActionDef>;
 
 export type DashboardComponent = Component<BaseComponentProps<any>>;
@@ -86,6 +95,8 @@ export interface DashboardAPI {
     registerComponents(defs: ComponentDefs, components: Record<string, DashboardComponent>): void;
     registerAction(name: string, def: ActionDef & { handler: ActionHandler }): void;
     registerActions(defs: ActionDefs, handlers: Record<string, ActionHandler>): void;
+    registerTheme(name: string, def: ThemeDef): void;
+    registerThemes(defs: ThemeDefs): void;
     /** Adds a rule to the prompt agents get, such as when to prefer a component. */
     addPromptRule(rule: string): void;
 }
