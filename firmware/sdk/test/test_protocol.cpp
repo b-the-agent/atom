@@ -773,6 +773,51 @@ void testBuildRequestFrames() {
   pass("testBuildRequestFrames");
 }
 
+void testConnectorFrames() {
+  {
+    JsonDocument doc;
+    assert(!deserializeJson(
+        doc, buildConnectorInvokeFrame("c1", "web.scrape", R"({"url":"https://example.com"})", 512)));
+    assert(str(doc["type"]) == "connector.invoke");
+    assert(str(doc["request_id"]) == "c1");
+    assert(str(doc["operation"]) == "web.scrape");
+    assert(str(doc["args"]["url"]) == "https://example.com");
+    assert(doc["max_bytes"].as<int>() == 512);
+  }
+  {
+    JsonDocument doc;
+    assert(!deserializeJson(doc, buildConnectorInvokeFrame("c2", "ai.generate", "")));
+    assert(doc["args"].is<JsonObjectConst>() && doc["args"].size() == 0);
+    assert(doc["max_bytes"].isNull());
+  }
+  assert(buildConnectorInvokeFrame("c3", "ai.generate", "[1]").empty());
+  assert(buildConnectorInvokeFrame("c3", "ai.generate", "not json").empty());
+
+  IncomingFrame frame;
+  assert(parseIncomingFrame(
+      R"({"type":"connector.result","request_id":"c1","ok":true,"status":200,"data":{"text":"hi","n":2},"truncated":false,"error":""})",
+      frame));
+  assert(frame.type == IncomingFrameType::ConnectorResult);
+  assert(frame.connector.requestId == "c1");
+  assert(frame.connector.ok && frame.connector.status == 200 && !frame.connector.truncated);
+  assert(frame.connector.data == R"({"text":"hi","n":2})");
+  assert(frame.connector["text"].toText() == "hi");
+  assert(frame.connector["n"].as<int>() == 2);
+  assert(frame.connector.error.empty());
+
+  assert(parseIncomingFrame(
+      R"({"type":"connector.result","request_id":"c2","ok":true,"status":200,"data":"# Example Dom","truncated":true})",
+      frame));
+  assert(frame.connector.data == "# Example Dom" && frame.connector.truncated);
+
+  assert(parseIncomingFrame(
+      R"({"type":"connector.result","request_id":"c3","ok":false,"status":0,"data":null,"truncated":false,"error":"too many connector calls in flight"})",
+      frame));
+  assert(!frame.connector.ok && frame.connector.status == 0 && frame.connector.data.empty());
+  assert(frame.connector.error == "too many connector calls in flight");
+  pass("testConnectorFrames");
+}
+
 void testHelpers() {
   // Base64 (RFC 4648 vectors).
   const auto enc = [](const std::string& s) {
@@ -959,6 +1004,7 @@ int main() {
   testBuildVitalsFrame();
   testBuildPublishExtended();
   testBuildRequestFrames();
+  testConnectorFrames();
   testHelpers();
   testTokenBucket();
   testDeviceValueConversions();

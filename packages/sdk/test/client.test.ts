@@ -662,6 +662,97 @@ describe('Atom Virtual Device mode', () => {
     await pendingTime;
     assert.equal(handle.connected, false);
   });
+
+  it('matches connector.result to each invoke by request_id, even out of order', async () => {
+    server = await startMockServer();
+    const os = new Atom({ baseUrl: server.baseUrl, token: 'device_tok_1' });
+    const handle = os.connectDevice({ reconnect: false });
+    await handle.ready();
+    const ws = await server.waitForWSClient(0);
+
+    const scrape = handle.invoke('web.scrape', { url: 'https://example.com' }, { maxBytes: 512 });
+    const generate = handle.invoke('ai.generate');
+    const first = await ws.waitForFrame(
+      (f) => f.type === 'connector.invoke' && f.operation === 'web.scrape',
+    );
+    const second = await ws.waitForFrame(
+      (f) => f.type === 'connector.invoke' && f.operation === 'ai.generate',
+    );
+    assert.equal(first.type, 'connector.invoke');
+    assert.equal(second.type, 'connector.invoke');
+    if (first.type !== 'connector.invoke' || second.type !== 'connector.invoke') return;
+    assert.notEqual(first.request_id, second.request_id);
+    assert.deepEqual(first.args, { url: 'https://example.com' });
+    assert.equal(first.max_bytes, 512);
+    assert.deepEqual(second.args, {});
+    assert.equal('max_bytes' in second, false);
+
+    ws.send({
+      type: 'connector.result',
+      request_id: second.request_id,
+      ok: true,
+      status: 200,
+      data: { text: 'hello' },
+      truncated: false,
+      error: '',
+    });
+    ws.send({
+      type: 'connector.result',
+      request_id: first.request_id,
+      ok: false,
+      status: 0,
+      data: null,
+      truncated: false,
+      error: 'too many connector calls in flight',
+    });
+
+    assert.deepEqual(await generate, {
+      ok: true,
+      status: 200,
+      data: { text: 'hello' },
+      truncated: false,
+      error: '',
+    });
+    assert.deepEqual(await scrape, {
+      ok: false,
+      status: 0,
+      data: null,
+      truncated: false,
+      error: 'too many connector calls in flight',
+    });
+
+    const pending = assert.rejects(handle.invoke('ai.generate'), /disconnected/);
+    await ws.waitForFrame(
+      (f) =>
+        f.type === 'connector.invoke' &&
+        f.request_id !== first.request_id &&
+        f.request_id !== second.request_id,
+    );
+    handle.disconnect();
+    await pending;
+  });
+});
+
+describe('Atom connector operations REST', () => {
+  it('invokes an operation and throws AtomError when it is refused', async () => {
+    server = await startMockServer();
+    const os = new Atom({ baseUrl: server.baseUrl, token: 'app_token' });
+
+    assert.deepEqual(await os.operations.invoke('ai.generate', { prompt: 'hi' }, { maxBytes: 256 }), {
+      ok: true,
+      status: 200,
+      data: 'hi',
+      truncated: false,
+      error: '',
+    });
+    assert.deepEqual(server.requests.at(-1)?.body, { args: { prompt: 'hi' }, max_bytes: 256 });
+
+    await assert.rejects(
+      os.operations.invoke('web.scrape'),
+      (err: unknown) => err instanceof AtomError && err.status === 403,
+    );
+    assert.deepEqual(server.requests.at(-1)?.body, { args: {} });
+  });
 });
 
 describe('Atom Releases & OTA API', () => {

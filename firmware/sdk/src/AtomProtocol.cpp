@@ -350,6 +350,11 @@ bool DeviceEvent::has(const std::string& path) const {
   return readJsonField(data, path, v);
 }
 
+DeviceValue ConnectorResult::operator[](const std::string& path) const {
+  DeviceValue v;
+  return readJsonField(data, path, v) ? v : DeviceValue();
+}
+
 ParsedServerURL parseServerUrl(const std::string& serverUrl, const std::string& token) {
   ParsedServerURL result;
   std::string raw = trimWhitespace(serverUrl);
@@ -811,6 +816,30 @@ std::string buildLedgerSetFrame(
   return toJson(doc);
 }
 
+std::string buildConnectorInvokeFrame(
+    const std::string& requestId,
+    const std::string& operation,
+    const std::string& argsJson,
+    int maxBytes) {
+  JsonDocument doc;
+  doc["type"] = "connector.invoke";
+  doc["request_id"] = requestId;
+  doc["operation"] = operation;
+  if (argsJson.empty()) {
+    doc["args"].to<JsonObject>();
+  } else {
+    JsonDocument args;
+    if (parseJson(args, argsJson.c_str()) || !args.is<JsonObject>()) {
+      return "";
+    }
+    doc["args"] = args;
+  }
+  if (maxBytes > 0) {
+    doc["max_bytes"] = maxBytes;
+  }
+  return toJson(doc);
+}
+
 const char* contentTypeMime(ContentType type) {
   switch (type) {
     case ContentType::JSON:
@@ -1159,6 +1188,17 @@ bool parseIncomingFrame(const std::string& json, IncomingFrame& out) {
     out.ack.ok = flag(f, "ok");
     out.ack.error = str(f, "error");
     out.ack.eventId = idString(f["event_id"]);
+    return true;
+  }
+
+  if (type == "connector.result") {
+    out.type = IncomingFrameType::ConnectorResult;
+    out.connector.requestId = idString(f["request_id"]);
+    out.connector.ok = flag(f, "ok");
+    out.connector.status = i32(f, "status");
+    out.connector.data = textOrJson(f["data"]);
+    out.connector.truncated = flag(f, "truncated");
+    out.connector.error = str(f, "error");
     return true;
   }
 

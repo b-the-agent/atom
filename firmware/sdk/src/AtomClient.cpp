@@ -30,6 +30,8 @@ constexpr size_t kMaxWatches = 16;
 constexpr size_t kMaxPendingAcks = 8;
 constexpr uint32_t kPublishAckTimeoutMs = 20000;  // Particle's SEND_EVENT_ACK_TIMEOUT
 constexpr uint32_t kTimeSyncTimeoutMs = 10000;
+// The server gives a provider 30 s, so wait longer than that for connector.result.
+constexpr uint32_t kInvokeTimeoutMs = 45000;
 constexpr int kMinKeepaliveS = 5;
 constexpr int kMaxKeepaliveS = 3600;
 constexpr int kMaxEventTtlS = 16777215;
@@ -341,6 +343,7 @@ void AtomClient::loop() {
 
   const uint32_t now = millis();
   expirePendingAcks(now);
+  expireInvokes(now);
   if (timeSyncPending_ && now - timeSyncSentMs_ >= kTimeSyncTimeoutMs) {
     timeSyncPending_ = false;
   }
@@ -952,6 +955,77 @@ void AtomClient::failPendingAcks(const char* error) {
   }
 }
 
+bool AtomClient::invoke(
+    const String& operation,
+    const String& argsJson,
+    InvokeCallback onResult,
+    int maxBytes) {
+  if (!wsConnected_ || operation.length() == 0) {
+    return false;
+  }
+  PendingInvoke* slot = nullptr;
+  for (PendingInvoke& p : invokes_) {
+    if (p.id.empty()) {
+      slot = &p;
+      break;
+    }
+  }
+  if (!slot) {
+    return false;
+  }
+  const std::string id = "c" + std::to_string(++nextId_);
+  const std::string frame =
+      buildConnectorInvokeFrame(id, operation.c_str(), argsJson.c_str(), maxBytes);
+  if (frame.empty() || !sendRawFrame(frame)) {
+    return false;
+  }
+  slot->id = id;
+  slot->sentMs = millis();
+  slot->callback = std::move(onResult);
+  return true;
+}
+
+void AtomClient::handleConnectorResult(const ConnectorResult& result) {
+  for (PendingInvoke& p : invokes_) {
+    if (!p.id.empty() && p.id == result.requestId) {
+      // Free the slot first so the callback can invoke again.
+      InvokeCallback cb = std::move(p.callback);
+      p.callback = nullptr;
+      p.id.clear();
+      if (cb) cb(result);
+      return;
+    }
+  }
+}
+
+void AtomClient::expireInvokes(uint32_t now) {
+  for (PendingInvoke& p : invokes_) {
+    if (p.id.empty() || now - p.sentMs < kInvokeTimeoutMs) {
+      continue;
+    }
+    ConnectorResult timedOut;
+    timedOut.requestId.swap(p.id);
+    timedOut.error = "timeout";
+    InvokeCallback cb = std::move(p.callback);
+    p.callback = nullptr;
+    if (cb) cb(timedOut);
+  }
+}
+
+void AtomClient::failInvokes(const char* error) {
+  for (PendingInvoke& p : invokes_) {
+    if (p.id.empty()) {
+      continue;
+    }
+    ConnectorResult failed;
+    failed.requestId.swap(p.id);
+    failed.error = error;
+    InvokeCallback cb = std::move(p.callback);
+    p.callback = nullptr;
+    if (cb) cb(failed);
+  }
+}
+
 bool AtomClient::subscribe(
     const String& prefix,
     SimpleEventHandler handler,
@@ -1219,6 +1293,7 @@ void AtomClient::stopWebSocket() {
     ++cloudDisconnects_;
     telemetry_.log(LogLevel::Warn, "cloud disconnected");
     failPendingAcks("disconnected");
+    failInvokes("disconnected");
     if (onDisconnectedCb_) {
       onDisconnectedCb_();
     }
@@ -1261,6 +1336,7 @@ void AtomClient::handleWebSocketEvent(WStype_t type, uint8_t* payload, size_t le
         ++cloudAttempts_;
         telemetry_.log(LogLevel::Warn, "cloud disconnected");
         failPendingAcks("disconnected");
+        failInvokes("disconnected");
         setCloudStatus(particle::cloud_status_disconnected);
         // The WebSocket library reconnects on its own; time that as a new cloud.connect.
         startCloudConnectSpan();
@@ -1331,6 +1407,10 @@ void AtomClient::handleIncomingText(const std::string& text) {
 
     case IncomingFrameType::PublishAck:
       handlePublishAck(frame.ack);
+      break;
+
+    case IncomingFrameType::ConnectorResult:
+      handleConnectorResult(frame.connector);
       break;
 
     case IncomingFrameType::Pong:

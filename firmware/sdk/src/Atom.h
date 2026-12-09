@@ -29,6 +29,7 @@ using AtomTelemetry = atom::Telemetry;
 using AtomLogLevel = atom::LogLevel;
 using AtomTraceParent = atom::TraceParent;
 using AtomLedger = atom::Ledger;
+using AtomConnectorResult = atom::ConnectorResult;
 using AtomPowerVitals = atom::PowerVitals;
 using atom::UpdateOffer;
 using atom::UpdatePolicy;

@@ -168,7 +168,8 @@ enum class IncomingFrameType {
   LedgerSync,
   LedgerAck,
   PublishAck,
-  OtaApply
+  OtaApply,
+  ConnectorResult
 };
 
 // Particle's particle::ContentType, with the CoAP content-format numbers as values.
@@ -279,6 +280,22 @@ struct AckFrame {
   std::string eventId;
 };
 
+// connector.result: what a connector operation answered. `data` is a JSON string's text as is
+// and any other JSON value as its JSON text, like DeviceEvent::data; cut to max_bytes when
+// `truncated`.
+struct ConnectorResult {
+  std::string requestId;
+  bool ok = false;
+  int status = 0;  // the provider's HTTP status, 0 when the call never reached it
+  std::string data;
+  bool truncated = false;
+  std::string error;
+
+  // One field of `data`, read as described for readJsonField(); null when missing.
+  //   result["choices.0.message.content"].toText()
+  DeviceValue operator[](const std::string& path) const;
+};
+
 struct IncomingFrame {
   IncomingFrameType type = IncomingFrameType::Unknown;
   std::string clientId;
@@ -296,6 +313,7 @@ struct IncomingFrame {
   RequestFrame request;
   LedgerSyncFrame ledger;
   AckFrame ack;
+  ConnectorResult connector;
   bool signal = false;
   std::string errorMessage;
 };
@@ -452,6 +470,14 @@ std::string buildLedgerSetFrame(
     const std::string& dataJson,
     const std::string& setMode,
     const std::string& requestId = "");
+
+// connector.invoke. argsJson must be a JSON object, or empty for {}; returns "" otherwise.
+// max_bytes is sent only when maxBytes > 0 (the server defaults to 1024).
+std::string buildConnectorInvokeFrame(
+    const std::string& requestId,
+    const std::string& operation,
+    const std::string& argsJson,
+    int maxBytes = 0);
 
 const char* contentTypeMime(ContentType type);
 ContentType contentTypeFromMime(const std::string& mime);

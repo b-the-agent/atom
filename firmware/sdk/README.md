@@ -146,6 +146,30 @@ device.command("mode", [](const std::string& arg) -> AtomResult {
 
 Values convert the way people write them. A `bool` takes `true`/`false`, `on`/`off`, `yes`/`no`, `high`/`low` and `1`/`0`, in any case. A number takes `42`, `"42"` and `42.0`, but not `42.5` for an integer, `12abc`, or a value out of the type's range. Text takes anything, exactly as sent: a `String` function argument of `007` stays `007`, and only a JSON string such as `"on"` loses its quotes. When a value does not convert, `read()` and `to()` return false and leave the variable alone, and `as<T>(fallback)` returns the fallback.
 
+### Connector operations
+
+A device can ask the cloud to run a connector operation the team saved, such as an AI prompt or a web scrape; the cloud adds the team's credential, so the device never holds it (see [docs/protocol.md](../../docs/protocol.md#connectors)). An ESP32 whose BOOT button asks `ai.generate` for a line of text:
+
+```cpp
+Button boot("boot", 0);
+
+void setup() {
+  boot.onClick([] {
+    bool sent = device.invoke("ai.generate", {{"prompt", "One short tip for a greenhouse"}},
+        [](const AtomConnectorResult& r) {
+          if (r.ok) Serial.println(r.data.c_str());                 // r["choices.0.text"] reads a field of JSON data
+          else Serial.printf("failed (%d): %s\n", r.status, r.error.c_str());
+        },
+        512);                                                       // max_bytes; 0 keeps the server's 1024
+    if (!sent) Serial.println("offline, or 4 calls already waiting");
+  });
+  device.add(boot);
+  device.begin(statusLed);
+}
+```
+
+`invoke(operation, argsJson, callback, maxBytes)` also takes the arguments as JSON object text (`""` for none). The callback runs once with `ok`, `status` (the provider's HTTP status, 0 when the call never reached it), `data` (a JSON string's text, or other JSON as text), `truncated` (data was cut to `maxBytes`) and `error`: on `connector.result`, after 45 s with `"timeout"`, or with `"disconnected"`. `invoke` returns `false` when offline, for args that are not a JSON object, and while 4 calls are waiting, the server's limit per connection. The 4 slots are fixed in the client, so no buffer grows with use.
+
 ## Components
 
 A component declares what a part of the device is. It brings its own cloud variables and one remote function named after it, and its states are public members, so everything in [State](#state) works on them (`lamp.brightness.persistent()`). Add each one with `device.add()`.
@@ -405,6 +429,7 @@ Version 1.1 implements the device side of [docs/protocol.md](../../docs/protocol
 | `syncTime()`, `syncTimePending()`, `syncTimeDone()`, `timeSyncedLast()`, `timeSyncedLast(time_t&)` | Sets the system clock (`settimeofday`) from the `time` reply, corrected by half the round trip. The clock is also set from `server_time_ms` on every connect. Both fire `time_changed`. |
 | `publishVitals(NOW)`, `publishVitals(0)`, `publishVitals(seconds)`, `onPowerVitals(cb)` | `NOW` sends once; `0` sends once and stops the periodic send; `n` sends now and every `n` s. Vitals also go out on connect and on the `vitals` command, with heap, uptime, reset reason, longest loop gap, RSSI with strength and quality, SSID, IP, gateway, Wi-Fi and cloud attempts and disconnects, ping round trip, and publishes sent and rate limited. Fill `power` (source, battery charge and state) from `onPowerVitals`. |
 | `ledger("name")` | A `Ledger` with `get()` (JSON object text, `"{}"` before the first sync), `set(json, Ledger::REPLACE or Ledger::MERGE, ackCb)`, `onSync(cb)`, `lastSynced()` (Unix ms), `scope()` and `updatedAt()`. The client sends `ledger.get` for every ledger the sketch asked for after each connect and keeps only those in RAM. `set()` updates `get()` at once and is sent now, or on the next connect when offline. |
+| `invoke(operation, args, callback, maxBytes)` | Sends `connector.invoke`; see [Connector operations](#connector-operations). |
 | `onSignal(cb)` | The cloud's identify request (`device.signal`) cycles the status LED through the rainbow, as Particle's does, above every other signal until it stops, and calls `cb(true/false)`. |
 
 ### System (`System.*`)

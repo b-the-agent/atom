@@ -479,6 +479,18 @@ export async function startMockServer(): Promise<MockServer> {
       ) {
         return json(503, { error: 'Device is offline' });
       }
+      if (
+        req.method === 'POST' &&
+        fullUrl.pathname === '/api/v1/operations/ai.generate/invocations'
+      ) {
+        return json(200, { ok: true, status: 200, data: 'hi', truncated: false });
+      }
+      if (
+        req.method === 'POST' &&
+        fullUrl.pathname === '/api/v1/operations/web.scrape/invocations'
+      ) {
+        return json(403, { error: 'No grant lets this caller use web.scrape.' });
+      }
       if (req.method === 'POST' && fullUrl.pathname === '/api/v1/tokens') {
         const body = (parsedBody ?? {}) as Record<string, unknown>;
         return json(201, {

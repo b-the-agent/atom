@@ -103,6 +103,16 @@ Publishing accepts `contentType` and `ttl` (seconds). `Uint8Array` or `ArrayBuff
 await os.publish('cam/snapshot', jpegBytes, { contentType: 'image/jpeg', ttl: 60 });
 ```
 
+## Connector Operations
+
+Run an operation your team saved on a connector; the cloud adds the credential and sends back the part of the answer the operation picks, cut to `maxBytes` (see [docs/protocol.md](../../docs/protocol.md#connectors)):
+
+```ts
+const res = await os.operations.invoke('ai.generate', { prompt: 'Name a cactus' }, { maxBytes: 512 });
+if (res.ok) console.log(res.data, res.truncated);
+else console.error(res.status, res.error); // the provider's failure; refusals (403, 404, 422, 429) throw AtomError
+```
+
 ## Streaming Events via SSE (Fetch-based)
 
 `streamSSE` uses standard `fetch` streaming with `Authorization: Bearer` headers — no `EventSource` polyfills required in Node, Bun, or Browsers:
@@ -225,6 +235,9 @@ const config = handle.ledger('config');
 config.onSync(({ data }) => console.log('config changed', data));
 await config.get();                                   // asks for ledger.get, resolves on the next ledger.sync
 await handle.ledger('readings').set({ temp: 21 }, { mode: 'merge' }); // device-to-cloud ledgers
+
+// connector.invoke: resolves on connector.result (ok may be false), rejects after 45 s; at most 4 at once
+const page = await handle.invoke('web.scrape', { url: 'https://example.com' }, { maxBytes: 1024 });
 
 handle.keepAlive(120);
 handle.goodbye('sleep', 300); // sends device.goodbye, then disconnects

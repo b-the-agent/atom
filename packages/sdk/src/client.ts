@@ -14,6 +14,7 @@ import type {
   CallFunctionOptions,
   ClientWSFrame,
   ConnectionState,
+  ConnectorResult,
   CreateDeviceInput,
   CreateDeviceResponse,
   CreateLedgerInput,
@@ -39,6 +40,7 @@ import type {
   FunctionCallWSFrame,
   GetRolloutOptions,
   GoodbyeReason,
+  InvokeOptions,
   Ledger,
   LedgerInstance,
   LedgerSync,
@@ -87,6 +89,8 @@ interface SubscriptionEntry {
 }
 
 const WS_REQUEST_TIMEOUT_MS = 20_000;
+// The server gives a provider up to 30 s, so a connector call waits longer than other replies.
+const CONNECTOR_TIMEOUT_MS = 45_000;
 const DEFAULT_KEEPALIVE_S = 25;
 
 function serializeEventData(data: unknown): string {
@@ -127,6 +131,22 @@ function unwrap<T>(res: unknown, key: string): T {
   return (isRecord(res) && key in res && isRecord(res[key])
     ? res[key]
     : res) as T;
+}
+
+function toConnectorResult(res: {
+  ok: boolean;
+  status: number;
+  data: unknown;
+  truncated: boolean;
+  error?: string;
+}): ConnectorResult {
+  return {
+    ok: res.ok,
+    status: res.status,
+    data: res.data,
+    truncated: res.truncated,
+    error: res.error ?? '',
+  };
 }
 
 function devicePath(id: number | string): string {
@@ -315,6 +335,20 @@ export class Atom {
       arg?: string,
       opts?: CallFunctionOptions,
     ) => Promise<FunctionCallResult>;
+  };
+
+  /** Connector operations the team saved; the cloud calls the provider with the team's credential. */
+  readonly operations: {
+    /**
+     * Run an operation by name. Resolves also when the provider failed (`ok: false`); throws
+     * `AtomError` with 403 without a grant, 404 for an unknown operation, 422 for a missing
+     * argument, and 429 over a grant's limits.
+     */
+    invoke: (
+      name: string,
+      args?: Record<string, unknown>,
+      opts?: InvokeOptions,
+    ) => Promise<ConnectorResult>;
   };
 
   readonly tokens: {
@@ -661,6 +695,24 @@ export class Atom {
           `/api/v1/devices/${encodeURIComponent(String(deviceId))}/functions/${encodeURIComponent(name)}`,
           body,
         );
+      },
+    };
+
+    this.operations = {
+      invoke: async (
+        name: string,
+        args: Record<string, unknown> = {},
+        opts?: InvokeOptions,
+      ): Promise<ConnectorResult> => {
+        const res = await this.request<ConnectorResult>(
+          'POST',
+          `/api/v1/operations/${encodeURIComponent(name)}/invocations`,
+          {
+            args,
+            ...(opts?.maxBytes !== undefined ? { max_bytes: opts.maxBytes } : {}),
+          },
+        );
+        return toConnectorResult(res);
       },
     };
 
@@ -1202,6 +1254,7 @@ export class Atom {
       id: string,
       frame: ClientWSFrame,
       ledger?: string,
+      timeoutMs = WS_REQUEST_TIMEOUT_MS,
     ): Promise<T> => {
       if (!socket || socket.readyState !== WS_OPEN) {
         return Promise.reject(new Error('Virtual device is not connected'));
@@ -1210,7 +1263,7 @@ export class Atom {
         const timer = setTimeout(() => {
           pending.delete(id);
           reject(new Error(`Timed out waiting for a reply to ${frame.type}`));
-        }, WS_REQUEST_TIMEOUT_MS);
+        }, timeoutMs);
         pending.set(id, {
           resolve: (value) => {
             clearTimeout(timer);
@@ -1526,6 +1579,9 @@ export class Atom {
               );
               break;
             }
+            case 'connector.result':
+              settle(frame.request_id, toConnectorResult(frame));
+              break;
             case 'event':
               for (const sub of localSubs.values()) {
                 if (matchesSubscription(frame.event, sub.prefix, sub.fleet)) {
@@ -1778,6 +1834,27 @@ export class Atom {
         disconnect();
       },
       ledger,
+      invoke(
+        operation: string,
+        args: Record<string, unknown> = {},
+        invokeOpts?: InvokeOptions,
+      ): Promise<ConnectorResult> {
+        const id = `c${nextRequestId++}`;
+        return request<ConnectorResult>(
+          id,
+          {
+            type: 'connector.invoke',
+            request_id: id,
+            operation,
+            args,
+            ...(invokeOpts?.maxBytes !== undefined
+              ? { max_bytes: invokeOpts.maxBytes }
+              : {}),
+          },
+          undefined,
+          CONNECTOR_TIMEOUT_MS,
+        );
+      },
       disconnect,
     };
   }

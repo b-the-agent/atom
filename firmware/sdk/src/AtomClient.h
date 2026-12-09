@@ -112,6 +112,9 @@ using WatchFn = std::function<float()>;
 // Runs once per WITH_ACK publish that publish() accepted: on publish.ack, or after 20 s with
 // ok = false, or with ok = false when the connection drops first.
 using PublishAckCallback = std::function<void(bool ok, const String& error)>;
+// Runs once per call invoke() accepted: on connector.result, or after 45 s with ok = false and
+// error "timeout", or with error "disconnected" when the connection drops first.
+using InvokeCallback = std::function<void(const ConnectorResult& result)>;
 using SystemEventHandler = std::function<void(system_event_t event, int param)>;
 using PowerVitalsCallback = std::function<void(PowerVitals& power)>;
 
@@ -254,6 +257,23 @@ class AtomClient : public ComponentHost {
     return timeSyncedLastMs_;
   }
   Ledger ledger(const char* name);
+  // Asks the cloud to run a connector operation the team saved, such as "ai.generate", with
+  // argsJson (a JSON object, or "" for none) and calls onResult with what it answered, cut to
+  // maxBytes (0: the server's 1024). Returns false when offline, for an empty operation or args
+  // that are not a JSON object, and while 4 calls are waiting, the server's limit.
+  bool invoke(
+      const String& operation,
+      const String& argsJson,
+      InvokeCallback onResult,
+      int maxBytes = 0);
+  //   device.invoke("ai.generate", {{"prompt", "Say hi"}}, onReply);
+  bool invoke(
+      const String& operation,
+      const Fields& args,
+      InvokeCallback onResult,
+      int maxBytes = 0) {
+    return invoke(operation, String(buildJsonObject(args).c_str()), std::move(onResult), maxBytes);
+  }
   // Called with true when the cloud starts the identify blink and false when it stops.
   void onSignal(std::function<void(bool)> cb) { onSignalCb_ = std::move(cb); }
 
@@ -563,6 +583,12 @@ class AtomClient : public ComponentHost {
     PublishAckCallback callback;
   };
 
+  struct PendingInvoke {
+    std::string id;  // empty while the slot is free
+    uint32_t sentMs = 0;
+    InvokeCallback callback;
+  };
+
   struct SystemHandler {
     system_event_t events;
     SystemEventHandler handler;
@@ -628,6 +654,7 @@ class AtomClient : public ComponentHost {
   void handleLedgerSync(const LedgerSyncFrame& sync);
   void handlePublishAck(const AckFrame& ack);
   void handleLedgerAck(const AckFrame& ack);
+  void handleConnectorResult(const ConnectorResult& result);
   void runPendingOta(const OtaUpdate& ota);
   void stepOtaDownload();
   void reportOtaProgress(const OtaProgress& p);
@@ -645,6 +672,8 @@ class AtomClient : public ComponentHost {
   bool publishEvent(PublishFrame& frame, PublishFlags flags, PublishAckCallback onAck);
   void failPendingAcks(const char* error);
   void expirePendingAcks(uint32_t now);
+  void failInvokes(const char* error);
+  void expireInvokes(uint32_t now);
   void sendVitals();
   void setSignal(bool on);
   void fireSystemEvent(system_event_t event, int param);
@@ -749,6 +778,9 @@ class AtomClient : public ComponentHost {
   int32_t roundTripMs_ = -1;
   uint32_t nextId_ = 0;
   std::vector<PendingAck> pendingAcks_;
+  // Fixed slots, one per connector.invoke the server allows in flight on a connection.
+  static constexpr size_t kMaxInvokes = 4;
+  PendingInvoke invokes_[kMaxInvokes];
   bool helloSentSinceBoot_ = false;
 
   // Time sync.

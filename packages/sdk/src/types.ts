@@ -265,6 +265,23 @@ export interface FunctionCallResult {
   error?: string;
 }
 
+export interface InvokeOptions {
+  /** Most bytes of `data` to send back: default 1024, at most 16384 and the operation's own limit. */
+  maxBytes?: number;
+}
+
+/** What a connector operation answered, from `connector.result` or `POST /operations/{name}/invocations`. */
+export interface ConnectorResult {
+  ok: boolean;
+  /** The provider's HTTP status, or 0 when the call never reached it. */
+  status: number;
+  /** JSON when it fits in `maxBytes`, otherwise text cut to fit with `truncated: true`. */
+  data: unknown;
+  truncated: boolean;
+  /** Empty when `ok`. */
+  error: string;
+}
+
 export interface ApiToken {
   id: number;
   name: string;
@@ -678,6 +695,15 @@ export interface VirtualDeviceHandle {
   /** Send `device.goodbye`, then disconnect. */
   goodbye(reason: GoodbyeReason, sleepSeconds?: number): void;
   ledger(name: string): VirtualDeviceLedger;
+  /**
+   * Run a connector operation in the cloud; resolves on `connector.result`, also when `ok` is false,
+   * and rejects after 45 s or on disconnect. The server runs at most 4 at once per connection.
+   */
+  invoke(
+    operation: string,
+    args?: Record<string, unknown>,
+    opts?: InvokeOptions,
+  ): Promise<ConnectorResult>;
   disconnect(): void;
 }
 
@@ -785,6 +811,14 @@ export interface LedgerSetWSFrame {
   request_id?: string;
 }
 
+export interface ConnectorInvokeWSFrame {
+  type: 'connector.invoke';
+  request_id: string;
+  operation: string;
+  args: Record<string, unknown>;
+  max_bytes?: number;
+}
+
 export type ClientWSFrame =
   | SubscribeWSFrame
   | UnsubscribeWSFrame
@@ -800,7 +834,8 @@ export type ClientWSFrame =
   | DeviceCommandResultWSFrame
   | TimeSyncWSFrame
   | LedgerGetWSFrame
-  | LedgerSetWSFrame;
+  | LedgerSetWSFrame
+  | ConnectorInvokeWSFrame;
 
 // Server -> Client WebSocket frames
 export interface ConnectedWSFrame {
@@ -857,6 +892,16 @@ export interface PublishAckWSFrame {
   ok: boolean;
   error?: string;
   event_id?: number;
+}
+
+export interface ConnectorResultWSFrame {
+  type: 'connector.result';
+  request_id: string;
+  ok: boolean;
+  status: number;
+  data: unknown;
+  truncated: boolean;
+  error?: string;
 }
 
 export interface EventWSFrame {
@@ -921,7 +966,8 @@ export type ServerWSFrame =
   | TimeWSFrame
   | LedgerSyncWSFrame
   | LedgerAckWSFrame
-  | PublishAckWSFrame;
+  | PublishAckWSFrame
+  | ConnectorResultWSFrame;
 
 /** A group of devices that share a platform and released firmware, like a Particle product. */
 export interface Fleet {
