@@ -2,6 +2,7 @@
     import { Button } from '@ui-sdk/svelte/button';
     import { Field, FieldDescription, FieldLabel } from '@ui-sdk/svelte/field';
     import { Input } from '@ui-sdk/svelte/input';
+    import { Textarea } from '@ui-sdk/svelte/textarea';
     import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ui-sdk/svelte/select';
     import { themeSchema, type Theme, type ThemeColor } from '../theme';
     import type { EditorState } from './editor.svelte';
@@ -122,6 +123,22 @@
                 set({ radius: Number.isFinite(n) ? Math.min(Math.max(n, 0), 24) : undefined });
             }}
         />
+    </Field>
+
+    <Field>
+        <FieldLabel>Custom CSS</FieldLabel>
+        <Textarea
+            autoResize
+            rows={4}
+            spellcheck="false"
+            class="max-h-80 font-mono text-xs"
+            placeholder={'[data-type="Card"] > * {\n  box-shadow: 0 0 24px var(--color-accent);\n}'}
+            value={theme.css ?? ''}
+            onchange={(e: Event) => set({ css: (e.currentTarget as HTMLTextAreaElement).value })}
+        />
+        <FieldDescription>
+            Applies to this dashboard only. Select a widget with [data-element="key"] or [data-type="Card"].
+        </FieldDescription>
     </Field>
 
     <Button data-variant="ghost" data-size="sm" disabled={!Object.keys(theme).length} onclick={() => editor.setTheme({})}>

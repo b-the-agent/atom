@@ -3,7 +3,8 @@
     import { JsonUIProvider, Renderer, type ComponentRegistry } from '@json-render/svelte';
     import { toast } from '@ui-sdk/svelte/toast';
     import { setDashboardSource } from './context';
-    import { themeStyle } from './theme';
+    import { keyed } from './spec.svelte';
+    import { scopeCSS, themeStyle } from './theme';
     import type { DashboardKernel } from './kernel';
     import type { DataSource, Spec } from './types';
 
@@ -19,7 +20,23 @@
 
     let { spec, kernel, source, registry, framed = true }: Props = $props();
 
-    const style = $derived(`${themeStyle(kernel.theme((spec as { theme?: unknown } | null)?.theme))}; font-family: var(--font-sans)`);
+    const theme = $derived(kernel.theme((spec as { theme?: unknown } | null)?.theme));
+    const style = $derived(`${themeStyle(theme)}; font-family: var(--font-sans)`);
+
+    // The page's own CSS, scoped to this view so it can't restyle the console around it.
+    const scope = $props.id();
+    $effect(() => {
+        const css = scopeCSS(theme.css, `[data-dashboard="${scope}"]`);
+        if (!css) {
+            return;
+        }
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(css);
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        return () => {
+            document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
+        };
+    });
 
     // svelte-ignore state_referenced_locally
     setDashboardSource(source);
@@ -52,8 +69,9 @@
     }
 </script>
 
-<div class={['bg-canvas text-fg', framed && 'rounded-lg p-4']} {style}>
+<!-- contain: paint clips the page's CSS to this box, so even fixed elements can't cover the console; the margin leaves room for shadows. -->
+<div class={['bg-canvas text-fg [contain:paint] [overflow-clip-margin:1.5rem]', framed && 'rounded-lg p-4']} data-dashboard={scope} {style}>
     <JsonUIProvider store={source.store} {handlers} {navigate}>
-        <Renderer {spec} registry={registry ?? fallbackRegistry} />
+        <Renderer spec={spec && keyed(spec)} registry={registry ?? fallbackRegistry} />
     </JsonUIProvider>
 </div>

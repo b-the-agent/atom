@@ -142,10 +142,16 @@ func checkTheme(theme any) []string {
 	if theme == nil {
 		return nil
 	}
-	if _, ok := theme.(map[string]any); !ok {
+	fields, ok := theme.(map[string]any)
+	if !ok {
 		return []string{"The theme must be an object."}
 	}
 	var problems []string
+	if css, ok := fields["css"]; ok {
+		problems = checkThemeCSS(css)
+		fields = maps.Clone(fields)
+		delete(fields, "css")
+	}
 	var walk func(path string, v any)
 	walk = func(path string, v any) {
 		switch v := v.(type) {
@@ -163,9 +169,32 @@ func checkTheme(theme any) []string {
 			problems = append(problems, fmt.Sprintf("%s must be a string, number or object.", path))
 		}
 	}
-	walk("theme", theme)
+	walk("theme", fields)
 	return problems
 }
+
+// themeCSSFetches matches CSS that could load a resource from elsewhere, which
+// on a public page would tell a third party who is looking, or read the page
+// out through attribute selectors. Backslash escapes could spell any of these.
+var themeCSSFetches = regexp.MustCompile(`(?i)url\(|image-set\(|image\(|element\(|src\(|@import|@font-face|@namespace|\\|<`)
+
+// checkThemeCSS refuses raw page CSS that could reach outside the page. The
+// console scopes the rest to the dashboard itself.
+func checkThemeCSS(css any) []string {
+	s, ok := css.(string)
+	if !ok {
+		return []string{"theme.css must be a string."}
+	}
+	if len(s) > 20_000 {
+		return []string{"theme.css holds at most 20000 characters."}
+	}
+	if m := themeCSSFetches.FindString(themeCSSComments.ReplaceAllString(s, "")); m != "" {
+		return []string{fmt.Sprintf("theme.css may not use %q: page CSS can't load anything or use escapes.", m)}
+	}
+	return nil
+}
+
+var themeCSSComments = regexp.MustCompile(`(?s)/\*.*?\*/`)
 
 func (el DashboardElement) childKeys() []string {
 	keys := append([]string{}, el.Children...)

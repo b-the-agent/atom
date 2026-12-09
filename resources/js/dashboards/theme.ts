@@ -50,6 +50,13 @@ export const themeSchema = z.object({
     radius: z.number().min(0).max(24).optional().describe('Corner radius of cards in px; controls use about half.'),
     density: z.enum(['compact', 'comfortable', 'spacious']).optional(),
     cards: z.enum(['outlined', 'filled', 'flat']).optional().describe('How Card draws: border, fill, or neither.'),
+    css: z
+        .string()
+        .max(20_000)
+        .optional()
+        .describe(
+            'Raw CSS for this page only, applied after the tokens. Every element renders inside [data-element="<key>"][data-type="<Type>"] with display: contents, so style its box with [data-element="<key>"] > *. No url(), @import or backslash escapes.',
+        ),
 });
 
 export type Theme = z.infer<typeof themeSchema>;
@@ -75,6 +82,7 @@ export const baseTheme: ThemeTokens = {
     radius: 8,
     density: 'comfortable',
     cards: 'outlined',
+    css: '',
 };
 
 const fonts: Record<ThemeTokens['font'], string> = {
@@ -102,6 +110,8 @@ export function resolveTheme(raw: unknown, presets: Record<string, Theme>): Them
         radius: pick('radius') ?? baseTheme.radius,
         density: pick('density') ?? baseTheme.density,
         cards: pick('cards') ?? baseTheme.cards,
+        // A preset's CSS first, so the page's own rules win.
+        css: [preset.css, theme.css].filter(Boolean).join('\n'),
         colors: { ...baseTheme.colors, ...preset.colors, ...theme.colors } as Record<ThemeColor, string>,
     };
 }
@@ -158,4 +168,50 @@ export function themeStyle(t: ThemeTokens): string {
     return Object.entries(themeVars(t))
         .map(([k, v]) => `${k}: ${v}`)
         .join('; ');
+}
+
+// Anything that could load a resource from elsewhere, which on a public page
+// would tell a third party who is looking, or read the page out through selectors.
+const fetches = /url\(|image-set\(|image\(|element\(|src\(|@import|@font-face|@namespace|\\/i;
+
+/**
+ * Rewrites a page's CSS so it can only style elements inside `scope`. Each
+ * style rule goes inside `@scope`, whose rules never match an element outside
+ * it, and at-rules that act on the whole document are dropped. Keyframes are
+ * global, so they must be named dash-*. Rules the browser can't parse vanish
+ * when it parses them, so a stray brace can't close the scope early.
+ */
+export function scopeCSS(css: string, scope: string): string {
+    if (!css.trim() || typeof CSSStyleSheet === 'undefined' || fetches.test(css)) {
+        return '';
+    }
+    const sheet = new CSSStyleSheet();
+    try {
+        sheet.replaceSync(css);
+    } catch {
+        return '';
+    }
+    const scoped = (rules: CSSRuleList): string =>
+        Array.from(rules)
+            .map((rule) => {
+                if (rule instanceof CSSStyleRule) {
+                    return `@scope (${scope}) { ${rule.cssText} }`;
+                }
+                if (rule instanceof CSSMediaRule) {
+                    return `@media ${rule.conditionText} { ${scoped(rule.cssRules)} }`;
+                }
+                if (rule instanceof CSSSupportsRule) {
+                    return `@supports ${rule.conditionText} { ${scoped(rule.cssRules)} }`;
+                }
+                if (typeof CSSContainerRule !== 'undefined' && rule instanceof CSSContainerRule) {
+                    return `@container ${rule.conditionText} { ${scoped(rule.cssRules)} }`;
+                }
+                if (rule instanceof CSSKeyframesRule && rule.name.startsWith('dash-')) {
+                    return rule.cssText;
+                }
+                return '';
+            })
+            .filter((text) => text && !fetches.test(text))
+            .join('\n');
+    return scoped(sheet.cssRules);
 }

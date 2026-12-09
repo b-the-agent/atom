@@ -1,4 +1,5 @@
-import { defineRegistry, type ComponentRegistry } from '@json-render/svelte';
+import { defineRegistry, type ComponentRegistry, type ComponentRenderer } from '@json-render/svelte';
+import ElementScope from './ElementScope.svelte';
 import { buildCatalog, catalogPrompt } from './catalog';
 import type {
     ActionDef,
@@ -82,8 +83,19 @@ export class DashboardKernel {
         return resolveTheme(raw, Object.fromEntries(Object.entries(this.themes).map(([k, d]) => [k, d.theme])));
     }
 
+    /** Renders each element inside a [data-element][data-type] hook that a page's CSS can select. */
     registry(): ComponentRegistry {
-        return defineRegistry(this.catalog(), { components: this.views }).registry;
+        const base = defineRegistry(this.catalog(), { components: this.views }).registry;
+        return Object.fromEntries(
+            Object.entries(base).map(([type, inner]) => [
+                type,
+                ((anchor: unknown, props: Record<string, unknown>) =>
+                    (ElementScope as unknown as (a: unknown, p: unknown) => unknown)(
+                        anchor,
+                        new Proxy(props, { get: (t, k) => (k === 'inner' ? inner : Reflect.get(t, k)) }),
+                    )) as unknown as ComponentRenderer,
+            ]),
+        );
     }
 
     handler(name: string): ActionHandler | undefined {

@@ -18,6 +18,8 @@ After changing any `catalog.ts`, run `bun run dashboards:catalog` and commit `ha
 
 A dashboard's look comes from the spec's top-level `theme` (`theme.ts`): a preset plus color, font, radius, density and card overrides, which become the CSS variables every component reads. Restyle a page with one JSON Patch on `/theme`. Components use theme tokens (`bg-surface`, `text-fg-muted`, `var(--color-accent)`, `dashboard-card`, `gap()`/`space()` from `span.ts`) and never hard-code colors, so every widget follows the theme. Add presets with `atom.registerTheme` in a plugin; `plugins/themes/` ships the built-in ones.
 
+`theme.css` is raw CSS for one page. `scopeCSS` in `theme.ts` puts every rule inside `@scope ([data-dashboard])`, so it never matches the console around the page, and `contain: paint` on the page keeps fixed elements inside it. Every element renders inside a `display: contents` `[data-element][data-type]` hook (`ElementScope.svelte`) for that CSS to select. Style components with Tailwind classes, not `<style>` blocks: Tailwind sits in a cascade layer that page CSS overrides, and a scoped `<style>` rule would beat it. The server (`checkThemeCSS`) and `scopeCSS` both refuse anything that loads a resource, such as `url()` or `@import`.
+
 ## What the server enforces
 
 The server does not know component types; it walks the spec (`actions/dashboards.go`). Follow its conventions or published pages won't reach your device data:

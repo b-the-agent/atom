@@ -38,9 +38,10 @@ export function catalogPrompt(
         .map(([name, d]) => `${name} (${d.description})`)
         .join(', ');
     const themeRules = [
-        `The spec may have a top-level "theme" object, a sibling of root and elements, that styles the whole dashboard: every component draws with its tokens, so restyle a page by changing the theme, never by styling single elements. Its JSON Schema: ${JSON.stringify(z.toJSONSchema(themeSchema))}.`,
+        `The spec may have a top-level "theme" object, a sibling of root and elements, that styles the whole dashboard: every component draws with its tokens, so restyle a page by changing the theme's tokens first. Its JSON Schema: ${JSON.stringify(z.toJSONSchema(themeSchema))}.`,
         `Theme presets: ${presets}. Start from a preset with "preset" and override only what differs. Colors are hex or rgb/hsl/oklch; keep enough contrast between fg and canvas.`,
         'Change the theme with one patch, such as {"op":"add","path":"/theme","value":{"preset":"light","colors":{"accent":"#2563eb"}}}.',
+        'When tokens cannot express a look, write raw CSS in theme.css, such as {"op":"add","path":"/theme/css","value":"[data-element=\\"porch\\"] > * { box-shadow: 0 0 24px var(--color-accent) }"}. It applies to this dashboard only: rules never match anything outside it. Use the token variables (--color-accent, --color-fg, --color-line, --radius-lg, --dash-space) so the CSS follows the theme. Select elements with [data-element="<key>"] or [data-type="<Type>"], then > * for the component\'s own box. Name keyframes dash-*; url(), @import, @font-face and backslash escapes are refused.',
     ];
     return buildCatalog(components, actions).prompt({
         system: 'You build Atom dashboards. A dashboard is a json-render spec. Send the JSON Patch operations described below as the patch array of update_dashboard, one object per operation, or a whole spec to create_dashboard.',
