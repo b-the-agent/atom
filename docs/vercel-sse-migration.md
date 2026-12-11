@@ -38,6 +38,16 @@ Option (a), moving the **browser console** to SSE and leaving devices on WebSock
 for its own reasons (one client implementation, boring reconnect, works through every proxy). It is
 orthogonal to Vercel and I would not sell it as a fix for this. Section 5.
 
+**Update, second pass.** raygen's answer was that serverless is the goal, not a fixed constraint, so
+Part II (§11 onwards) takes "it can't be serverless" as a hypothesis and tests it. Short version:
+the recon above stands, but I was wrong to conclude that Atom has to stay on one box. **Three of the
+four blockers are this implementation assuming one process, not serverless refusing to work.** The one
+genuine wall is holding a socket on Vercel Functions past its max duration, and that wall has a door
+in it: Cloudflare Durable Objects (hibernating sockets, no duration charge) or an MQTT broker. The
+recommendation changes to **architecture B in §12**: device sockets to a Durable Object per device,
+API and UI on Vercel, Neon for data, R2 for blobs, and **no firmware change at all** if the socket
+hostname stays `atom.raygen.dev`.
+
 ---
 
 ## 1. What the thing is
@@ -434,9 +444,13 @@ Two specific risks worth naming:
   that treats that as "device is asleep" (the HA integration surfaces it as an error, the dashboards
   show it) would be showing a lie.
 
+> The table above costs the options **as framed in Part I** (stay put, browsers on SSE, devices on SSE,
+> or a full split). Part II replaces it with three architectures that assume you *do* want to leave the
+> single process, and re-costs them in §12.
+
 ---
 
-## 10. What I did not verify
+## 10. What I did not verify in Part I
 
 - I did not build or run anything: this sandbox has no Go toolchain and the repo needs Go 1.27 +
   Bun to build. Everything above is read from the source, not from execution.
@@ -450,3 +464,277 @@ Two specific risks worth naming:
 - The framework (`go.laravel.com`) is a module, not vendored here, so I could not read how
   `web.EventStream` flushes or how `serve` schedules `Ticks`. The call sites are clear; the
   internals are not verified.
+
+---
+
+# Part II: can it be serverless?
+
+raygen's answer to Part I: *"i like it being serverless i want to see if this can be reworked to a
+serverless architecture."* So Part I's conclusion is a hypothesis now, not a verdict. It said "this
+constrains the current design", and that is what I am re-examining, blocker by blocker, against
+current platform facts.
+
+## 11. Each blocker: a wall, or this implementation?
+
+The distinction that matters is **"no serverless platform can do this"** versus **"this code assumed
+one process"**. Only one of them is a wall.
+
+| # | Blocker (from Part I) | Wall or debt? | Serverless-shaped answer |
+| --- | --- | --- | --- |
+| 1 | The event bus is in process memory (`eventbus.New()`), so `CallFunction`/`Request`/`Publish` only see sockets in the same process | **Debt.** A broker solves it. Note Vercel itself offers no pub/sub, so this means a third party: a Durable Object grid, Upstash Redis, or Vercel Queues for the queue-shaped half | Broker fan-out keyed by device id, plus a reply channel for the two request/response primitives (`CallFunction`, `Request`) |
+| 2 | A device socket must stay open indefinitely to receive `function.call`, `ota.update`, `device.command`, `ui.*` | **Wall, on Vercel Functions specifically.** Every invocation ends at max duration (300s Hobby, 800s Pro GA), and Container Runtime inherits the same limits. It is not a wall for serverless generally | A hibernating WebSocket (Cloudflare DO) or an MQTT session on a managed broker. Both keep the connection alive without paying for an idle process |
+| 3 | A plain HTTP request has to reach the instance that holds a given device's socket | **Wall on Vercel** (connections are pinned, placement is arbitrary, no routing key, no shared memory). Not a wall in general | Make the socket holder **addressable**: a DO has a stable id, an MQTT topic is addressable. Then nothing needs affinity; `POST /devices/7/functions/x` looks up "the thing that holds device 7" and asks it |
+| 4 | SQLite on a local file | **Debt** | Neon (Postgres, `pgx`, free tier scales to zero) or Turso (libSQL over HTTP, pure-Go driver). Both real; see numbers below |
+| 5 | Firmware images and UI assets on the `/data` volume | **Debt** | R2 or Vercel Blob behind signed URLs; OTA chunk reads become range reads on an object |
+| 6 | `evaluate-rollouts` (15s) and `deliver-webhooks` (2s) run as in-process ticks | **Debt**, with one trap: Vercel Cron on Hobby is **once per day only**. Pro is per-minute | Cloudflare Cron Triggers, a queue with a delay, a DO alarm, or a self-rescheduling Vercel Queue message |
+| 7 | `devices:reset-presence` marks every device offline on boot | **Debt**, and already a latent bug (a second Fly machine would fight the first) | Presence = "a socket is attached" (DO) or "last heartbeat within N" (TTL key). Nothing to reset at boot |
+| 8 | The Go runtime's support for streaming and for connection upgrades on Vercel is undocumented | **Unknown.** This is the one item I could not settle by reading docs | Test it in an afternoon (§12, architecture A) rather than assume either way |
+
+One piece of evidence on #8 worth knowing before betting on Go-on-Vercel: in 2025 a Vercel staff
+answer to a Go SSE question was that the Go runtime's `ResponseWriter` does not implement
+`http.Flusher` and "you need to use `python` or `node` runtime to use streaming"
+(`community.vercel.com/t/support-for-http-flusher-in-vercels-serverless-environment/6867`). That is
+a year old and predates the WebSocket GA, and I could not find a newer statement either way. Note
+what it implies: if Go cannot flush on Vercel, then **architecture A is dead for Go and would need a
+Node/TS socket edge anyway**, which makes architecture B's TS socket layer no longer a downside but
+the same amount of TS work in a better place.
+
+The other honest correction to Part I: **Vercel Container Runtime is not a way around the duration
+cap.** <https://vercel.com/docs/functions/runtimes/container> says container functions "scale up and
+down automatically based on demand", they "will automatically scale down" after 5 minutes without
+traffic, and the same limits page applies. A container is a way to bring a Dockerfile, not a way to
+hold a socket. Good to know, because "just run the Go binary in a container on Vercel" was the
+obvious-looking escape and it is not one.
+
+## 12. Three target architectures
+
+### A. All on Vercel: sockets as Functions, Redis for state
+
+| Piece | Where |
+| --- | --- |
+| UI + API + MCP | Vercel Functions (Go) |
+| Device socket | **Vercel Function** accepting the upgrade; pinned, dies at maxDuration, device reconnects |
+| Fan-out, presence, reply keys | Upstash Redis (or Vercel Queues) |
+| DB | Neon Postgres |
+| Blobs | Vercel Blob or R2 signed URLs |
+| Ticks | Vercel Cron (Pro: per-minute; Hobby: once a day, so no) |
+
+How a device function call works: the API writes a `pending_calls` key, RPCs "whoever holds device 7"
+(it cannot, so it publishes to a Redis channel), the socket-holding function picks it up **by polling
+that channel/key**, writes the frame, the device answers, the answer is written back to the key, and
+the waiting HTTP request polls it. Two problems, both arithmetic rather than taste:
+
+- **The socket holder has to poll on Vercel**, because a function cannot subscribe. At 200ms that is
+  432,000 reads a day per device, or **12.96M a month, about $25.90 per device per month** at
+  Upstash's $0.20/100K. At a 2s poll it is $2.60/device/month and up to 2s of added latency. This is
+  the cost of "no broker holding the connection".
+- **Telemetry becomes an invocation.** A device flushes every 5s (`telemetryFlushMs`), so 17,280
+  invocations a day per device, 518K a month per device. Four devices is 2.07M invocations, over
+  Hobby's included 1M. Pro meters it.
+
+Plus the product effect from Part I §9: 288 reconnects per device per day, with presence flapping
+around each one. Survivable (the firmware already resumes and reconnects), visible, and it makes
+`stayed_up` rollout checks and `online` mean something slightly different.
+
+Cost: Vercel Pro (already paid) + Redis $0 to $26+/month depending on the poll interval. Build cost:
+medium, because almost all the Go survives and only the hub's addressing changes. **This is the
+architecture to prototype if you want to know whether Go-on-Vercel is viable at all**, and the
+prototype is one afternoon: a 40-line Go WS echo (§16).
+
+### B. Cloudflare data plane, Vercel control plane (recommended)
+
+| Piece | Where |
+| --- | --- |
+| UI + Inertia pages + REST API + MCP | **Vercel** Functions (Go stays Go) |
+| Device socket | **Cloudflare Durable Object, one per device**, WebSocket Hibernation API |
+| Device frame business logic | Still Go on Vercel, called from the DO over HTTP |
+| Downlink (function.call, ota.update, device.command, ui.*) | Vercel -> DO RPC: the DO id *is* the device id, so the API addresses the socket directly |
+| Presence | DO storage: "which sockets are attached to this device", plus a `last_seen` timestamp |
+| DB | **Neon** Postgres (or Turso). Read from both Cloudflare and Vercel |
+| Firmware images, UI assets | **R2** with signed URLs; the DO serves `ota.chunk` as byte ranges on an R2 object |
+| Ticks | Cloudflare Cron Triggers, or a DO alarm, or Vercel Queues |
+| Browser realtime | The same DOs, or SSE from Vercel once devices are off the critical path |
+
+Why this is the one I would build:
+
+- **Zero firmware delta, if you keep the hostname.** Devices connect to `wss://atom.raygen.dev/api/v1/ws`
+  today. Put `atom.raygen.dev` behind Cloudflare (you already run 8 zones there), route
+  `/api/v1/ws*` to the Worker/DO and everything else to Vercel or Fly. Same URL, same path, same
+  frames, same auth token. Nothing in `firmware/` changes and no deployed device needs a reflash.
+  The one thing to verify before cutover: the Argon and Xenon pin **ISRG Root X2**
+  (`firmware/atom-nrf/src/atom/ca_certs.h`, loaded in `ws_uplink.cpp` `tls_credential_add`), so the
+  new edge cert must chain to Let's Encrypt; the ESP32/ESP8266 path calls `setInsecure()` and does
+  not check at all.
+- **Hibernation is the feature that makes this cheap.** A DO WebSocket stays connected while the
+  object sleeps: "During hibernation: WebSocket clients remain connected to the Cloudflare network;
+  In-memory state is reset", and "Durable Objects that are idle and eligible for hibernation are not
+  billed for duration". An idle device costs requests, not time. Free-tier numbers are 100,000
+  requests/day and 13,000 GB-s/day of duration; paid is 1M requests/month then $0.15/M, 400,000 GB-s
+  then $12.50/M GB-s, with incoming WS messages counted at 20:1 and **outgoing WS messages free**.
+- **No polling and no affinity problem**, because the socket holder has an id you can address.
+- The API stays Go. All tenancy, auth, OTA bookkeeping, webhooks, dashboards and MCP stay as they
+  are; only the hub's two request/response primitives get re-plumbed.
+
+What it costs to build: the socket protocol layer (`handlers/ws/ws.go`: accept, hello, frame switch,
+write loop, keepalive, gateway) becomes TypeScript inside a DO, roughly 600 to 900 lines. That is the
+whole rewrite. Constraints it must live inside, all documented: hibernation requires the hibernation
+API and forbids `setInterval`/`setTimeout` (use alarms), hibernation only works when the object is the
+WebSocket **server**, per-connection attachments are capped at 16,384 bytes, messages at 32 MiB, and
+CPU is 30s per invocation by default. Since a message resets the CPU budget and each event is tiny,
+that is not a constraint in practice. Go cannot host a DO: Cloudflare lists first-class support for
+JS/TS, Python and Rust, with Go only through Wasm, so this file is TS.
+
+### C. MQTT: devices stop speaking WebSocket
+
+| Piece | Where |
+| --- | --- |
+| Devices | MQTT over TLS to **EMQX Cloud Serverless** (or AWS IoT Core) |
+| Request/response | topics: `atom/dev/<id>/down/...`, `atom/dev/<id>/up/...`, correlation id in the payload |
+| API | Vercel Functions; publish via the broker's HTTP API, receive via EMQX rule actions POSTing to Vercel (or MQTT-over-WS with a 300s reconnect) |
+| Everything else | same as B (Neon, R2, cron) |
+
+This is the standard answer for an IoT cloud and the most "serverless" of the three: no connection
+lives anywhere you own. EMQX Serverless gives **1M session minutes a month free**, which their own
+page describes as "enough to keep 23 devices online 24x7 for 30 days"; beyond that $2.00 per million
+session minutes, 1 GB traffic free, max 1000 connections, 1 MB messages, MQTT over TLS and secure
+WebSockets. Two things to know before choosing it: the free plan has **no durable session** (offline
+messages are dropped, so anything that must not be lost needs an app-level mechanism, which Atom
+partly has in ledgers), and deployments are stopped after 30 inactive days. Also: **do not plan on
+HiveMQ Cloud Serverless**, it is retired on 2026-12-31, which is three weeks away.
+
+The cost is firmware. See §13.
+
+### Where each piece lives, side by side
+
+| Piece | Today (Fly) | A (all Vercel) | B (CF + Vercel) | C (MQTT) |
+| --- | --- | --- | --- | --- |
+| Device socket | Go process | Vercel Function, 300s | DO per device, hibernating | EMQX session |
+| Reconnect every | deploy/restart | ~5 min (hard) | never (hibernates) | broker-managed |
+| Addressing a device | in-process map | poll a key | DO id | topic |
+| Bus | in memory | Redis | DO + Redis for browser fan-out | broker |
+| DB | SQLite file | Neon | Neon | Neon |
+| Blobs | Fly volume | Blob/R2 | R2 | R2 |
+| Ticks | in process | Vercel Cron (Pro+) | CF Cron / DO alarm | CF Cron |
+| Firmware change | none | **none** | **none** | **all 3 clients, reflash** |
+| Go survives | 100% | ~95% | ~85% (socket layer is TS) | ~90% |
+| Marginal cost at 4 devices | ~1 small Fly machine | $0 to ~$26/mo + invocations | ~$0 (DO free tier fits) + Vercel | ~$0 (EMQX free tier fits) |
+
+Cost basis for the "$0" cells, so they are checkable rather than optimistic: DO free plan is
+100,000 requests/day and 13,000 GB-s/day, and a hibernating socket accrues no duration; Neon free is
+100 CU-hours/month with scale-to-zero after 5 minutes of inactivity; R2 free is 10 GB-month with
+**$0 egress**; EMQX free is 1M session minutes/month. Four devices fit inside all four free tiers.
+
+## 13. Effort, risk, and what happens to the devices that are already out there
+
+| | A (all Vercel) | B (CF + Vercel) | C (MQTT) |
+| --- | --- | --- | --- |
+| Go code kept | ~95% | ~85% | ~90% |
+| Rewritten | hub becomes Redis-backed; socket handler becomes stateless and poll-driven | `handlers/ws/ws.go` protocol layer in a DO (TS); hub primitives become RPC | socket layer becomes MQTT topics both ends |
+| Effort | 6 to 10 days, **blocked on the Go-WS unknown** | 2 to 3 weeks | 3 to 5 weeks, most of it firmware |
+| Firmware delta | none | **none** | 3 WS clients replaced, plus reflash of every deployed board |
+| Breaks deployed devices? | no | no | **yes**, unless they get reflashed |
+
+On the firmware delta, plainly: **a protocol change does break devices that are already deployed.**
+The server URL is stored in NVS on boot after provisioning (`setCloud`, and `defaultServerUrl` is a
+compile-time default), so an over-the-air protocol change requires the device to still be reachable
+on the old protocol to receive the new firmware. That is doable (OTA moves the image, not the socket
+code that fetches it, so you would push an MQTT-speaking image over the WS path first), but it is two
+releases per board with a fallback window, across ESP32, ESP8266, Argon and Xenon. For a personal
+cloud with four devices that is annoying. For a product it is a migration project. Architecture B
+avoids it entirely by not changing the wire protocol at all.
+
+Risk, per architecture:
+
+- **A**: two bets. That Go can accept an upgrade and hold it on Vercel (undocumented, possibly
+  blocked: see the `http.Flusher` evidence in §11), and that 288 reconnects a day stay invisible. If
+  Go can't, A collapses into B with the TS work in the same place.
+- **B**: the socket layer becomes a **second implementation of `docs/protocol.md`**, and the two
+  implementations will drift. `ota.chunk`/`ota.data` is the highest-stakes divergence, because a
+  subtly wrong chunk sequence can brick a board (the firmware's 3-unconfirmed-boots fallback is the
+  safety net, and its tests in `firmware/sdk/test/test_protocol.cpp` are the thing to port first).
+  Second wrinkle: the Atom Connect gateway relays up to 64 nodes over one socket, which does not fit
+  "one DO per device" as naturally; a gateway DO fanning out to node DOs works but is extra moving
+  parts on the newest, least-settled feature (`node.provision` landed in the last two commits).
+- **C**: the firmware rewrite, plus a broker that has no durable session and pauses after 30 idle
+  days, plus reimplementing request/response correlation on both ends.
+
+## 14. The piece that cannot be serverless
+
+Nothing needs an always-on **box**. What cannot be avoided is an always-on **stateful service**, and
+that is a different thing: something must remember which sockets are attached and route a frame to
+one of them. The smallest forms that takes, in order of preference:
+
+1. **A Durable Object per device.** No box, hibernates, free tier covers four devices. This is what B
+   uses. If you want zero third parties you cannot have this, because it is Cloudflare.
+2. **A managed broker** (EMQX, or Redis with pub/sub). No box either, but a vendor, and for MQTT a
+   firmware change.
+3. **One $5 box for the broker only** (NATS or Mosquitto on a Satellite), if "no third party" is the
+   real requirement. Note this is strictly worse than what they run today, because today the same box
+   also does the work.
+
+So the honest answer to "is a serverless Atom possible" is **yes**: A, B and C all remove the
+always-on Go process. B is the only one that removes it **without** changing the device protocol, and
+the only one whose idle cost is essentially zero because hibernation does not bill duration.
+
+## 15. Implementation chunks for B
+
+Each one ships and is verifiable on its own, and the first four are worth doing even if you stop.
+
+**Chunk 1 (1 day, no behaviour change).** `eventbus.Bus` becomes an interface; today's `Hub` becomes
+one implementation. Everything already goes through `services.From(ctx).Bus`. This is the seam the
+whole rest of the plan needs, and it is also the only way to test two backends side by side.
+
+**Chunk 2 (1 to 2 days).** Presence from heartbeats, not from boot: delete the
+`devices:reset-presence` call from `docker-entrypoint.sh`, derive online from `last_seen_at` against
+the socket idle window. Verify by restarting the server with devices online and confirming no
+`atom/status` storm.
+
+**Chunk 3 (1 to 2 days).** Blobs to R2 behind the existing `Filesystems` config: releases, UI assets,
+previews. Verify an Argon OTA end to end, because that path (`ota.chunk`) is the one that reads blobs
+while streaming down a socket.
+
+**Chunk 4 (2 to 4 days).** SQLite to Neon behind `DATABASE_URL` with `pgx`. Run the ~20 feature test
+files against it. This is the chunk with unknown unknowns; the AGENTS.md note about foreign keys
+being off by default is a hint about how much the app leans on the file.
+
+**Chunk 5 (2 to 3 days).** One DO per device, WebSocket only, no protocol yet: accept the upgrade,
+validate the token by calling a new `POST /api/v1/ws/authorize` on the Vercel API (keeps tenancy
+logic in Go), register in DO storage, hibernate. Prove: a device connects, sits idle 30 minutes, is
+still connected, and costs no duration.
+
+**Chunk 6 (4 to 6 days).** Move the frame switch into the DO, in the order that matters least to most:
+`ping`/`time.sync`/`keepalive`, then `device.hello`/`telemetry`/`publish`, then `variable.*`, then
+`ledger.*`, then `function.*`, then `ota.*`, then `ui.*`, then the gateway's `node.*`. After each
+frame type moves, the Go side stops handling it. `docs/protocol.md` is the spec and
+`firmware/sdk/test/test_protocol.cpp` is the case list.
+
+**Chunk 7 (2 days).** The two request/response primitives: `CallFunction` and `Request` go from
+in-process channels to "RPC to the DO, reply written to a key, HTTP request awaits it". Keep the 10s
+default and 60s cap from `handlers/devicefunctions`.
+
+**Chunk 8 (1 to 2 days).** Ticks: `evaluate-rollouts` to a Cloudflare Cron Trigger (or a DO alarm)
+calling the Vercel API; `deliver-webhooks` to a Vercel Queue consumer with a lock so two consumers
+cannot deliver the same row.
+
+**Chunk 9 (half a day, the actual cutover).** `atom.raygen.dev` behind Cloudflare, `/api/v1/ws*` to
+the Worker, the rest to Vercel. Watch devices reconnect into the DO with no firmware change. Keep Fly
+as the rollback by flipping the route back.
+
+**Chunk 10 (optional).** SSE for the browser console, now that nothing on the device path cares.
+
+## 16. What I did not verify in Part II
+
+- **Whether Go on Vercel can accept a WebSocket upgrade.** No doc says yes or no. The only Go-specific
+  streaming evidence I found is a 2025 community answer saying the Go runtime's `ResponseWriter` has no
+  `http.Flusher`; that predates the WebSocket GA. **This is a one-afternoon experiment** and it decides
+  architecture A: a 40-line Go file with `websocket.Accept` deployed as one function, connect, hold for
+  6 minutes, log the close. Until that runs, treat A as unproven.
+- **Durable Object cost at this scale.** The numbers above are from Cloudflare's pricing page, not from
+  a bill. I did not deploy a DO and watch duration accrue across hibernation.
+- **Cert chains.** Whether `atom.raygen.dev` behind Cloudflare serves a chain the Xenon's pinned ISRG
+  Root X2 accepts depends on which CA Cloudflare picks for the certificate. Verify with `openssl
+  s_client` against the new edge before cutover, or the Xenons will silently fail to connect (the ESP
+  boards call `setInsecure()` and will not care).
+- **EMQX Serverless suitability** for the exact frame patterns: 10 publish TPS per client and no
+  durable session are the two limits that could bite a chatty device or a mid-download OTA.
+- I still have not built or run anything in this repo.
